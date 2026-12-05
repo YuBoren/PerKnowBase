@@ -4,7 +4,10 @@
   "version": "0.1.0",
   "identifier": "com.perknowbase.desktop",
   "build": {
-    "frontendDist": "placeholder-dist"
+    "beforeDevCommand": "pnpm --dir ../../ui dev",
+    "beforeBuildCommand": "pnpm --dir ../../ui build",
+    "devUrl": "http://localhost:1420",
+    "frontendDist": "../../ui/dist"
   },
   "app": {
     "windows": [

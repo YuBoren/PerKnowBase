@@ -21,20 +21,30 @@
 | tauri | 2 | MIT OR Apache-2.0 | 桌面外壳与 IPC（仅 `apps/desktop`） | A |
 | tauri-build | 2 | MIT OR Apache-2.0 | 外壳构建脚本与资源生成 | A |
 
-## 2. 前端（尚未引入；D 的 PD-02/PD-03 落地时登记）
+## 2. 前端（apps/ui，D；版本与 `pnpm-lock.yaml` 一致）
 
 | 依赖 | 版本 | 许可 | 用途 | 引入者 |
 |---|---|---|---|---|
-| react | 19.x | MIT | UI 框架 | D |
-| react-dom | 19.x | MIT | 渲染 | D |
-| vite | 6.x | MIT | 构建与开发服务器 | D |
-| typescript | 5.x | Apache-2.0 | 类型检查 | D |
-| @tauri-apps/api | 2.x | MIT OR Apache-2.0 | `invoke`/`listen`（仅在 `lib/tauri-api`） | D |
-| eslint | 9.x | MIT | 静态检查 | D |
-| vitest | 3.x | MIT | 单元测试 | D |
-| @playwright/test | 1.x | Apache-2.0 | E2E | D |
+| react | 19.3.1 | MIT | UI 框架 | D |
+| react-dom | 19.3.1 | MIT | 渲染 | D |
+| react-router-dom | 7.18.7 | MIT | 路由（hash 路由，适配 Tauri 生产态 `file://`） | D |
+| zustand | 5.1.0 | MIT | 按 tab 分域的状态切片（BAN-21） | D |
+| @tauri-apps/api | 2.13.0 | MIT OR Apache-2.0 | `invoke`/`listen`（仅在 `lib/tauri-api`） | D |
+| vite | 6.4.6 | MIT | 构建与开发服务器（Vite 7 需 Node ≥20.19，故锁 6.x） | D |
+| @vitejs/plugin-react | 4.7.0 | MIT | React JSX 转换 | D |
+| typescript | 5.7.3（apps/ui）、7.0.2（根） | Apache-2.0 | 类型检查 | D |
+| @types/react | 19.3.3 | MIT | React 类型 | D |
+| @types/react-dom | 19.3.0 | MIT | ReactDOM 类型 | D |
+| eslint | 9.39.5 | MIT | 静态检查（flat config） | D |
+| @eslint/js | 9.39.5 | MIT | ESLint 推荐规则集 | D |
+| typescript-eslint | 8.74.0 | MIT | TypeScript 规则 | D |
+| eslint-plugin-react-hooks | 5.2.0 | MIT | hooks 规则 | D |
+| eslint-plugin-react-refresh | 0.4.26 | MIT | 组件热更新导出规则 | D |
+| globals | 15.15.0 | MIT | ESLint 全局变量表 | D |
+| vitest | 3.2.7 | MIT | 单元测试 | D |
+| @playwright/test | 1.x | Apache-2.0 | E2E（PD-04 引入时补实际版本） | D |
 
-> 上表版本为规划值；实际引入时按 `pnpm` 锁定版本更新本表，并把许可核对结果写进 DEC。
+> 版本取自 `pnpm-lock.yaml`（2026-12-05，PD-02 落地）；升级依赖须同步本表并写 DEC（BAN-20）。
 
 ## 3. Phase-1 计划引入（Rust，需在引入前确认许可并补 DEC）
 

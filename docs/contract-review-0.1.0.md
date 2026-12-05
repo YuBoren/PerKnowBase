@@ -1,6 +1,6 @@
 # 契约评审记录 · `contract_version 0.1.0`（PX-02）
 
-> 目的：把“契约冻结”从口头约定变成可核对的签字流程。状态：**进行中**（A 自查完成，B 2026-11-09、C 2026-12-05 已签，**待 D**）。
+> 目的：把“契约冻结”从口头约定变成可核对的签字流程。状态：**全部签字完成（2026-12-05）**（A 自查完成；B 2026-11-09、C 2026-12-05、D 2026-12-05 已签；A 待把 DEC 转 `Accepted` 并在 `contracts/CHANGELOG.md` 标记冻结）。
 > 依据：`AGENTS.md` §4.2（契约唯一路径）、`contracts/README.md` §2（版本化）、`任务分工建议.md` §四 W0（审核分工）。
 
 ## 1. 评审对象
@@ -19,7 +19,7 @@
 - [x] 文档与代码同版本：`contracts/*.md` 三处 + `CHANGELOG` + `crates/contracts/src/version.rs`
 - [x] B 签字：检索/索引/LLM/历史接口 + Qdrant payload/进程契约（DEC-20261031-25）——2026-11-09，附条件（见 §4.4）
 - [x] C 签字：sidecar 协议 + `ParsedDocument`/`FileNode`/`DocumentChunk`/`SyncEvent` + 缓存布局 + `BlockType` 大小写（DEC-20261031-26）——2026-12-05，**有条件同意冻结**（见 §4.5）
-- [ ] D 签字：39 条命令 / 7 个事件的前端可用性、生成物与 mock 规范
+- [x] D 签字：39 条命令 / 7 个事件的前端可用性、生成物与 mock 规范——2026-12-05，附条件（见 §4.6）
 - [ ] 无 `Disputed` 状态的 DEC；`Proposed` 项已转 `Accepted` 或明确推迟到 0.1.1
 
 ## 3. A 的自查结果（2026-10-31）
@@ -62,10 +62,10 @@
 
 ### 4.3 D（前端基础设施与质量）
 
-- [ ] `interface-contracts.md` §4 命令清单（39 条）与 §5 事件载荷是否满足前端需求（分页、`has_more`、`preview_truncated`、`tab_id`）
-- [ ] 错误载荷 `AppError` 是否可直接驱动 UI（`retryable`、`user_message_key`）
-- [ ] 生成链约束：`crates/contracts` 的 `ts` feature、`events.schema.json` 的可枚举性、mock 规范位置
-- [ ] `schemas/app-settings.schema.json` 与设置页字段一致（`max_tabs` 固定 5、`preview_chars` 80..2000）
+- [x] `interface-contracts.md` §4 命令清单（39 条）与 §5 事件载荷是否满足前端需求（分页、`has_more`、`preview_truncated`、`tab_id`）——满足；缺口见 D-1/D-7
+- [x] 错误载荷 `AppError` 是否可直接驱动 UI（`retryable`、`user_message_key`）——可直接驱动
+- [x] 生成链约束：`crates/contracts` 的 `ts` feature、`events.schema.json` 的可枚举性、mock 规范位置——`ts` feature 缺 4 处派生（D-9），`events.schema` 的 `name` 需枚举化（D-8）
+- [x] `schemas/app-settings.schema.json` 与设置页字段一致（`max_tabs` 固定 5、`preview_chars` 80..2000）——一致（§4.6.1 第 6 项）
 
 ### 4.4 B 的审核意见（2026-11-09）
 
@@ -136,6 +136,42 @@
 
 > 签字附带条件：**C-2、C-3、C-7** 建议在 `contract_version 0.1.0` 冻结前修订（报文形态/错误语义，实现未写、黄金报文未定稿，成本≈0）；**C-5、C-10** 冻结前定口径（文档级），实现从 W1 起；**C-1、C-4、C-8、C-9** 为 PATCH 澄清，W1 前随手改；**C-6** 是 W1 前必须定的实现策略，不影响冻结。C 侧不以此为阻塞：`python/parsers` 已按“当前契约 + C-3 补 `rel_path`”落地，A 定稿后同步一次黄金报文即可（改动集中在 `models.ParseFileParams` 与 1 个请求样例）。
 
+### 4.6 D 的审核意见（2026-12-05）
+
+> 审核范围：`interface-contracts.md` §2（错误载荷）/§4（39 条命令）/§5（7 个事件）/§8.2；`contracts/README.md` §4（命名约定）；`schemas/app-settings.schema.json`、`schemas/events.schema.json`；`crates/contracts` 的 `ts` feature 与 `app.rs`/`error.rs`/`events.rs`/`settings.rs`/`search.rs`/`history.rs`/`file.rs`。
+> 结论：**有条件同意冻结**。命令/事件清单、分页、预览截断、`tab_id`、错误载荷、设置页字段六项满足前端需要（§4.6.1）；**`ts` feature 当前无法编译**，是生成链的前置阻塞（D-9）；§4.6.2 的 11 条按标注时点补齐，其中 D-1/D-2/D-4/D-8/D-9/D-10/D-11 冻结前处理（文档/派生补齐，实现未写，成本≈0）。
+
+#### 4.6.1 已确认（无异议）
+
+| # | 项 | 结论 |
+|---|---|---|
+| 1 | §4 命令清单 39 条 | 覆盖启动（`app_info`/`kb_*`）、目录（`fs_*`）、检索（`search_*`）、历史（`history_*`）、设置（`settings_*`）、同步（`sync_*`）、LLM（`llm_probe`）；命令名与 `commands/table.rs` 的 `COMMANDS` 一致；`app_info` 足以支撑 §8.2 的启动版本闸门。 |
+| 2 | 分页与列表 | `ChildPage`/`HistoryPage` 均带 `total`/`has_more`；`fs_list_children` 支持 `offset`/`limit`，大目录可增量加载（补 D-7 的默认值后可用）；`history_list` 入参已是 `{kb_id, filter, offset, limit}`。 |
+| 3 | 检索结果载荷 | `SearchHit` 带 `rel_path`/`source_location`/`preview`/`preview_truncated`/`highlight_ranges`/`retriever_scores`/`rank`，足以渲染结果卡片、截断提示与行/页/图跳转；`request_id` 由前端生成，`search_cancel` 可直接取消。 |
+| 4 | 多标签隔离 | `SearchRequest.tab_id` 存在（`Option<String>`，仅事件回推、不落库），与 BAN-21 自洽；每 tab 独立 `request_id` 即可区分响应与取消。 |
+| 5 | 错误载荷 | `AppError{code,message,details,retryable,correlation_id,user_message_key}` 可直接驱动 toast、重试按钮与 i18n 文案；`error://toast` 载荷同构，无需前端再包一层。 |
+| 6 | 设置页字段 | `app-settings.schema.json` 与 `AppSettings` 一致：`ui.max_tabs` 固定 5（`const: 5` + 默认 5）、`display.preview_chars` 80..=2000、`llm.has_key` 只读、`AppSettingsPatch` 按组可选、密钥不出现在返回里。 |
+| 7 | 事件集合 | 7 个事件名固定，载荷覆盖状态栏、进度、确认框与错误提示（`sync://progress`、`index://status`、`kb://changed`、`kb://op-progress`、`kb://op-done`、`kb://rebuild-required`、`error://toast`）；“订阅方容忍未知字段/未知 `phase`”已写明，前端可安全加默认分支。 |
+| 8 | DEC-20261031-25 / DEC-20261031-26 | **D 无异议**：Qdrant 进程细节对前端不可见（只消费 `index://status.state` 与 `index://status.failed`）；`BlockType` 大写只影响展示文案映射，不影响 TS 类型可用性（生成端按字面值输出联合类型）。 |
+
+#### 4.6.2 待补缺口
+
+| # | 缺口 | 证据 | 影响 | 建议处置 | 时点 |
+|---|---|---|---|---|---|
+| D-1 | **命令的 invoke 载荷键未定义** | §4 的“入参（DTO）”列只给类型名（`CreateKbRequest`/`SearchRequest`/`AppSettingsPatch`…）；Tauri `invoke(命令, 载荷)` 的载荷键必须等于 Rust 命令函数的参数名，全文未定义 | 生成器无法产出稳定的 `commands.ts`：猜错键 = 所有调用失败，而 `gen-diff` 抓不到（生成物与实现一起错） | 冻结前在 §4 定统一约定：**带参命令的载荷键固定为 `payload`**（shell 写 `async fn kb_x(payload: XxxDto)`），无参命令不带第二参数；若 A 选 tauri-specta 由真实函数生成，则按生成的键为准。D 的生成器默认按 `payload` 产出，A 改约定只需改生成器常量并重生成 | **冻结前**（文档一行） |
+| D-2 | **`AppInfo` 文档行缺 `parser_protocol_version`** | §4 `app_info` 返回写 `{version, contract_version, schema_version, platform}`；`crates/contracts/src/app.rs` 与 §8.3 都有 `parser_protocol_version`，`commands/app_info.rs` 也返回 5 个字段 | 生成类型与文档表不一致；D 的启动校验与“sidecar 版本不匹配”提示无法按文档实现 | §4 该行补第 5 个字段 `parser_protocol_version`（PATCH） | **冻结前** |
+| D-3 | **`history_clear` 的 `before` 未定义** | §4 `history_clear {kb_id, before?}`；§3.8 `HistoryService` 只有 `record/list/delete/get/trim`，无 `clear`；`data-model.md` §2.13 未定义 `before` | 前端“清空历史（可保留最近 N 天）”不知道传时间戳还是条数，也无法判断后端是否实现 | 定稿为 `before?: Timestamp`（RFC 3339，不传=全清），并在 §3.8 注明由 `history_trim`+`history_delete` 组合实现或增 `history_clear` | W1 前（PATCH） |
+| D-4 | **`kb_delete.keep_export` 类型与 §3.1 冲突** | §4 `{kb_id, keep_export?}`；§3.1 `delete(&self, kb_id, keep_export: Option<ExportRequest>)` | 生成 client 只能二选一（`boolean` 还是 `ExportRequest`），前端无法确定怎么传 | 定稿为 `keep_export?: boolean`（仅“删除前先导出到默认位置”），§3.1 同步改 `Option<bool>`；需要自定义导出位置时先 `kb_export` 再 `kb_delete`。签名未实现，改成本≈0 | **冻结前**（签名调整） |
+| D-5 | **`kb://op-done.result` 无类型** | §5 `result?` 为自由 JSON（`KbOpDoneEvent.result: Option<Value>`），§4 的 `OperationHandle`/`OpKind` 无结果 DTO | 导入/导出/融合完成后前端无法渲染摘要（新增/跳过/失败数、字节数），只能显示“完成”；事件又不能放正文（§5 规则 2） | 在 §5 或 `data-model.md` §2.11 增 `OpResult`（至少覆盖 `kb_import/kb_export/kb_merge/kb_rebuild` 的计数摘要），或直接给四类具名结果 DTO | W1 前（MINOR） |
+| D-6 | **`SearchWarning.code` 无枚举** | §2.7 `warnings: [{code,message}]`，§5.3 无 `WarningCode` | 前端无法按码分支渲染“分词降级/过滤被忽略/LLM 降级/历史截断”，只能靠 message 猜 | 与 **B 的 F7** 同一问题：支持 F7 在 W1 前补 `WarningCode`；补齐前 D 侧按字符串兜底，未知码走默认文案 | W1 前（PATCH/MINOR） |
+| D-7 | **`fs_list_children` 分页参数无默认值** | §4 `{kb_id, rel_dir, offset?, limit?}`；`Page{offset:u32, limit:u32}` 无 `Default`；§1.6 只说 `limit<=200` | 前端省略 `offset/limit` 时 Rust 反序列化会因缺字段失败（除非 DTO 加 `#[serde(default)]`，契约未写） | 明确 `offset` 默认 0、`limit` 默认 200（且 ≤200），并要求 DTO 加 `#[serde(default)]` | PATCH，W1 前 |
+| D-8 | **事件载荷映射不可生成** | §5 只有人读的“载荷”列；`events.schema.json` 的 `envelope.name` 是 `type: string`（各分支用 `const` 细化）；`Event{name,payload:Value}` 也不是线上形态（Tauri 是 `emit(name, payload)`） | 生成器无法产出“事件名 → 载荷类型”的映射；前端 `listen("index://status")` 只能拿到 `unknown`，手写类型即违反 BAN-08 | ① `events.schema.json` 的 `envelope.name` 改为 7 值 `enum`；② §5 加一句“生成端按 `EventName` 与同名 `*Event` 结构生成 `EventPayloadMap`”；③ 若改用 tauri-specta，则按 `tauri_specta::Event` 派生 | **冻结前**（文档 + schema） |
+| D-9 | **`ts` feature 无法编译（生成链前置阻塞）** | `TS_RS_EXPORT_DIR=… cargo test -p perknow-contracts --features ts` 报 E0277 ×4：`ErrorCode`（`error.rs:14`）、`EventName`（`events.rs:14`）、`BlockType`（`parse.rs:26`）、`ParseWarningCode` 缺 `#[cfg_attr(feature = "ts", derive(ts_rs::TS))]`（其余类型已齐） | 生成链一行都跑不出来：PD-03 无法产出 `lib/tauri-api`，`version.ts` 版本比对与 `gen-diff` 作业继续 `[skip]` | D 已按用户授权补 4 处派生 + `ts(export)`（4 行、不改字段/取值；PATCH 级，A 复核即可），并用它产出 `lib/tauri-api`；A 复核这 4 行后可关闭本条 | **冻结前**（A 复核） |
+| D-10 | **生成 TS 的字段命名与文档冲突** | `contracts/README.md` §4 写“生成 TS 为 `camelCase`”；但 `crates/contracts` 除枚举外无 `rename_all`，serde 线上就是 `snake_case`，ts-rs 直出也是 `snake_case` | 按文档手改生成物 = 违反 BAN-08；全量改 `rename_all = "camelCase"` = MAJOR（改线上载荷、sidecar 报文与全部 mock） | 改文档为“生成 TS 沿用 serde 线上字段名（本仓 `snake_case`）；`camelCase` 只用于 TS 内部变量与组件 props” | **冻结前**（PATCH） |
+| D-11 | **命令名与 `SearchRequest.mode` 双来源** | §4 分 `search_minimal/summary/test` 三条命令，`SearchRequest.mode` 又必填；`search.rs` 注释写“命令与 mode 必须一致”，§4 未写 | 前端可传 `search_minimal` + `mode: summary`，行为未定义 | §4 加一句：**模式由命令名决定，`mode` 不一致返回 `SEARCH_INVALID_REQUEST`**（D 侧按命令名选择并在发送前校验） | **冻结前**（PATCH） |
+
+> 签字附带条件：**D-1、D-2、D-4、D-8、D-9、D-10、D-11** 在 `contract_version 0.1.0` 冻结前处理（其中 D-9 是 A 的 4 行派生补齐，是 PD-03 的唯一硬前置）；**D-3、D-5、D-6、D-7** 在 W1 前补齐；D 侧不以此为阻塞：生成器与 UI 壳按“当前契约 + `payload` 约定”先行，A 定稿后只需重生成一次。
+
 ## 5. 签字
 
 | 角色 | 结论 | 日期 | 备注 |
@@ -143,7 +179,7 @@
 | A | 同意冻结（待全体签字） | 2026-10-31 | 见 §3 自查 |
 | B | 有条件同意冻结（F4/F5 冻结前改；F1/F2/F6 须 W1 前定；F3/F7 从容） | 2026-11-09 | 已确认 DEC-20261031-25；意见见 §4.4 |
 | C | 有条件同意冻结（C-2/C-3/C-7 冻结前改；C-5/C-10 冻结前定口径；C-1/C-4/C-8/C-9 PATCH；C-6 W1 前定） | 2026-12-05 | 已确认 DEC-20261031-25（无异议）与 DEC-20261031-26（`BlockType` 大写）；意见见 §4.5；PC-02/PC-03 已交付 |
-| D | 待签 | — | 需确认命令/事件可用性 |
+| D | 有条件同意冻结（D-1/D-2/D-4/D-8/D-9/D-10/D-11 冻结前处理；D-3/D-5/D-6/D-7 W1 前） | 2026-12-05 | 已确认 DEC-20261031-25（对前端不可见）与 DEC-20261031-26（`BlockType` 大写）；意见见 §4.6；PD-01 完成 |
 
 签字方式：在本表追加一行结论（或 PR approve 并在 `decisions.md` 的对应 DEC 的 `确认` 字段留言），然后在 `STATUS.md` §3.5 把 PX-02 置 `完成`，并在 `contracts/CHANGELOG.md` 顶部把 0.1.0 标为“已冻结”。
 
@@ -151,8 +187,8 @@
 
 | 事项 | 归属 | 计划 |
 |---|---|---|
-| `crates/contracts` 的 `ts` feature 未在 CI 编译（生成链是 D 的 PD-03） | D | PD-03 落地后由 `gen-diff` 作业覆盖 |
-| `apps/ui` 尚未建立 → 前端侧禁令扫描与 `version.ts` 版本比对暂为 `[skip]` | D | PD-02 落地后自动生效 |
+| `crates/contracts` 的 `ts` feature 缺 4 处派生（`ErrorCode`/`EventName`/`BlockType`/`ParseWarningCode`） | A（D 以最小补丁提交，见 D-9） | **已补**（2026-12-05，PD-03）：`ts` 特性 156 项 ts-rs 导出测试通过；`gen-diff` 作业随 `scripts/gen-types.ps1` 生效 |
+| `apps/ui` 与 `lib/tauri-api` 生成物 | D | **已完成**（2026-12-05，PD-02/PD-03）：`check-boundaries` 扫描 184 个 TS 文件；`version.ts` 版本比对已启用；39 命令 / 7 事件 / 156 类型 |
 | `cargo build`/`clippy` 未在评审机验证（无 crates 缓存） | A | CI `rust` 作业（ubuntu + windows） |
 | sidecar 黄金报文样例（PC-02） | C | **已完成**（2026-12-05）：`tests/mocks/sidecar/` 16 个样例（5 方法对 + 6 个错误码）+ `python/parsers` 回放与校验单测 |
 | CI 没有 python 作业：sidecar 单测与 fixtures 自检未进门禁 | A | 在 `ci.yml` 增加 `python` 作业：`python -m unittest discover -s python/parsers/tests -t python/parsers` + `python tests/integration/fixtures/check_fixtures.py`（W1） |

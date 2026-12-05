@@ -14,7 +14,7 @@
 | `check-migrations.ps1` | A | 迁移版本连续单调、空库顺序执行、表/索引建成、`SCHEMA_VERSION` 一致 | PowerShell + `python`（sqlite3） |
 | `check-migrations.py` | A | 被上一个脚本调用：在临时库上执行两条链 | `python` |
 | `check-licenses.ps1` | A | 声明的第三方依赖都已登记 `LICENSES/THIRD-PARTY.md` | PowerShell |
-| `gen-types.ps1` | D | Rust → TS 类型与命令 client（产物禁止手改） | Phase-1 由 D 提供 |
+| `gen-types.ps1`（+ `gen-types.mjs`） | D | 生成 `apps/ui/src/lib/tauri-api`：ts-rs 导出 DTO 类型，`gen-types.mjs` 从契约 §4/§5 生成命令 client/事件映射/版本常量（产物禁止手改） | `cargo`（`perknow-contracts` 的 `ts` 特性）+ `node` |
 
 ## 2. 本地怎么跑
 
@@ -36,8 +36,8 @@ pwsh -NoProfile -File scripts/check-licenses.ps1
 | 情形 | 行为 |
 |---|---|
 | 未安装 `jsonschema` | `validate-schemas.py` 用内置最小校验器（只覆盖本仓库用到的关键字），CI 会安装真库 |
-| `apps/ui` 尚未建立 | `check-boundaries.ps1` 跳过前端扫描并打印 `[skip]` |
-| `apps/ui/src/lib/tauri-api/version.ts` 尚未生成 | `validate-contracts.ps1` 跳过该处版本比对并打印 `[skip]` |
+| `apps/ui` 尚未建立 | `check-boundaries.ps1` 跳过前端扫描并打印 `[skip]`（已建立，正常扫描） |
+| `apps/ui/src/lib/tauri-api/version.ts` 尚未生成 | `validate-contracts.ps1` 跳过该处版本比对并打印 `[skip]`（已生成，正常比对） |
 | 未安装 `python` | `check-migrations.ps1` 直接失败（迁移必须真跑一遍，不接受跳步） |
 
 ## 4. 改脚本的规矩

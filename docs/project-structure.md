@@ -165,7 +165,6 @@ apps/desktop/
 │  ├─ tauri.conf.json
 │  ├─ capabilities/default.json     # 最小权限：仅 core（文件打开由 crates/fs 调 OS API）
 │  ├─ icons/                         # Phase-0 占位图标，发布前替换
-│  ├─ placeholder-dist/index.html    # Phase-0 占位前端；apps/ui 落地后改为 ../../ui/dist
 │  └─ src/
 │     ├─ main.rs                    # 启动、单实例、日志、崩溃钩子
 │     ├─ lib.rs                      # AppState（打开中的 KB、服务句柄）、注册
@@ -187,6 +186,8 @@ apps/desktop/
 规则：`commands/*.rs` 每个函数 ≤ 20 行；不允许出现循环、hash、解析、prompt 拼接；新增命令必须同步 `contracts/interface-contracts.md` §4 与生成 client。
 
 ### 4.2 `apps/ui`（React 19 + TS，D 主）
+
+**Phase-0 现状（2026-12-05，PD-02）**：壳已建立——Vite 6 + React 19 + hash 路由（启动/管理/浏览/检索/历史/设置）+ zustand 切片（按 tab 隔离，≤5）+ 共享组件 + 11 项 vitest 单测；`tauri.conf.json` 的 `frontendDist` 已指向 `../../ui/dist`，`placeholder-dist` 已删除。`lib/tauri-api` 的生成物随 PD-03 产出（见 DEC-20261205-28）。
 
 ```
 apps/ui/
@@ -262,6 +263,8 @@ tests/
 └─ e2e/                         # Playwright/WebDriver：多标签、跳转、导入导出
 ```
 
+**Phase-0 现状（2026-12-05，PD-04）**：`tests/e2e` 已建（Playwright 配置 + 3 条壳冒烟，`playwright test --list` 通过）；浏览器未安装、未实跑；CI 的 `integration-smoke` 只扫 `tests/integration/**/*.rs`，e2e 作业待 Phase-1 补。
+
 约定：
 
 - **禁止**把大文件（>1MB）提交到仓库；大样例放 `fixtures/remote/README.md` 说明获取方式。
@@ -321,8 +324,10 @@ CI 作业（`.github/workflows/ci.yml`）：`fmt+clippy+test` → `tsc+lint+unit
 - [x] 步骤 2（A）：`crates/contracts` 类型骨架 + `CONTRACT_VERSION`；`crates/core` 的 `EventSink`/`CancelToken`/路径校验/哈希/时间
 - [x] A 的补充项：`crates/storage/migrations/{app,kb}/0001_init.sql`、Tauri 壳骨架（`app_info` + 39 条命令登记）、`contracts/schemas/` 五件套、`docs/contract-review-0.1.0.md`
 - [x] 步骤 4（C，2026-12-05）：`python/parsers` 协议 echo 骨架（`protocol.py`/`models.py`/`server.py` + 单测）、`tests/mocks/sidecar/` 黄金报文、`tests/integration/fixtures/` 样例与期望清单
-- [ ] 步骤 3 与 5（B/D）：索引空 trait、React 壳与生成链
-- [ ] `cargo build` 与 `pnpm build` 未在本机验证（无 crates 缓存 / 无 pnpm），由 CI 与各 owner 分支验证
+- [x] 步骤 5（D，2026-12-05，PD-02）：`apps/ui` 壳 + 路由 + zustand 状态骨架 + 共享组件（`pnpm --dir apps/ui typecheck/lint/test/build` 本地全绿）
+- [ ] 步骤 3（B）：`crates/index` 空 trait → Qdrant 进程实现骨架
+- [ ] 步骤 5 的生成链（D，PD-03）：`scripts/gen-types.ps1` + `lib/tauri-api` 产物；前置是 A 补 `crates/contracts` 的 4 处 `ts` 派生（`docs/contract-review-0.1.0.md` §4.6 D-9）
+- [x] `pnpm build` 本地验证（D，2026-12-05）：`vite v6.4.6` 构建通过；`cargo build/test/clippy` 仍需在放开 rustc 子进程的环境跑（本机 cargo 在默认沙箱下无法创建 rustc 进程）
 
 ---
 

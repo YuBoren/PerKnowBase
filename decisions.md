@@ -1,7 +1,7 @@
 # 决策日志（decisions.md）
 
 > **作用**：异步、版本化的上下文沉淀。会影响对方模块的决定，先写这里，再改契约，再改代码；聊天里的结论不算数。
-> **日志版本**：`v1.3`　|　**基线**：`contract_version = 0.1.0`　|　**最近更新**：2026-10-31
+> **日志版本**：`v1.4`　|　**基线**：`contract_version = 0.1.0`　|　**最近更新**：2026-12-05
 > **追加式**：条目只允许改 `状态` 与追加 `后续` 行，不删除、不改写既成事实。历史版本由 git 提供。
 > 阅读方式：先看 §3 索引，找与自己模块相关的 `Accepted` 条目，按“影响”执行。
 
@@ -70,6 +70,7 @@
 
 | 编号 | 标题 | 状态 | 影响 | 契约版本 |
 |---|---|---|---|---|
+| DEC-20261205-28 | 前端依赖集合与命令 client 生成链（PD-02/PD-03） | Proposed | D、A、CI | 0.1.0 |
 | DEC-20261031-27 | CI 跳过机制改为 step 级检测（job 级 if 不支持 `hashFiles`） | Accepted | A、D、全员 | — |
 | DEC-20261031-26 | `BlockType` 取值大小写：以字面为准（代码型枚举报大写） | Proposed | C、A、B | 0.1.0 |
 | DEC-20261031-25 | Qdrant 进程契约补全（PX-01） | Proposed | B、A、C | 0.1.0 |
@@ -102,6 +103,34 @@
 
 ## 4. 决策详情（最新在上）
 
+### DEC-20261205-28 前端依赖集合与命令 client 生成链（PD-02/PD-03）
+
+- 日期：2026-12-05　决策者：D　状态：Proposed　契约版本：0.1.0（不新增命令/事件/字段）
+- 影响：D（`apps/ui`、`lib/tauri-api` 生成物）、A（`LICENSES/` 复核、`crates/contracts` 的 `ts` 派生、CI 的 `ui`/`gen-diff` 作业）、C（`check-boundaries` 的前端扫描开始生效）　通知：@A @B @C　确认：D 提案，**待 A 确认**（48h 无异议按 MINOR 通过）　关联：BAN-08、BAN-20、DEC-20261030-22、`docs/contract-review-0.1.0.md` §4.6（D-1/D-8/D-9/D-10）、`docs/project-structure.md` §4.2
+
+**决策**：
+① 前端依赖集合固定为：`react 19`、`react-dom 19`、`react-router-dom 7`（hash 路由，Tauri 生产态走 `file://`）、`zustand 5`（按 tab 分域，BAN-21）、`@tauri-apps/api 2`（`invoke`/`listen` 仅在 `lib/tauri-api`）、`vite 6`、`typescript 5.7`、`eslint 9`（flat config）+ `typescript-eslint`/`react-hooks`/`react-refresh`、`vitest 3`，以及 `@types/*`、`@eslint/js`、`globals` 等构建/检查依赖。全部登记在 `LICENSES/THIRD-PARTY.md` §2（版本与 `pnpm-lock.yaml` 一致）。
+② 包管理与 CI：根 `pnpm-workspace.yaml` 已声明 `apps/ui`；本轮产出并提交 `pnpm-lock.yaml`，CI 的 `ui` 作业用 `pnpm install --frozen-lockfile` 复现。
+③ 生成链：`scripts/gen-types.ps1` 先用 `cargo test -p perknow-contracts --features ts`（`TS_RS_EXPORT_DIR` 指向 `apps/ui/src/lib/tauri-api/types`）导出 DTO 类型，再由 `scripts/gen-types.mjs` 生成 `version.ts`（版本常量）、`commands.ts`（按 `interface-contracts.md` §4 的命令表 + 生成类型）与 `events.ts`（`EventName` → 载荷类型映射）。产物禁止手改；`gen-diff` 以 `git diff --exit-code apps/ui/src/lib/tauri-api` 守门。
+④ 命令载荷键统一为 `payload`（评审 D-1 的建议约定）：shell 侧命令签名为 `async fn kb_x(payload: XxxDto)`，无参命令不带第二参数；A 若改用 tauri-specta 或别的键名，只改生成器常量后重生成。
+⑤ **前置**：`crates/contracts` 的 `ts` feature 当前缺 4 处派生（`ErrorCode`/`EventName`/`BlockType`/`ParseWarningCode`，评审 D-9），需 A 补齐后生成链才能产出；补齐属 PATCH 级代码补齐，不改字段与取值。
+⑥ 选 `vite 6` 而非 7：本机与 CI 使用的 Node 20.17 不满足 Vite 7 的 `≥20.19` 要求；升级 Vite 与 Node 基线另写 DEC。
+
+**理由**：① 前端要跑起来必须引入依赖，而 BAN-20 要求先 DEC 再登记；② 生成物是 BAN-08 的唯一合法来源，命令 client 必须有可重复的生成路径，否则 Phase-1 会出现手写 IPC 类型；③ `payload` 约定让 39 条命令的 client 可机器生成；④ Vite 6 是当前 Node 基线下唯一能通过 `pnpm build` 的大版本。
+
+**影响**：
+- [x] `apps/ui`（壳/路由/状态骨架/共享组件/11 项单测）、`apps/ui/package.json`、`pnpm-lock.yaml`
+- [x] `tauri.conf.json`：`frontendDist = ../../ui/dist`、`beforeDevCommand`/`beforeBuildCommand`、删除 `placeholder-dist`
+- [x] `LICENSES/THIRD-PARTY.md` §2：前端依赖按实际版本登记
+- [ ] A：`crates/contracts` 补 4 处 `ts` 派生（PD-03 前置，冻结前）
+- [ ] A：复核 `LICENSES/` §2 与 CI `ui`/`gen-diff` 作业措辞（`apps/ui` 已建立，不再“尚未建立”）
+- [ ] D：`scripts/gen-types.ps1` + `gen-types.mjs` 在派生补齐后产出一次并提交生成物（PD-03）
+
+**回滚**：删除 `apps/ui`、`pnpm-lock.yaml` 与 `tauri.conf.json` 的改动即回到 Phase-0 前状态；已生成的 `lib/tauri-api` 重跑脚本即可重建。若回退为手写 client，需另写 DEC 说明（不推荐，违反 BAN-08）。
+
+---
+
+
 ### DEC-20261031-27 CI 跳过机制改为 step 级检测（job 级 if 不支持 `hashFiles`）
 
 - 日期：2026-10-31　决策者：A　状态：Accepted　契约版本：—
@@ -122,7 +151,7 @@
 ### DEC-20261031-26 `BlockType` 取值大小写：以 §2.4 字面为准（代码型枚举报大写）
 
 - 日期：2026-10-31　决策者：A　状态：Proposed　契约版本：0.1.0（预冻结补齐）
-- 影响：C（sidecar 报文）、B（索引 payload 不涉块类型）、A（类型定义）　通知：@C @B @A @D　确认：A 已裁决，**待 C 确认** → **B 2026-11-09 同意**（索引侧只用 `ChunkType` 小写，不涉 `BlockType`，无影响）→ **C 2026-12-05 确认**（大写已落到 `python/parsers` 的 `models.BLOCK_TYPES` 与 `tests/mocks/sidecar/`；见 `docs/contract-review-0.1.0.md` §4.5.1 第 9 项）　关联：`data-model.md` §2.4、`contracts/README.md` §4、`crates/contracts/src/parse.rs`
+- 影响：C（sidecar 报文）、B（索引 payload 不涉块类型）、A（类型定义）　通知：@C @B @A @D　确认：A 已裁决，**待 C 确认** → **B 2026-11-09 同意**（索引侧只用 `ChunkType` 小写，不涉 `BlockType`，无影响）→ **C 2026-12-05 确认**（大写已落到 `python/parsers` 的 `models.BLOCK_TYPES` 与 `tests/mocks/sidecar/`；见 `docs/contract-review-0.1.0.md` §4.5.1 第 9 项）→ **D 2026-12-05 确认**（前端只按字面值渲染块类型徽标，生成端输出大写联合类型；见 §4.6.1 第 8 项）　关联：`data-model.md` §2.4、`contracts/README.md` §4、`crates/contracts/src/parse.rs`
 
 **决策**：`BlockType` 线上取值按 `data-model.md` §2.4 字面用**大写**：`TEXT|TITLE|TABLE|CODE|IMAGE|LIST`；`ParseWarning.code` 同样大写。判定标准：**代码型枚举**（错误码、警告码、块类型）用大写，**业务状态/类别枚举**（`KbStatus`、`FileKind`、`ChunkType`、`SearchMode` 等）用小写。`contracts/README.md` §4 已补这条例外。
 
@@ -139,7 +168,7 @@
 ### DEC-20261031-25 Qdrant 进程契约补全（PX-01）
 
 - 日期：2026-10-31　决策者：A（起草）　状态：Proposed　契约版本：0.1.0（预冻结补齐，无字段变更）
-- 影响：B（`crates/index` 实现）、A（打包与安装布局）、C（写入联调）　通知：@B @A @C @D　确认：A 已起草，**待 B 确认** → **B 2026-11-09 确认**（七条均在实现范围内，落地时在 PR 逐条勾选；遗留见 `docs/contract-review-0.1.0.md` §4.4）→ **C 2026-12-05 无异议**（C 侧只在写入联调时消费 `runtime.json` 的端口与 `/healthz` 结果，不参与进程管理；见 §4.5.1 第 10 项）　关联：DEC-20261026-06、`data-model.md` §3.1/§3.1.1、任务看板 PX-01
+- 影响：B（`crates/index` 实现）、A（打包与安装布局）、C（写入联调）　通知：@B @A @C @D　确认：A 已起草，**待 B 确认** → **B 2026-11-09 确认**（七条均在实现范围内，落地时在 PR 逐条勾选；遗留见 `docs/contract-review-0.1.0.md` §4.4）→ **C 2026-12-05 无异议**（C 侧只在写入联调时消费 `runtime.json` 的端口与 `/healthz` 结果，不参与进程管理；见 §4.5.1 第 10 项）→ **D 2026-12-05 无异议**（前端只消费 `index://status.state/failed`，进程细节不进 UI；见 §4.6.1 第 8 项）　关联：DEC-20261026-06、`data-model.md` §3.1/§3.1.1、任务看板 PX-01
 
 **决策**：把原先只有一行“单进程 + 随机端口”的 Qdrant 契约补成可实现的进程契约（新增 §3.1.1），明确七件事：
 ① 二进制位置 `<app_data>/qdrant/bin/qdrant`、每次启动覆盖写 `config.yaml`、只用 HTTP REST、必须绑回环地址；

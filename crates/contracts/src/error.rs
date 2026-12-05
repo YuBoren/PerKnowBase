@@ -11,6 +11,8 @@ use crate::ids::CorrelationId;
 
 /// 错误码（线上取值即契约表左列，大写蛇形）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub enum ErrorCode {
     #[serde(rename = "KB_NOT_FOUND")]
     KbNotFound,

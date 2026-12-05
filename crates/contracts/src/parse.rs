@@ -23,6 +23,8 @@ pub struct ParserInfo {
 
 /// 块类型（取值按 `data-model.md` §2.4 字面，大写）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub enum BlockType {
     /// 正文段落。
     #[serde(rename = "TEXT")]
@@ -91,6 +93,8 @@ pub struct Block {
 
 /// 解析警告码（大写，`data-model.md` §2.4）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub enum ParseWarningCode {
     /// 加密文件。
     #[serde(rename = "ENCRYPTED")]

@@ -11,6 +11,8 @@ use crate::ops::{OpKind, OpStatus, RebuildPlan};
 
 /// 事件名（固定集合，`域://事件`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub enum EventName {
     #[serde(rename = "sync://progress")]
     SyncProgress,

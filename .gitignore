@@ -5,6 +5,7 @@
 node_modules/
 .pnpm-store/
 apps/ui/dist/
+*.tsbuildinfo
 # 本地构建/运行产物
 .tmp/
 *.snapshot
@@ -21,6 +22,7 @@ tests/integration/fixtures/remote/*
 # 但 remote 的说明文件要入库（大样例的获取方式写在里面，见 tests/integration/fixtures/README.md）
 !tests/integration/fixtures/remote/README.md
 tests/e2e/artifacts/
+test-results/
 # Python sidecar
 __pycache__/
 *.pyc
