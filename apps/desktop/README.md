@@ -1,6 +1,6 @@
 # apps/desktop（Tauri 壳，A）
 
-> 目录结构与规则见 [`docs/project-structure.md`](../../../docs/project-structure.md) §4.1；命令清单见 [`contracts/interface-contracts.md`](../../../contracts/interface-contracts.md) §4。
+> 目录结构与规则见 [`docs/project-structure.md`](../../docs/project-structure.md) §4.1；命令清单见 [`contracts/interface-contracts.md`](../../contracts/interface-contracts.md) §4。
 
 ## 1. 职责
 

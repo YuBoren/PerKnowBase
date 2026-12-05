@@ -13,5 +13,8 @@
     "typecheck": "pnpm --dir apps/ui typecheck",
     "lint": "pnpm --dir apps/ui lint",
     "test": "pnpm --dir apps/ui test"
+  },
+  "dependencies": {
+    "typescript": "^7.0.2"
   }
 }
