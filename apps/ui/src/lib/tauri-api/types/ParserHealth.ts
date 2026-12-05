@@ -23,4 +23,8 @@ inflight: number,
 /**
  * 支持格式。
  */
-supported_formats: Array<string>, };
+supported_formats: Array<string>, 
+/**
+ * sidecar 运行时长（毫秒，可选；C-2）。
+ */
+uptime_ms: bigint | null, };

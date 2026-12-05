@@ -8,28 +8,28 @@
 
 | 项 | 值 |
 |---|---|
-| 阶段 | Phase-0：契约冻结 + 工程骨架（不写业务实现） |
-| 契约版本 | `0.1.0`（**B/C/D 已签**；A 待把 DEC 转 `Accepted` 并在 CHANGELOG 标“已冻结”） |
+| 阶段 | Phase-0 **已收尾**（契约冻结 + 工程骨架）；下一阶段 Phase-1（W1） |
+| 契约版本 | `0.1.0` **已冻结（2026-12-05）**；B/C/D 已签，A 收尾完成（DEC-20261205-29） |
 | 分支 | ybr(开发分支，master为稳定分支) |
-| 下一里程碑 | A 收尾冻结（DEC → `Accepted`、CHANGELOG）→ B/C 骨架并行；D 的 PD-01~04 已交付 |
+| 下一里程碑 | W1：B `crates/index` 进程/索引骨架、C `pipeline`/`sync` 骨架、A storage/service 端口、D 前端接线（见 §4） |
 | 更新日期 | 2026-12-05 |
 
 ## 2. 契约完成度
 
 | 项 | 位置 | 状态 | 负责 | 备注 |
 |---|---|---|---|---|
-| 契约总览/命名/版本 | `contracts/README.md` | 完成 | A | 新增 §6 schema 使用说明 |
-| 接口契约（trait/命令/事件/错误码） | `contracts/interface-contracts.md` | 完成 | A | 39 命令、7 事件、30 错误码、sidecar v1.0 |
-| 数据模型（对象/枚举/表/索引/导出） | `contracts/data-model.md` | 完成 | A | 库级 12 表 + 应用级 3 表 |
-| Qdrant 进程契约 | `data-model.md` §3.1.1 | **待审核** | A 起草（PX-01），B 审核 | 启动/端口回退/单实例/健康/重启/关闭/目录迁移/版本升级；DEC-20261031-25 |
-| 架构边界与禁令 | `contracts/architecture-boundaries.md` | 完成 | A | 22 条禁令、依赖矩阵 |
-| 变更记录 | `contracts/CHANGELOG.md` | 完成 | A | 0.1.0 + 预冻结补齐条目 |
+| 契约总览/命名/版本 | `contracts/README.md` | 完成 | A | 已标 0.1.0 冻结；§6 schema 使用说明 |
+| 接口契约（trait/命令/事件/错误码） | `contracts/interface-contracts.md` | 完成 | A | 39 命令、7 事件、30 错误码、sidecar v1.0；冻结前修订见 DEC-20261205-29 |
+| 数据模型（对象/枚举/表/索引/导出） | `contracts/data-model.md` | 完成 | A | 库级 12 表 + 应用级 3 表；缓存布局与抽取图基准已定 |
+| Qdrant 进程契约 | `data-model.md` §3.1.1 | 完成 | A 起草（PX-01），B 审核 | DEC-20261031-25 已转 `Accepted` |
+| 架构边界与禁令 | `contracts/architecture-boundaries.md` | 完成 | A | 22 条禁令、依赖矩阵；`search → pipeline(Embedder)` 例外（F1） |
+| 变更记录 | `contracts/CHANGELOG.md` | 完成 | A | 0.1.0 已冻结 + 冻结前修订清单 |
 | JSON Schema 五件套 | `contracts/schemas/` | 完成 | A（PA-03/PA-04） | 5 个 schema + 6 个示例；用法见 `contracts/README.md` §6 |
-| Rust 类型实现 | `crates/contracts` | 完成 | A（PA-05） | 全部领域类型 + 版本常量；`ts` feature 已由 D 接入（补 4 处派生 + 156 项导出测试，待 A 复核） |
-| TS 类型与命令 client 生成链 | `apps/ui/src/lib/tauri-api`、`scripts/gen-types.*` | 完成 | D（PD-03） | 39 命令 / 7 事件 / 156 类型；`version.ts` 已产出（校验脚本不再 `[skip]`）；依赖 `crates/contracts` 的 4 处 `ts` 派生（评审 D-9，待 A 复核） |
+| Rust 类型实现 | `crates/contracts` | 完成 | A（PA-05） | 全部领域类型 + 版本常量；D-9 4 处 `ts` 派生已复核；新增 `PathUpdate`、`ParserHealth.uptime_ms` |
+| TS 类型与命令 client 生成链 | `apps/ui/src/lib/tauri-api`、`scripts/gen-types.*` | 完成 | D（PD-03） | 39 命令 / 7 事件 / **157 类型**；重跑 hash 一致 |
 | 集成 fixtures | `tests/integration/fixtures/` | 完成 | C（PC-03） | 12 个样例 + `manifest.json` 期望清单 + 自检脚本；大样例走 `remote/` |
 | sidecar 黄金报文样例 | `tests/mocks/sidecar/` | 完成 | C（PC-02） | 16 个样例（5 方法对 + 6 错误码）；`python/parsers` 可回放并通过 schema 校验 |
-| 契约评审签字 | `docs/contract-review-0.1.0.md` | 完成（待 A 收尾） | A 组织（PX-02），B/C/D 审核 | A 自查已过；B（2026-11-09）、C（2026-12-05）、D（2026-12-05）已签；D 意见见 §4.6（D-1~D-11） |
+| 契约评审签字 | `docs/contract-review-0.1.0.md` | 完成 | A 组织（PX-02），B/C/D 审核 | B（2026-11-09）、C（2026-12-05）、D（2026-12-05）已签；A 裁决见 §7/DEC-20261205-29 |
 
 ## 3. 任务看板（Phase-0，按角色）
 
@@ -55,7 +55,7 @@
 
 | ID | 任务 | 状态 | 交付物 |
 |---|---|---|---|
-| PB-01 | 审核 B 段契约：索引/检索/LLM/历史接口（`interface-contracts.md` §3.7/§3.8）、Qdrant payload 与 Tantivy（`data-model.md` §3.1/§3.2）、Qdrant 进程契约（配合 PX-01） | 待审核 | 审核意见（PR）+ 在 `docs/contract-review-0.1.0.md` 签字（B 2026-11-09 已签，附 F1–F7：F4/F5 需冻结前改，F1/F2/F6 须 W1 前定，见该文件 §4.4） |
+| PB-01 | 审核 B 段契约：索引/检索/LLM/历史接口（`interface-contracts.md` §3.7/§3.8）、Qdrant payload 与 Tantivy（`data-model.md` §3.1/§3.2）、Qdrant 进程契约（配合 PX-01） | 完成 | `docs/contract-review-0.1.0.md` §4.4 + 签字（2026-11-09）；F4/F5 已冻结前修，F1/F2 已裁决，F3/F6/F7 转 0.1.1 |
 
 ### 3.3 C — 数据管线与同步
 
@@ -71,35 +71,34 @@
 |---|---|---|---|
 | PD-01 | 审核命令/事件与生成契约（`interface-contracts.md` §4/§5、生成规则、mock 规范） | 完成 | 审核意见 `docs/contract-review-0.1.0.md` §4.6（D-1~D-11）+ 签字（2026-12-05） |
 | PD-02 | React 壳 + 路由 + 状态骨架 | 完成 | `apps/ui`（React 19 + Vite 6 + hash 路由 + zustand 切片 + 共享组件 + 11 项单测）；`tauri.conf.json` 改 `../../ui/dist`；`placeholder-dist` 已删；本地 typecheck/lint/test/build 全绿 |
-| PD-03 | 命令 client 生成链（`ts-rs` 接入并产出一次） | 完成 | `scripts/gen-types.ps1` + `scripts/gen-types.mjs`；`lib/tauri-api`（39 命令 / 7 事件 / 156 类型，重跑 hash 一致）；前置为 `crates/contracts` 4 处 `ts` 派生（D-9） |
+| PD-03 | 命令 client 生成链（`ts-rs` 接入并产出一次） | 完成 | `scripts/gen-types.ps1` + `scripts/gen-types.mjs`；`lib/tauri-api`（39 命令 / 7 事件 / 157 类型，重跑 hash 一致）；前置为 `crates/contracts` 4 处 `ts` 派生（D-9） |
 | PD-04 | E2E 框架骨架 | 完成（未实跑） | `tests/e2e`（Playwright 配置 + 3 条壳冒烟；`playwright test --list` 通过；浏览器未安装） |
 
 ### 3.5 跨角色
 
 | ID | 任务 | 状态 | 交付物 |
 |---|---|---|---|
-| PX-01 | Qdrant 进程契约补全（A 起草，B 审核）：启动、端口回退、重启、单实例、数据目录迁移 | **待审核** | `data-model.md` §3.1.1 + DEC-20261031-25 |
-| PX-02 | 契约评审与签字（A 组织，B/C/D 审核） | 完成（待 A 收尾） | `docs/contract-review-0.1.0.md`（B 2026-11-09、C 2026-12-05、D 2026-12-05 已签；A 待转 DEC、标 CHANGELOG） |
+| PX-01 | Qdrant 进程契约补全（A 起草，B 审核）：启动、端口回退、重启、单实例、数据目录迁移 | 完成 | `data-model.md` §3.1.1 + DEC-20261031-25（`Accepted`） |
+| PX-02 | 契约评审与签字（A 组织，B/C/D 审核） | 完成 | `docs/contract-review-0.1.0.md`（B/C/D 已签；A 收尾完成，0.1.0 已冻结） |
 
-## 4. 下一步（按优先级）
+## 4. 下一步（Phase-1 / W1，按优先级）
 
-1. **A 收尾冻结**：B（2026-11-09）、C（2026-12-05）、D（2026-12-05）均已签。A 需把 DEC-20261031-25/26 与 DEC-20261205-28 转 `Accepted`，`contracts/CHANGELOG.md` 标 0.1.0“已冻结”；并复核 D 在 `crates/contracts` 补的 4 处 `ts` 派生（评审 D-9，PD-03 前置）与 `LICENSES/` §2 前端依赖登记。D 的冻结前条件（D-1/D-2/D-4/D-8/D-10/D-11）见 `docs/contract-review-0.1.0.md` §4.6.2。C 的 C-1~C-10 见 §4.5.2。
-2. **B**：`crates/index` 空 trait → Qdrant 进程实现骨架（按 §3.1.1 逐条落地）+ PB-01 审核。
-3. **C**：PC-01/02/03 已完成（评审意见 + 签字、sidecar 骨架 + 黄金报文、fixtures + 期望清单）。等 A 对 C-2/C-3/C-7 的裁决后同步 `tests/mocks/sidecar/` 的 `rel_path` 与 health 形态；W1 起 `crates/pipeline`（txt/md/ipynb 解析 + `Chunker`）与 `crates/sync` 路由骨架；`fixtures/manifest.json` 的期望交 D 在 `scenarios/parse-matrix` 执行。
-4. **D**：PD-01~04 已交付（签字、壳、生成链、E2E 骨架）。Phase-1：用 `lib/tauri-api` 的 `commands`/`EventPayloads` 接 `app_info` 版本闸门与 `sync://progress`/`index://status` 订阅；装 Chromium 后跑一次 E2E；`fixtures/manifest.json` 的期望在 `tests/integration/scenarios/parse-matrix` 执行（等 C 的 pipeline）。
-5. **A**：Phase-1 起步补 `crates/storage` 的 `MetadataRepo` 端口与迁移 runner、`crates/kb`/`crates/settings` 服务骨架；命令按 `commands/table.rs` 的 `Pending` 列表逐个接上。
-6. **CI 重跑**：workflow 语法已修（DEC-20261031-27），推送后重跑一次；`ui`/`gen-diff` 两条作业因 `apps/ui` 与 `scripts/gen-types.ps1` 已存在将**真正执行**（不再空转），需确认 `rust`、`contracts`、`guards`、`ui`、`gen-diff` 五条首绿。**已确认全绿。**
+1. **B**：`crates/index` 索引骨架 + Qdrant 进程实现（按 `data-model.md` §3.1.1 逐条落地）；同时把 F3/F6/F7 纳入 0.1.1（`chunk_get_many`、`mtime` 下推 / `rel_path_prefix`、`WarningCode`）。
+2. **C**：`crates/pipeline`（txt/md/ipynb 解析 + `Chunker`）与 `crates/sync` 路由骨架；黄金报文按冻结后的 `rel_path`/health 形态对齐（已基本一致）；`fixtures/manifest.json` 的期望交 D 在 `scenarios/parse-matrix` 执行。
+3. **A**：Phase-1 起步补 `crates/storage` 的 `MetadataRepo` 端口与迁移 runner（含 `kb_meta_incr_index_version`）、`crates/kb`/`crates/settings` 服务骨架；命令按 `commands/table.rs` 的 `Pending` 列表逐个接上（载荷键 `payload`）。
+4. **D**：用 `lib/tauri-api` 的 `commands`/`EventPayloads` 接 `app_info` 版本闸门与 `sync://progress`/`index://status` 订阅；装 Chromium 后跑一次 E2E；生成物随 `PathUpdate`/`ParserHealth.uptime_ms` 重新生成一次。
+5. **A（CI）**：`ci.yml` 增 `python` 作业：sidecar 单测 + fixtures 自检进门槛。
+6. **契约维护**：0.1.0 已冻结；上述 F3/F6/F7、C-1/C-4/C-6/C-8/C-9、D-3/D-5/D-6/D-7 统一进 **0.1.1**，按 `contracts/README.md` §2/§3 走 DEC + PR。
 
 ## 5. 阻塞与待决
 
-- **本机验证缺口**：**未跑通**：`cargo clippy/test --workspace`（`libsqlite3-sys` 的 `cl.exe` 无法加载 `c1.dll`，环境限制而非代码错误）。**CI 仍是最终闸门**。
-- **e2e 未实跑**：`tests/e2e` 已可被发现（3 条用例），但本机未安装 Chromium（`pnpm --dir apps/ui exec playwright install chromium`）；CI 暂无 e2e 作业（Phase-1 由 D 补）。
-- **待 A 复核的三处跨目录改动**（用户已授权本轮保留，2026-12-05）：`crates/contracts` 的 4 处 `ts` 派生（评审 D-9，PD-03 前置，4 行、不改字段/取值）、`apps/desktop/src-tauri/tauri.conf.json`（PD-02 任务明确要求：`frontendDist` → `../../ui/dist`、删 `placeholder-dist`）、`LICENSES/THIRD-PARTY.md` §2（前端依赖按实际版本登记）。
-- **D 段契约缺口待 A 裁决**：D-1（invoke 载荷键，D 暂按 `payload` 生成）、D-2/D-10/D-11（文档 PATCH）、D-4（`kb_delete.keep_export` 签名）、D-8（`events.schema` 枚举化 + 事件映射说明）、D-9（4 处 `ts` 派生）；D-3/D-5/D-6/D-7 在 W1 前补。见 `docs/contract-review-0.1.0.md` §4.6.2。
-- **C 段契约缺口待 A 裁决**：C-1~C-10（`docs/contract-review-0.1.0.md` §4.5.2）。C-2（`health` 返回形态）/ C-3（`parse_file` 补 `rel_path`）/ C-7（-32001 不可重试）建议冻结前改；C-5（缓存根与缓存键）/ C-10（文档抽取图的位置基准）冻结前定口径；其余为 PATCH 澄清。`python/parsers` 与黄金报文已按 C-3 实现，A 若驳回只需删 1 个字段 + 1 个样例键。
-- **CI 缺 python 作业**：`python/parsers` 的 63 项单测与 `tests/integration/fixtures/check_fixtures.py` 目前只能本地跑，未进门槛（`ci.yml` 归 A）。
-- 待用户确认：`LICENSES/THIRD-PARTY.md` §3 的 Phase-1 依赖（qdrant-client / tantivy / ort / notify / reqwest / zip / keyring 等）选型与许可；MinerU（AGPL）以独立进程使用的边界。**已确认，待更新。**
-- 开放问题见 [`decisions.md`](decisions.md) §5（历史上限、回收站、移动端构造、OCR 预留）。**已确认，按建议去做。**
+- **本机验证缺口**：`cargo clippy/test --workspace` 本机仍受 `libsqlite3-sys` 的 `cl.exe`/`c1.dll` 环境限制；**CI 是最终闸门**，W1 首推后确认。
+- **e2e 未实跑**：`tests/e2e` 已可发现（3 条用例），本机未装 Chromium；Phase-1 由 D 补跑，CI 暂无 e2e 作业。
+- **A 已复核并关闭**（2026-12-05）：`crates/contracts` 4 处 `ts` 派生（D-9）、`tauri.conf.json` 的 `frontendDist`、`LICENSES/THIRD-PARTY.md` §2 前端依赖。
+- **评审缺口已裁决**：冻结前项见 DEC-20261205-29；剩余 B（F3/F6/F7）、C（C-1/C-4/C-6/C-8/C-9）、D（D-3/D-5/D-6/D-7）转 0.1.1，W1 前完成契约增量。
+- **CI 缺 python 作业**：`python/parsers` 63 项单测与 `tests/integration/fixtures/check_fixtures.py` 尚未进门禁（A 在 W1 补）。
+- **LICENSES §3**：Phase-1 依赖（qdrant-client / tantivy / ort / notify / reqwest / zip / keyring 等）选型已确认；W1 逐项引入时补 DEC 与许可结论；MinerU 仍按独立进程 + JSON-RPC 使用（AGPL 边界不变）。
+- 需求侧开放问题（历史上限、回收站、移动端、OCR）已确认按 `decisions.md` §5 建议执行，不阻塞 W1。
 
 ## 6. 交接约定
 

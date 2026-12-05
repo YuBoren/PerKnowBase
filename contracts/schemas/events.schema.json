@@ -56,7 +56,17 @@
       ],
       "properties": {
         "name": {
-          "type": "string"
+          "type": "string",
+          "enum": [
+            "sync://progress",
+            "index://status",
+            "kb://changed",
+            "kb://op-progress",
+            "kb://op-done",
+            "kb://rebuild-required",
+            "error://toast"
+          ],
+          "description": "7 值枚举；生成端据此产出 EventPayloadMap（D-8）"
         },
         "payload": {
           "type": "object",

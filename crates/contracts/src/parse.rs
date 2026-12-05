@@ -327,4 +327,7 @@ pub struct ParserHealth {
     pub inflight: u32,
     /// 支持格式。
     pub supported_formats: Vec<String>,
+    /// sidecar 运行时长（毫秒，可选；C-2）。
+    #[serde(default)]
+    pub uptime_ms: Option<u64>,
 }

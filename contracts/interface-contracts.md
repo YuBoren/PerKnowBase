@@ -1,6 +1,6 @@
 # 接口契约（interface-contracts）
 
-> 版本：`contract_version = 0.1.0`　|　状态：Phase-0 冻结候选　|　owner：A（sidecar 段 C，检索/索引段 B）
+> 版本：`contract_version = 0.1.0`　|　状态：**已冻结（2026-12-05）**　|　owner：A（sidecar 段 C，检索/索引段 B）
 > 本文件规定：模块间 Rust 接口、前端↔后端命令与事件、Rust↔Python sidecar 协议、错误码与关键时序。
 > 字段级定义在 `data-model.md`；分层与禁令在 `architecture-boundaries.md`。**本文件与 `data-model.md` 冲突时，以 `data-model.md` 的字段定义为准，并立即提 PR 修正本文件。**
 
@@ -79,7 +79,7 @@ pub trait KnowledgeBaseService: Send + Sync {
     async fn open(&self, kb_id: &str) -> Result<KnowledgeBase>;           // 打开库（校验 schema、挂载索引）
     async fn close(&self, kb_id: &str) -> Result<()>;                     // 关闭句柄、停 watcher、释放索引
     async fn switch(&self, kb_id: &str) -> Result<KnowledgeBase>;         // close 当前 + open 目标（原子）
-    async fn delete(&self, kb_id: &str, keep_export: Option<ExportRequest>) -> Result<OperationHandle>;
+    async fn delete(&self, kb_id: &str, keep_export: Option<bool>) -> Result<OperationHandle>;
     async fn import(&self, req: ImportKbRequest) -> Result<OperationHandle>;
     async fn export(&self, req: ExportRequest) -> Result<OperationHandle>;
     async fn merge(&self, req: MergeRequest) -> Result<OperationHandle>;
@@ -92,7 +92,7 @@ pub trait KnowledgeBaseService: Send + Sync {
 
 - `create`：先在 `storage_root/<kb_id>.tmp/` 构建，**全部成功后原子 rename** 为 `storage_root/<kb_id>/`；中途崩溃只留 `.tmp`（启动时清理）。
 - `switch`：先 `close` 旧库并 `flush`，再 `open` 新库；失败必须回滚到旧库仍可用。
-- `delete`：默认删除副本 + 索引 + 元数据；`keep_export=true` 时先导出再删。
+- `delete`：默认删除副本 + 索引 + 元数据；`keep_export=Some(true)` 时先导出到默认位置再删（自定义位置请先 `kb_export`）。
 - `merge`：见 §7.5；失败必须按 `merge_journal` 回滚到合并前快照。
 - `rebuild`：由 `SettingsService` 判定高级配置变更后发起；中断可续跑（进度落 `merge_journal` 类似的 `rebuild_state`）。
 
@@ -120,6 +120,8 @@ pub trait SettingsService: Send + Sync {
 pub trait MetadataRepo: Send + Sync {
     // 知识库/文件
     fn kb_meta_get(&self, kb_id: &str) -> Result<Option<KbMetaRow>>;
+    /// 单事务 +1 并返回新值（重建/融合/索引恢复共用；F2）。
+    fn kb_meta_incr_index_version(&self, kb_id: &str) -> Result<u64>;
     fn file_upsert(&self, nodes: &[FileNode]) -> Result<()>;
     fn file_get(&self, kb_id: &str, rel_path: &str) -> Result<Option<FileNode>>;
     fn file_delete(&self, kb_id: &str, paths: &[String]) -> Result<usize>;
@@ -135,9 +137,9 @@ pub trait MetadataRepo: Send + Sync {
     fn sync_task_create(&self, t: &SyncTask) -> Result<()>;
     fn sync_task_update(&self, t: &SyncTask) -> Result<()>;
     fn history_insert(&self, h: &HistoryRecord) -> Result<()>;
-    fn history_list(&self, kb_id: &str, f: HistoryFilter) -> Result<Vec<HistoryRecord>>;
+    fn history_list(&self, kb_id: &str, f: HistoryFilter, offset: u32, limit: u32) -> Result<HistoryPage>;
     fn history_delete(&self, kb_id: &str, ids: &[String]) -> Result<usize>;
-    fn history_trim(&self, kb_id: &str, keep: u32) -> Result<usize>;
+    fn history_trim(&self, kb_id: &str, keep: u32, max_bytes: u64) -> Result<u32>;
     fn journal_append(&self, e: &MergeJournalEntry) -> Result<()>;
     fn merge_op_put(&self, op: &MergeOpRow) -> Result<()>;          // 融合整体状态（merge_op）
     fn rebuild_state_put(&self, s: &RebuildStateRow) -> Result<()>; // 重构断点续跑
@@ -215,7 +217,8 @@ pub trait IndexService: Send + Sync {
     async fn ensure_collection(&self, kb_id: &str, cfg: &VectorCfg) -> Result<()>;
     async fn upsert(&self, kb_id: &str, items: &[IndexItem]) -> Result<()>;       // 向量 + Tantivy 双写
     async fn delete(&self, kb_id: &str, chunk_ids: &[String]) -> Result<()>;
-    async fn update_path(&self, kb_id: &str, file_id: &str, rel_path: &str) -> Result<()>; // 移动：只改 payload/字段
+    /// 移动：批量更新 payload/存储字段；Tantivy 无 update，需 delete+add，故调用方传 `content`（F5）。
+    async fn update_path(&self, kb_id: &str, items: &[PathUpdate]) -> Result<()>;
     async fn search_vector(&self, kb_id: &str, q: &VectorQuery) -> Result<Vec<ScoredChunk>>;
     async fn search_bm25(&self, kb_id: &str, q: &Bm25Query) -> Result<Vec<ScoredChunk>>;
     async fn snapshot(&self, kb_id: &str, out: &Path) -> Result<()>;
@@ -247,7 +250,7 @@ pub trait LlmGateway: Send + Sync {
 #[async_trait]
 pub trait HistoryService: Send + Sync {
     async fn record(&self, rec: HistoryRecord) -> Result<()>;
-    async fn list(&self, kb_id: &str, f: HistoryFilter) -> Result<Vec<HistoryRecord>>;
+    async fn list(&self, kb_id: &str, f: HistoryFilter, offset: u32, limit: u32) -> Result<HistoryPage>;
     async fn delete(&self, kb_id: &str, ids: &[String]) -> Result<usize>;
     async fn get(&self, kb_id: &str, id: &str) -> Result<HistoryRecord>;
     async fn trim(&self, kb_id: &str, keep: u32, max_bytes: u64) -> Result<u32>;
@@ -277,7 +280,7 @@ pub trait CommandRouter: Send + Sync { fn register(&self, app: &mut tauri::App);
 
 ## 4. Tauri 命令契约
 
-> 命名 `snake_case`，`invoke('kb_create', payload)`。所有命令返回 `Result<T, AppError>`。`OperationHandle` 见 `data-model.md`。
+> 命名 `snake_case`；带参命令的 IPC 载荷键**固定为 `payload`**（shell 签名 `async fn kb_x(payload: XxxDto)`），无参命令不带第二参数。所有命令返回 `Result<T, AppError>`；`search_*` 的模式由命令名决定，`SearchRequest.mode` 不一致时返回 `SEARCH_INVALID_REQUEST`（D-1/D-11）。`OperationHandle` 见 `data-model.md`。
 
 | 命令 | 入参（DTO） | 返回 | owner | 主要错误 |
 |---|---|---|---|---|
@@ -319,9 +322,11 @@ pub trait CommandRouter: Send + Sync { fn register(&self, app: &mut tauri::App);
 | `sync_status` | `{kb_id}` | `SyncStatus` | C | — |
 | `sync_set_interval` | `{kb_id, secs}` | `()` | C | `SETTINGS_INVALID`(10..=3600 越界) |
 | `llm_probe` | `{cfg?}` | `LlmProbeResult` | B | `LLM_*` |
-| `app_info` | — | `AppInfo{version, contract_version, schema_version, platform}` | A | — |
+| `app_info` | — | `AppInfo{version, contract_version, schema_version, platform, parser_protocol_version}` | A | — |
 
 **命令禁令**：不得新增未列入本表的 command；新增必须 PR 更新本表 + `crates/contracts` + 生成 client（MAJOR/MINOR 按 `contracts/README.md` §2）。
+
+> `kb_delete.keep_export` 的类型是 **`boolean`**（`Option<bool>`，默认 `false`），含义仅为“删除前先导出到默认位置”；要自定义导出位置请先调 `kb_export` 再 `kb_delete`（D-4）。生成器按 `{kb_id, keep_export?}` 形态产出 `keep_export?: boolean`。
 
 ---
 
@@ -345,6 +350,7 @@ pub trait CommandRouter: Send + Sync { fn register(&self, app: &mut tauri::App);
 2. 事件载荷不得包含文件正文、Prompt 全文、API 密钥、绝对路径（`root_dir` 除外）。
 3. 事件只由 Rust 侧发出；sidecar 不发事件（由 C 转译）。
 4. 订阅方必须容忍未知字段与未知 `phase` 字符串。
+5. 生成端按 `EventName` 与同名 `*Event` 结构生成 `EventPayloadMap`（`listen(name)` 返回对应载荷类型）；`events.schema.json` 的 `name` 为 7 值枚举（D-8）。
 
 ---
 
@@ -360,9 +366,9 @@ pub trait CommandRouter: Send + Sync { fn register(&self, app: &mut tauri::App);
 
 | 方法 | 方向 | 说明 |
 |---|---|---|
-| `initialize` | Rust→sidecar（请求） | `{protocol_version:"1.0", app_version, cache_root, log_level, max_parallel}`；返回 `{protocol_version, mineru_version, supported_formats[], device}`；版本不兼容返回 `-32001 PROTOCOL_MISMATCH` |
-| `health` | Rust→sidecar | `{}` → `{ok, uptime_ms, inflight, visited}`；用于启动探活与心跳 |
-| `parse_file` | Rust→sidecar | `{file_id, kb_id, abs_path, format, cache_dir, options:{mode:"flash\|basic\|standard\|advanced", page_range?, keep_cache:true, ocr:false}}` → `ParsedDocument`（见 `data-model.md` §2.4） |
+| `initialize` | Rust→sidecar（请求） | `{protocol_version:"1.0", app_version, cache_root, log_level, max_parallel}`；返回 `{protocol_version, mineru_version, supported_formats[], device}`；版本不兼容返回 `-32001`（`app_code=PARSER_UNAVAILABLE`，**不可重试**，见 §6.3） |
+| `health` | Rust→sidecar | `{}` → `ParserHealth`（`data-model.md` §2.16：`ok/protocol_version/mineru_version/inflight/supported_formats[]` + 可选 `uptime_ms`；**没有 `visited`**） |
+| `parse_file` | Rust→sidecar | `{file_id, kb_id, rel_path, abs_path, format, cache_dir, options:{mode:"flash\|basic\|standard\|advanced", page_range?, keep_cache:true, ocr:false}}` → `ParsedDocument`（见 `data-model.md` §2.4）；`rel_path` 由 Rust 校验后传入，`abs_path` 必须位于 `files/` 副本根或待导入源目录内 |
 | `cancel` | Rust→sidecar | `{id:"<被取消的 parse_file id>"}` → `{cancelled:true}`；被取消请求返回 `-32002 CANCELLED` |
 | `shutdown` | Rust→sidecar | `{}` → `{ok:true}` 后进程退出 |
 
@@ -375,7 +381,7 @@ pub trait CommandRouter: Send + Sync { fn register(&self, app: &mut tauri::App);
 
 | JSON-RPC code | app_code | 说明 |
 |---|---|---|
-| -32001 | `PARSER_UNAVAILABLE` | 协议版本不匹配 |
+| -32001 | `PARSER_UNAVAILABLE` | 协议 MAJOR 不匹配：`data.retryable=false`、`data.reason=protocol_major_mismatch`；**不参与重启重试** |
 | -32002 | `CANCELLED` | 被取消 |
 | -32010 | `PARSE_FAILED` | 单文件解析失败（可重试） |
 | -32011 | `PARSE_UNSUPPORTED` | 格式不支持 |
@@ -386,7 +392,7 @@ pub trait CommandRouter: Send + Sync { fn register(&self, app: &mut tauri::App);
 
 1. **按需启动**：首个解析请求时拉起；启动超时 20s（首次可放宽到 120s 用于模型下载提示）。
 2. **探活**：`initialize` 成功后 5s 一次 `health`；连续 3 次失败判定不可用。
-3. **重启**：崩溃后指数退避重启，最多 3 次；仍失败 → `PARSER_UNAVAILABLE`，任务 `partial_failed`，UI 提示“解析服务不可用”。
+3. **重启**：崩溃后指数退避重启，最多 3 次；仍失败 → `PARSER_UNAVAILABLE`，任务 `partial_failed`，UI 提示“解析服务不可用”。**协议 MAJOR 不匹配（-32001）不重启**，直接失败并提示重装。
 4. **空闲回收**：无在途请求 5 分钟后 `shutdown`；再次需要时重启（冷启动要能被 UI 感知，`index://status.state` 不变，但 `PARSE` 进度可能停顿）。
 5. **并发**：sidecar 内最多 `max_parallel`（默认 2）并发解析，其余在 Rust 队列排队；**禁止** Rust 侧无界并发拉 sidecar。
 6. **路径**：sidecar 只接受绝对路径，且必须位于当前 KB 副本根或待导入源目录；Rust 侧负责校验（BAN-12）。

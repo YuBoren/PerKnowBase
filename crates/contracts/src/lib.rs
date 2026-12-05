@@ -58,7 +58,8 @@ pub use file::{
 pub use history::{HistoryFilter, HistoryHit, HistoryPage, HistoryRecord};
 pub use ids::{ChunkId, CorrelationId, FileId, KbId, OpId, RequestId, Timestamp};
 pub use index::{
-    Bm25Query, Distance, IndexHealth, IndexItem, Retriever, ScoredChunk, VectorCfg, VectorQuery,
+    Bm25Query, Distance, IndexHealth, IndexItem, PathUpdate, Retriever, ScoredChunk, VectorCfg,
+    VectorQuery,
 };
 pub use kb::{KbMetaRow, KbStats, KbStatus, KbSummary, KnowledgeBase};
 pub use llm::{

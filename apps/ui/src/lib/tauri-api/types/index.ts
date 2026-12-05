@@ -108,6 +108,7 @@ export type { ParseWarningCode } from "./ParseWarningCode";
 export type { ParsedDocument } from "./ParsedDocument";
 export type { ParserHealth } from "./ParserHealth";
 export type { ParserInfo } from "./ParserInfo";
+export type { PathUpdate } from "./PathUpdate";
 export type { PromptPackage } from "./PromptPackage";
 export type { RebuildPlan } from "./RebuildPlan";
 export type { RebuildReason } from "./RebuildReason";

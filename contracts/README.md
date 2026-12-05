@@ -1,6 +1,6 @@
 # 契约总览与治理（contracts/）
 
-> 状态：Phase-0 冻结中（只有文档，无实现代码）。任何跨模块改动先读本目录。
+> 状态：**`contract_version 0.1.0` 已冻结**（2026-12-05，PX-02；变更须走 §3 流程）。
 > 阅读顺序、事实源层级、PR 与分支规则见 [`AGENTS.md`](../AGENTS.md)，此处不重复。
 
 ## 1. 文件与 owner
@@ -43,7 +43,7 @@ decisions.md (Proposed) → contracts/*.md + CHANGELOG.md → crates/contracts �
 
 | 项 | 约定 |
 |---|---|
-| 命名 | Rust/DB/JSON `snake_case`；生成 TS 为 `camelCase`；**业务状态类**枚举取值小写（`minimal`/`pending`/`copy`）；**代码型**枚举大写（错误码 `KB_BUSY`、警告码 `OCR_REQUIRED`、块类型 `TEXT`），以对应章节字面为准（DEC-20261031-26） |
+| 命名 | Rust/DB/JSON `snake_case`；生成 TS **沿用 serde 线上字段名（本仓 `snake_case`）**，`camelCase` 只用于 TS 内部变量与组件 props（D-10）；**业务状态类**枚举取值小写（`minimal`/`pending`/`copy`）；**代码型**枚举大写（错误码 `KB_BUSY`、警告码 `OCR_REQUIRED`、块类型 `TEXT`），以对应章节字面为准（DEC-20261031-26） |
 | ID | UUIDv7，小写带连字符，可排序 |
 | 时间 | DB 存 epoch **毫秒**（INTEGER）；JSON 为 RFC 3339 UTC 毫秒 |
 | 路径 | 契约内一律 POSIX 相对路径（相对知识库副本根）；仅 `root_dir`/`abs_path` 为绝对路径 |

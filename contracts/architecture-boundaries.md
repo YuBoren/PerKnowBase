@@ -1,6 +1,6 @@
 # 架构边界与禁令（architecture-boundaries）
 
-> 版本：`contract_version = 0.1.0`　|　owner：A 主持，全员评审　|　状态：Phase-0 冻结候选
+> 版本：`contract_version = 0.1.0`　|　owner：A 主持，全员评审　|　状态：**已冻结（2026-12-05）**
 > 本文件回答三件事：**什么层不能直接调用什么层**、**共享模块怎么改**、**哪些做法一律禁止**。
 > 冲突时以 `立项报告草稿.md` 的四层架构（表现层 / 应用服务层 / 核心模块层 / 数据持久层）为准。
 
@@ -40,14 +40,14 @@ apps/ui ──(generated TS only)──> apps/desktop/src-tauri ──> L3 servi
 | `llm` | `contracts`, `core` | `reqwest`, `serde_json` | `tauri`, `rusqlite`, `qdrant-client`, `tantivy`, 任一 L3 |
 | `fs` | `contracts`, `core`, `storage` | `walkdir`, `trash`(可选) | `tauri`, `pipeline`, `index`, `sync`, `search`, `kb` |
 | `sync` | `contracts`, `core`, `storage`, `pipeline`, `index`, `fs` | `notify`, `sha2` | `tauri`, `kb`, `search`, `llm`, `history` |
-| `search` | `contracts`, `core`, `storage`, `index`, `llm` | `serde_json` | `tauri`, `pipeline`(禁止解析), `kb`, `fs`, `sync` |
+| `search` | `contracts`, `core`, `storage`, `index`, `llm`, `pipeline`(**仅 `Embedder` 端口**) | `serde_json` | `tauri`, `pipeline` 的解析/分块接口, `kb`, `fs`, `sync` |
 | `history` | `contracts`, `core`, `storage` | — | `tauri`, `index`, `llm`, `search`, `kb` |
 | `kb` | `contracts`, `core`, `storage`, `pipeline`, `index`, `fs`, `settings`, `sync` | `zip`, `sha2` | `tauri`, `search`(禁止编排检索) |
 | `settings` | `contracts`, `core`, `storage` | `keyring`/`aes-gcm` | `tauri`, `index`, `pipeline` |
 | `apps/desktop` | 全部 L3 + `tauri` | `tauri`, `tauri-specta` | `qdrant-client`, `rusqlite`, `tantivy`, `ort`（直接依赖即违规） |
 | `apps/ui` | 无 Rust | `react`, `@tauri-apps/api` | 手写 IPC 类型、直接 `fetch` 外部服务 |
 
-**说明**：`apps/desktop` 允许 `tauri` 但**不得**直接依赖引擎库；它只能通过 L3 trait 工作。`index` 与 `pipeline` 互不依赖——两者由 L3 编排（`sync`/`kb`）。
+**说明**：`apps/desktop` 允许 `tauri` 但**不得**直接依赖引擎库；它只能通过 L3 trait 工作。`index` 与 `pipeline` 互不依赖——两者由 L3 编排（`sync`/`kb`）。`search` 唯一允许触碰 `pipeline` 的是 `Embedder` 端口（查询向量生产，F1）；解析/分块仍禁止，装配在 `apps/desktop` 完成。
 
 ---
 

@@ -37,7 +37,7 @@
 │  ├─ kb.sqlite3          # 元数据库（WAL 模式）
 │  ├─ kb.sqlite3-wal / -shm
 │  ├─ files/              # 知识依据副本根（保留目录结构与 mtime）
-│  ├─ cache/<file_id>/<content_hash>/   # 解析缓存（C）
+│  ├─ cache/<file_id>/<parser_version>-<options_hash>/<content_hash>/   # 解析缓存（C）
 │  ├─ locks/kb.lock       # 单实例写锁（flock）
 │  └─ tmp/                # 原子写中转
 ├─ <kb_id>.tmp/           # 创建中的暂存，成功后原子 rename；启动时清理
@@ -118,7 +118,7 @@
 | `table` | `sheet`, 可选 `row`/`col` | csv：`sheet` 为文件名；xlsx：按 sheet 必填 |
 | `notebook` | `cell`(0-based), `cell_kind` | ipynb code/markdown 分离后回指 |
 
-**不变量**：`text.line_end >= line_start >= 1`；`pdf.page >= 1`；`image.file` 必须等于该 chunk 所属 `rel_path`。
+**不变量**：`text.line_end >= line_start >= 1`；`pdf.page >= 1`；`image` 分两种合法情形：①独立图片，`image.file` 等于该 chunk 所属 `rel_path`；②文档内抽取图，`image.file` 以 `assets/` 开头、相对该文档的缓存目录（`cache/<file_id>/<parser_version>-<options_hash>/<content_hash>/`），不得回指 `files/`（C-10）。
 
 ### 2.4 `ParsedDocument`
 
@@ -135,7 +135,7 @@
 | `parsed_at` | time | ✔ | |
 | `elapsed_ms` | u64 | ✔ | |
 
-`Block`：`block_id`(string)、`order`(u32, 0-based 全局序)、`block_type`(`TEXT|TITLE|TABLE|CODE|IMAGE|LIST`)、`text`(string\|null)、`source_location`(`SourceLocation`)、`level`(u32\|null，标题层级)、`table`(`{sheet, rows: string[][]}|null`)、`image`(`{rel_path}|\null`)、`metadata`(map\|null)。
+`Block`：`block_id`(string)、`order`(u32, 0-based 全局序)、`block_type`(`TEXT|TITLE|TABLE|CODE|IMAGE|LIST`)、`text`(string\|null)、`source_location`(`SourceLocation`)、`level`(u32\|null，标题层级)、`table`(`{sheet, rows: string[][]}|null`)、`image`(`{rel_path}|\null`；`rel_path` 基准见 §2.3 的两种情形)、`metadata`(map\|null)。
 
 `ParseWarning`：`code`(`ENCRYPTED|PARTIAL|EMPTY_TEXT|TOO_LARGE|OCR_REQUIRED|FALLBACK`)、`message`、`source_location?`。
 
@@ -399,8 +399,9 @@
 | `VectorCfg`（内部） | `{collection, dim, distance:"cosine", on_disk: true}` | B |
 | `VectorQuery` / `Bm25Query`（内部） | `{query_or_vector, top_k, filters}`（前者为向量，后者为查询串） | B |
 | `ScoredChunk`（内部） | `{chunk_id, score, retriever}`（**不含预览文本**，见 `interface-contracts.md` §3.7） | B |
+| `PathUpdate`（内部） | `{chunk_id, rel_path, content}`：移动时批量交给 `IndexService::update_path`（Tantivy 无 update，需 delete+add；F5） | B |
 | `LlmProbeResult` | `{ok, model?, latency_ms, error?}` | B |
-| `ParserHealth` | `{ok, protocol_version, mineru_version, inflight, supported_formats[]}` | C |
+| `ParserHealth` | `{ok, protocol_version, mineru_version, inflight, supported_formats[], uptime_ms?}`（无 `visited`；C-2） | C |
 | `IndexHealth` | `{qdrant_ok, tantivy_ok, collections, error?}` | B |
 | `HashRecord`（内部） | `{kb_id, rel_path, file_id, content_hash, size, mtime, hashed_at}` | A |
 | `KbMetaRow`（内部） | `kb_meta` 表的一行（DB 映射，不直接暴露给 UI） | A |
@@ -889,19 +890,22 @@
 
 ## 7. 解析缓存布局（C）
 
+> 缓存跟随知识库，不跟随应用：`initialize.cache_root` 只作模型/临时文件根，**不是**解析缓存根（C-5）。
+
 ```
-<kb_root>/cache/<file_id>/<content_hash>/
+<kb_root>/cache/<file_id>/<parser_version>-<options_hash>/<content_hash>/
 ├─ parsed.json        # ParsedDocument 序列化（不含绝对路径）
 ├─ blocks.jsonl       # 可选：大文档分块流
-├─ assets/            # 抽取的图片/表格截图（可被 chunk 引用）
+├─ assets/            # 抽取的图片/表格截图（可被 chunk 引用，基准为本目录）
 └─ meta.json          # {parser, version, mode, created_at, source_hash}
 ```
 
 规则：
 
-1. 缓存键 = `(file_id, content_hash, parser_version, parse_options_hash)`；任一变化即未命中。
+1. 缓存键 = `(file_id, parser_version, parse_options_hash, content_hash)`，与上述目录层级**一一对应**；任一变化即未命中。
 2. 缓存只增不改，删除文件时级联清理；可安全删除（等价首次解析）。
 3. `parsed.json` 内只用 `rel_path`；导出时按 `ExportRequest.include_cache` 决定是否打包。
+4. 抽取图 `assets/` 的引用基准是本缓存目录（见 §2.3 情形②），**不得**写入 `files/`。
 
 ---
 

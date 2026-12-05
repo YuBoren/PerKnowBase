@@ -64,6 +64,19 @@ pub struct IndexItem {
     pub vector: Vec<f32>,
 }
 
+/// 移动时批量更新索引路径（Tantivy 需 delete+add，故带正文；F5）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct PathUpdate {
+    /// 块 id。
+    pub chunk_id: ChunkId,
+    /// 新的相对路径（POSIX）。
+    pub rel_path: String,
+    /// 块正文（来自 `chunk.content`，用于 Tantivy 重建）。
+    pub content: String,
+}
+
 /// 向量集合配置（`data-model.md` §3.1）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]

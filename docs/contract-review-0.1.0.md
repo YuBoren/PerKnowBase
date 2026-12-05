@@ -1,6 +1,6 @@
 # 契约评审记录 · `contract_version 0.1.0`（PX-02）
 
-> 目的：把“契约冻结”从口头约定变成可核对的签字流程。状态：**全部签字完成（2026-12-05）**（A 自查完成；B 2026-11-09、C 2026-12-05、D 2026-12-05 已签；A 待把 DEC 转 `Accepted` 并在 `contracts/CHANGELOG.md` 标记冻结）。
+> 目的：把“契约冻结”从口头约定变成可核对的签字流程。状态：**已冻结（2026-12-05）**（A 自查；B 2026-11-09、C 2026-12-05、D 2026-12-05 签字；A 已转 DEC、`CHANGELOG` 已标冻结，裁决见 §7/DEC-20261205-29）。
 > 依据：`AGENTS.md` §4.2（契约唯一路径）、`contracts/README.md` §2（版本化）、`任务分工建议.md` §四 W0（审核分工）。
 
 ## 1. 评审对象
@@ -20,7 +20,7 @@
 - [x] B 签字：检索/索引/LLM/历史接口 + Qdrant payload/进程契约（DEC-20261031-25）——2026-11-09，附条件（见 §4.4）
 - [x] C 签字：sidecar 协议 + `ParsedDocument`/`FileNode`/`DocumentChunk`/`SyncEvent` + 缓存布局 + `BlockType` 大小写（DEC-20261031-26）——2026-12-05，**有条件同意冻结**（见 §4.5）
 - [x] D 签字：39 条命令 / 7 个事件的前端可用性、生成物与 mock 规范——2026-12-05，附条件（见 §4.6）
-- [ ] 无 `Disputed` 状态的 DEC；`Proposed` 项已转 `Accepted` 或明确推迟到 0.1.1
+- [x] 无 `Disputed` 状态的 DEC；`Proposed` 项已转 `Accepted` 或明确推迟到 0.1.1（DEC-20261205-29）
 
 ## 3. A 的自查结果（2026-10-31）
 
@@ -176,7 +176,7 @@
 
 | 角色 | 结论 | 日期 | 备注 |
 |---|---|---|---|
-| A | 同意冻结（待全体签字） | 2026-10-31 | 见 §3 自查 |
+| A | 同意冻结（收尾完成） | 2026-10-31 / 2026-12-05 | 见 §3 自查与 §7 裁决；DEC-20261031-25/26、DEC-20261205-28 已转 `Accepted` |
 | B | 有条件同意冻结（F4/F5 冻结前改；F1/F2/F6 须 W1 前定；F3/F7 从容） | 2026-11-09 | 已确认 DEC-20261031-25；意见见 §4.4 |
 | C | 有条件同意冻结（C-2/C-3/C-7 冻结前改；C-5/C-10 冻结前定口径；C-1/C-4/C-8/C-9 PATCH；C-6 W1 前定） | 2026-12-05 | 已确认 DEC-20261031-25（无异议）与 DEC-20261031-26（`BlockType` 大写）；意见见 §4.5；PC-02/PC-03 已交付 |
 | D | 有条件同意冻结（D-1/D-2/D-4/D-8/D-9/D-10/D-11 冻结前处理；D-3/D-5/D-6/D-7 W1 前） | 2026-12-05 | 已确认 DEC-20261031-25（对前端不可见）与 DEC-20261031-26（`BlockType` 大写）；意见见 §4.6；PD-01 完成 |
@@ -187,10 +187,37 @@
 
 | 事项 | 归属 | 计划 |
 |---|---|---|
-| `crates/contracts` 的 `ts` feature 缺 4 处派生（`ErrorCode`/`EventName`/`BlockType`/`ParseWarningCode`） | A（D 以最小补丁提交，见 D-9） | **已补**（2026-12-05，PD-03）：`ts` 特性 156 项 ts-rs 导出测试通过；`gen-diff` 作业随 `scripts/gen-types.ps1` 生效 |
-| `apps/ui` 与 `lib/tauri-api` 生成物 | D | **已完成**（2026-12-05，PD-02/PD-03）：`check-boundaries` 扫描 184 个 TS 文件；`version.ts` 版本比对已启用；39 命令 / 7 事件 / 156 类型 |
+| `crates/contracts` 的 `ts` feature 缺 4 处派生（`ErrorCode`/`EventName`/`BlockType`/`ParseWarningCode`） | A（D 以最小补丁提交，见 D-9） | **已补**（2026-12-05，PD-03）：`ts` 特性 157 项 ts-rs 导出测试通过；`gen-diff` 作业随 `scripts/gen-types.ps1` 生效 |
+| `apps/ui` 与 `lib/tauri-api` 生成物 | D | **已完成**（2026-12-05，PD-02/PD-03）：`check-boundaries` 扫描 185 个 TS 文件；`version.ts` 版本比对已启用；39 命令 / 7 事件 / 157 类型 |
 | `cargo build`/`clippy` 未在评审机验证（无 crates 缓存） | A | CI `rust` 作业（ubuntu + windows） |
 | sidecar 黄金报文样例（PC-02） | C | **已完成**（2026-12-05）：`tests/mocks/sidecar/` 16 个样例（5 方法对 + 6 个错误码）+ `python/parsers` 回放与校验单测 |
 | CI 没有 python 作业：sidecar 单测与 fixtures 自检未进门禁 | A | 在 `ci.yml` 增加 `python` 作业：`python -m unittest discover -s python/parsers/tests -t python/parsers` + `python tests/integration/fixtures/check_fixtures.py`（W1） |
 | `tests/mocks/` 之前不在 `docs/project-structure.md` 目录树（PC-02 新建） | C | 已在同一 PR 补入 §1/§5 目录树并注明归属 |
 | `.gitignore` 的 `tests/integration/fixtures/remote/*` 会把说明文件一并忽略 | C | 已在同一 PR 加 `!tests/integration/fixtures/remote/README.md`（2026-12-05） |
+
+## 7. A 的收尾裁决（2026-12-05，DEC-20261205-29）
+
+**冻结前已修（0.1.0 内）**：
+
+| 项 | 处理 |
+|---|---|
+| F4 | `HistoryService::list` / `MetadataRepo::history_list` → 分页 `(offset, limit) -> HistoryPage`；`history_trim` 增加 `max_bytes` |
+| F5 | `IndexService::update_path` → `&[PathUpdate{chunk_id, rel_path, content}]`；新增 `PathUpdate` 类型 |
+| F1 | 允许 `search` 依赖 `pipeline` 的 `Embedder` 端口（仅端口；解析/分块仍禁），矩阵与说明已改 |
+| F2 | `MetadataRepo` 增 `kb_meta_incr_index_version`（单事务 +1 返回） |
+| C-2 | `health → ParserHealth`（`uptime_ms` 可选；删除 `visited`） |
+| C-3 | `parse_file` 参数补 `rel_path`，`abs_path` 位置写死 |
+| C-7 | `-32001` 明确 `retryable=false`、`reason=protocol_major_mismatch`、不参与重启 |
+| C-5 | 缓存跟随库：`cache/<file_id>/<parser_version>-<options_hash>/<content_hash>/`；`cache_root` 只作模型/临时根 |
+| C-10 | 抽取图以缓存 `assets/` 为基准；独立图片仍以 `files/` 为基准 |
+| D-1 | 命令 IPC 载荷键固定 `payload` |
+| D-2 | `app_info` 补 `parser_protocol_version` |
+| D-4 | `kb_delete.keep_export` 定为 `boolean`；`delete` 签名同步 |
+| D-8 | `events.schema.json` 的 `name` 改 7 值枚举；约定生成 `EventPayloadMap` |
+| D-10 | 生成 TS 沿用 serde 线上 `snake_case`；`camelCase` 仅 TS 内部 |
+| D-11 | 检索模式由命令名决定，`mode` 不一致返回 `SEARCH_INVALID_REQUEST` |
+| D-9 | 4 处 `ts` 派生复核通过（D 已补） |
+
+**推迟到 0.1.1 / W1 前**：F3、F6、F7；C-1、C-4、C-6、C-8、C-9；D-3、D-5、D-6、D-7。
+
+**冻结结论**：`contract_version 0.1.0` 自 2026-12-05 起冻结；后续任何变更按 `contracts/README.md` §2/§3 执行。

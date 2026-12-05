@@ -3,18 +3,24 @@
 > 记录 `contract_version` 变化；每次变更只在顶部新增一条（版本、日期、级别、影响面、DEC），不在此重述字段。
 > 版本号须与 `README.md` 顶部、`crates/contracts/src/version.rs`、生成的 `lib/tauri-api/version.ts` 一致。
 
-## [0.1.0] - 2026-10-28 - 初始冻结
+## [0.1.0] - 2026-12-05 - **已冻结**
 
-- 范围：接口契约、数据模型契约（磁盘布局、对象/枚举、表结构、Qdrant/Tantivy、导出包）、架构边界与禁令。
-- 格式矩阵含 `.xlsx`（`FileKind.xlsx`）；全局搜索为【扩展】，仅保留 `SearchScope.global` 预留。
-- 相关决策：见 `decisions.md` 索引（DEC-20261026-*、DEC-20261028-*）。
-- 未完成：等待评审签字（PX-02）后冻结。
+- 范围：接口契约、数据模型契约（磁盘布局、对象/枚举、表结构、Qdrant/Tantivy、导出包、解析缓存）、架构边界与禁令、`schemas/` 五件套。
+- 评审：`docs/contract-review-0.1.0.md`（A 自查；B 2026-11-09、C 2026-12-05、D 2026-12-05 签字）；A 收尾完成，DEC-20261031-25/26、DEC-20261205-28 转 `Accepted`，裁决见 DEC-20261205-29。
+- 格式矩阵含 `.xlsx`；全局搜索为【扩展】，仅保留 `SearchScope.global` 预留。
 
-### 0.1.0 预冻结补齐（2026-10-31，不改变字段/命令/事件，版本号不变）
+### 冻结前修订（2026-12-05，均在 0.1.0 内，无版本号变化）
 
-- **新增** `contracts/schemas/` 五件套 + `examples/` 6 个样本：`app-settings`、`kb-settings`、`export-manifest`、`events`、`sidecar`（PA-03）；使用说明见 `README.md` §6（PA-04）。
-- **补充** `data-model.md` §3.1.1「Qdrant 进程契约」：启动参数、端口回退、单实例、就绪/健康、重启退避、关闭、数据目录迁移、版本升级（PX-01，DEC-20261031-25，待 B 确认）。
-- **澄清** `data-model.md` §4.2 `merge_journal.status`：明确为**条目级**状态（`planned`/`done`/`rolled_back`），整体状态在 `merge_op.status`（PATCH，无行为变化）。
-- **裁决** `BlockType` 取值：按 §2.4 字面用大写；`README.md` §4 补“代码型枚举报大写”例外（DEC-20261031-26，待 C 确认）。
-- **代码** `crates/contracts` 落地对应类型与 `CONTRACT_VERSION`/`SCHEMA_VERSION`/`PARSER_PROTOCOL_VERSION`（PA-05）；`crates/core` 落地 `EventSink`/`CancelToken`/路径与哈希工具（PA-06）。
-- **代码澄清** `AppError` 派生 `PartialEq`（`llm_probe`、`kb://op-done` 等含 `Option<AppError>` 的结构需要比较）；仅 Rust 侧派生，**线上 JSON 不变**。
+- **F4**：`HistoryService::list` / `MetadataRepo::history_list` 改为分页（`offset/limit → HistoryPage`），`history_trim` 增加 `max_bytes`。
+- **F5**：`IndexService::update_path` 改为批量 `&[PathUpdate{chunk_id, rel_path, content}]`（Tantivy 无 update，需 delete+add）。
+- **F1/F2**：允许 `search` 依赖 `pipeline` 的 `Embedder` 端口；`MetadataRepo` 增加 `kb_meta_incr_index_version`（MINOR，W1 前落地）。
+- **C-2**：`health` 返回 `ParserHealth`（无 `visited`，`uptime_ms` 可选）；**C-3**：`parse_file` 参数补 `rel_path`；**C-7**：`-32001` 明确 `retryable=false`、不参与重启。
+- **C-5**：解析缓存键与布局统一为 `cache/<file_id>/<parser_version>-<options_hash>/<content_hash>/`；**C-10**：抽取图以缓存 `assets/` 为基准，独立图片仍以 `files/` 为基准。
+- **D-1**：命令 IPC 载荷键固定 `payload`；**D-2**：`app_info` 补 `parser_protocol_version`；**D-4**：`kb_delete.keep_export` 定为 `boolean`；**D-8**：`events.schema` 的 `name` 改为 7 值枚举并约定生成 `EventPayloadMap`；**D-10**：生成 TS 沿用 serde 线上 `snake_case`；**D-11**：检索模式由命令名决定。
+- 代码同步：`crates/contracts` 的 `ParserHealth` 增可选 `uptime_ms`、新增 `PathUpdate`；`crates/contracts` 4 处 `ts` 派生由 D 补齐并经 A 复核（D-9）。
+
+### 留待 0.1.1（不阻塞冻结）
+
+- B：F3（`chunk_get_many`）、F6（payload/Tantivy/`IndexItem` 加 `mtime` + `rel_path_prefix` 策略）、F7（`WarningCode`）。
+- C：C-1（`ParseOptions` 线上字段映射）、C-4（`cancel.target_id`）、C-6（大文档 32 MiB 策略）、C-8（标准 JSON-RPC 错误码映射）、C-9（`format` = `FileKind`）。
+- D：D-3（`history_clear.before`）、D-5（`OpResult`）、D-6（同 F7）、D-7（`fs_list_children` 默认分页参数）。
