@@ -88,20 +88,18 @@
 3. **C**：PC-01/02/03 已完成（评审意见 + 签字、sidecar 骨架 + 黄金报文、fixtures + 期望清单）。等 A 对 C-2/C-3/C-7 的裁决后同步 `tests/mocks/sidecar/` 的 `rel_path` 与 health 形态；W1 起 `crates/pipeline`（txt/md/ipynb 解析 + `Chunker`）与 `crates/sync` 路由骨架；`fixtures/manifest.json` 的期望交 D 在 `scenarios/parse-matrix` 执行。
 4. **D**：PD-01~04 已交付（签字、壳、生成链、E2E 骨架）。Phase-1：用 `lib/tauri-api` 的 `commands`/`EventPayloads` 接 `app_info` 版本闸门与 `sync://progress`/`index://status` 订阅；装 Chromium 后跑一次 E2E；`fixtures/manifest.json` 的期望在 `tests/integration/scenarios/parse-matrix` 执行（等 C 的 pipeline）。
 5. **A**：Phase-1 起步补 `crates/storage` 的 `MetadataRepo` 端口与迁移 runner、`crates/kb`/`crates/settings` 服务骨架；命令按 `commands/table.rs` 的 `Pending` 列表逐个接上。
-6. **CI 重跑**：workflow 语法已修（DEC-20261031-27），推送后重跑一次；`ui`/`gen-diff` 两条作业因 `apps/ui` 与 `scripts/gen-types.ps1` 已存在将**真正执行**（不再空转），需确认 `rust`、`contracts`、`guards`、`ui`、`gen-diff` 五条首绿。
+6. **CI 重跑**：workflow 语法已修（DEC-20261031-27），推送后重跑一次；`ui`/`gen-diff` 两条作业因 `apps/ui` 与 `scripts/gen-types.ps1` 已存在将**真正执行**（不再空转），需确认 `rust`、`contracts`、`guards`、`ui`、`gen-diff` 五条首绿。**已确认全绿。**
 
 ## 5. 阻塞与待决
 
-- **CI 首跑未完成**：首推因 workflow 语法被 GitHub 拒绝（job 级 `if` 不支持 `hashFiles`），已修并记 DEC-20261031-27；修复后需重跑一次，确认 `rust`（fmt/clippy/test）与 `contracts`/`guards` 作业首绿。
-- **本机验证缺口**：沙箱默认拒绝 `cargo` 创建 `rustc` 子进程、`node`/`pnpm` 创建子进程，需放宽沙箱后才能跑。本轮已跑：`cargo fmt --all --check`（通过）、`cargo clippy -p perknow-contracts -p perknow-core --all-targets -- -D warnings`（通过）、`perknow-contracts` 的 `ts` 特性 156 项测试（通过）、五个校验脚本（全通过）、`pnpm --dir apps/ui typecheck/lint/test/build`（全绿）、`gen-types` 重跑 hash 一致。**未跑通**：`cargo clippy/test --workspace`（`libsqlite3-sys` 的 `cl.exe` 无法加载 `c1.dll`，环境限制而非代码错误）。**CI 仍是最终闸门**。
+- **本机验证缺口**：**未跑通**：`cargo clippy/test --workspace`（`libsqlite3-sys` 的 `cl.exe` 无法加载 `c1.dll`，环境限制而非代码错误）。**CI 仍是最终闸门**。
 - **e2e 未实跑**：`tests/e2e` 已可被发现（3 条用例），但本机未安装 Chromium（`pnpm --dir apps/ui exec playwright install chromium`）；CI 暂无 e2e 作业（Phase-1 由 D 补）。
 - **待 A 复核的三处跨目录改动**（用户已授权本轮保留，2026-12-05）：`crates/contracts` 的 4 处 `ts` 派生（评审 D-9，PD-03 前置，4 行、不改字段/取值）、`apps/desktop/src-tauri/tauri.conf.json`（PD-02 任务明确要求：`frontendDist` → `../../ui/dist`、删 `placeholder-dist`）、`LICENSES/THIRD-PARTY.md` §2（前端依赖按实际版本登记）。
 - **D 段契约缺口待 A 裁决**：D-1（invoke 载荷键，D 暂按 `payload` 生成）、D-2/D-10/D-11（文档 PATCH）、D-4（`kb_delete.keep_export` 签名）、D-8（`events.schema` 枚举化 + 事件映射说明）、D-9（4 处 `ts` 派生）；D-3/D-5/D-6/D-7 在 W1 前补。见 `docs/contract-review-0.1.0.md` §4.6.2。
 - **C 段契约缺口待 A 裁决**：C-1~C-10（`docs/contract-review-0.1.0.md` §4.5.2）。C-2（`health` 返回形态）/ C-3（`parse_file` 补 `rel_path`）/ C-7（-32001 不可重试）建议冻结前改；C-5（缓存根与缓存键）/ C-10（文档抽取图的位置基准）冻结前定口径；其余为 PATCH 澄清。`python/parsers` 与黄金报文已按 C-3 实现，A 若驳回只需删 1 个字段 + 1 个样例键。
 - **CI 缺 python 作业**：`python/parsers` 的 63 项单测与 `tests/integration/fixtures/check_fixtures.py` 目前只能本地跑，未进门槛（`ci.yml` 归 A）。
-- **本轮改动已提交（D）**：`Agent-Task: PD-01,PD-02,PD-03,PD-04,PX-02`、`Agent-Decision: DEC-20261205-28`；**未 push**（等 A 复核 4 行 `ts` 派生与 `LICENSES` §2 后由 A/用户决定 PR）。
-- 待用户确认：`LICENSES/THIRD-PARTY.md` §3 的 Phase-1 依赖（qdrant-client / tantivy / ort / notify / reqwest / zip / keyring 等）选型与许可；MinerU（AGPL）以独立进程使用的边界。
-- 开放问题见 [`decisions.md`](decisions.md) §5（历史上限、回收站、移动端构造、OCR 预留）。
+- 待用户确认：`LICENSES/THIRD-PARTY.md` §3 的 Phase-1 依赖（qdrant-client / tantivy / ort / notify / reqwest / zip / keyring 等）选型与许可；MinerU（AGPL）以独立进程使用的边界。**已确认，待更新。**
+- 开放问题见 [`decisions.md`](decisions.md) §5（历史上限、回收站、移动端构造、OCR 预留）。**已确认，按建议去做。**
 
 ## 6. 交接约定
 
