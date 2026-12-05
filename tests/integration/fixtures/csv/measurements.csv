@@ -1,0 +1,4 @@
+sample,wavelength_nm,n,uncertainty
+si,405,3.50,0.02
+si,532,3.48,0.02
+sio2,633,1.46,0.01

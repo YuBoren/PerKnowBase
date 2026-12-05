@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":"0199a1f0-dddd-7c3a-9d2e-000000000014","error":{"code":-32011,"message":"格式不在支持矩阵：exe","data":{"app_code":"PARSE_UNSUPPORTED","retryable":false,"file_id":"0199a1f0-cccc-7c3a-9d2e-000000000004","reason":"format_not_supported","format":"exe"}}}

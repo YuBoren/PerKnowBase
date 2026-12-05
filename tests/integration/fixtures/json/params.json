@@ -1,0 +1,19 @@
+{
+  "experiment": "optics-2026",
+  "wavelengths_nm": [
+    405,
+    532,
+    633
+  ],
+  "samples": [
+    {
+      "name": "si",
+      "n": 3.5
+    },
+    {
+      "name": "sio2",
+      "n": 1.46
+    }
+  ],
+  "notes": "用于折射率拟合"
+}

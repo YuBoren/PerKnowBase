@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":"0199a1f0-dddd-7c3a-9d2e-000000000006","error":{"code":-32001,"message":"sidecar 协议不兼容：期望 1.0，收到 2.0","data":{"app_code":"PARSER_UNAVAILABLE","retryable":false,"reason":"protocol_major_mismatch","expected":"1.0","received":"2.0"}}}

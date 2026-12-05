@@ -1,6 +1,6 @@
 # 契约评审记录 · `contract_version 0.1.0`（PX-02）
 
-> 目的：把“契约冻结”从口头约定变成可核对的签字流程。状态：**进行中**（A 自查完成，B/C/D 待签）。
+> 目的：把“契约冻结”从口头约定变成可核对的签字流程。状态：**进行中**（A 自查完成，B 2026-11-09、C 2026-12-05 已签，**待 D**）。
 > 依据：`AGENTS.md` §4.2（契约唯一路径）、`contracts/README.md` §2（版本化）、`任务分工建议.md` §四 W0（审核分工）。
 
 ## 1. 评审对象
@@ -18,7 +18,7 @@
 - [x] A 自查：五条 CI 闸门在本地/CI 全绿（见 §3）
 - [x] 文档与代码同版本：`contracts/*.md` 三处 + `CHANGELOG` + `crates/contracts/src/version.rs`
 - [x] B 签字：检索/索引/LLM/历史接口 + Qdrant payload/进程契约（DEC-20261031-25）——2026-11-09，附条件（见 §4.4）
-- [ ] C 签字：sidecar 协议 + `ParsedDocument`/`FileNode`/`DocumentChunk`/`SyncEvent` + 缓存布局 + `BlockType` 大小写（DEC-20261031-26）
+- [x] C 签字：sidecar 协议 + `ParsedDocument`/`FileNode`/`DocumentChunk`/`SyncEvent` + 缓存布局 + `BlockType` 大小写（DEC-20261031-26）——2026-12-05，**有条件同意冻结**（见 §4.5）
 - [ ] D 签字：39 条命令 / 7 个事件的前端可用性、生成物与 mock 规范
 - [ ] 无 `Disputed` 状态的 DEC；`Proposed` 项已转 `Accepted` 或明确推迟到 0.1.1
 
@@ -53,10 +53,12 @@
 
 ### 4.2 C（数据管线与同步）
 
-- [ ] `interface-contracts.md` §6 sidecar：方法集、`-320xx` 错误映射、生命周期、`max_parallel`
-- [ ] `data-model.md` §2.4 `ParsedDocument`/`Block`、§2.5 `DocumentChunk`、§2.10 `SyncEvent`、§7 缓存布局
-- [ ] `sidecar.schema.json` 与 `ParsedDocument` 字段一致；DEC-20261031-26 的 `BlockType` 大写
-- [ ] `parse.rs`/`sync.rs`/`file.rs` 的字段与枚举取值
+- [x] `interface-contracts.md` §6 sidecar：方法集、`-320xx` 错误映射、生命周期、`max_parallel`
+- [x] `data-model.md` §2.4 `ParsedDocument`/`Block`、§2.5 `DocumentChunk`、§2.10 `SyncEvent`、§7 缓存布局
+- [x] `sidecar.schema.json` 与 `ParsedDocument` 字段一致；DEC-20261031-26 的 `BlockType` 大写
+- [x] `parse.rs`/`sync.rs`/`file.rs` 的字段与枚举取值
+
+> C 审核结论（2026-12-05）：以上 4 项逐条核对完毕；确认 DEC-20261031-25（无异议）与 DEC-20261031-26（`BlockType` 大写）。字段级异议清单见 §4.5.2（C-1 ~ C-10），其中 C-2/C-3/C-7 建议在冻结前修订。
 
 ### 4.3 D（前端基础设施与质量）
 
@@ -96,13 +98,51 @@
 
 > 签字附带条件：**F4、F5** 由 A 在 `contract_version 0.1.0` 冻结前修订（均为 trait 签名调整，实现未写，成本为 0）；**F1、F2、F6、F7** 归入 0.1.1，其中 F1/F2/F6 必须在 W1 动手前定（否则 `crates/index` 的 `IndexItem` 与 `SearchService` 装配要返工）；**F3** 为建议项，可与 F1 合并一次补。B 在 W1 动 `crates/index` 时按现有契约先行，不以此为阻塞。
 
+### 4.5 C 的审核意见（2026-12-05）
+
+> 审核范围：`interface-contracts.md` §3.4/§3.5/§3.6/§6；`data-model.md` §1.2（库目录与 cache）、§2.2/§2.3/§2.4/§2.5/§2.10、§2.16 中 owner 为 C 的类型、§5.2/§5.4、§7；`schemas/sidecar.schema.json`；`crates/contracts` 的 `file.rs`/`parse.rs`/`sync.rs`。
+> 结论：**有条件同意冻结**。C 段字段定义与本侧实现口径无异议项见 §4.5.1；§4.5.2 的 10 条缺口按标注时点补齐。其中 **C-2/C-3/C-7** 属报文形态与错误语义，建议在 `contract_version 0.1.0` 冻结前修订（实现未写、黄金报文未定稿，成本≈0）。
+> 配套交付（PC-02/PC-03）：`python/parsers` 协议骨架 + `tests/mocks/sidecar/` 16 个黄金报文 + `tests/integration/fixtures/` 12 个样例与期望清单；黄金报文已通过 `sidecar.schema.json` 校验，是 C-2/C-3/C-7 建议形态的可执行基线。
+
+#### 4.5.1 已确认（无异议）
+
+| # | 项 | 结论 |
+|---|---|---|
+| 1 | §2.4 `ParsedDocument`/`Block`/`ParseWarning` | 字段与必填齐全；`BlockType`/`ParseWarningCode` 大写（DEC-20261031-26）与 schema `$defs` 一致；`table`/`image`/`metadata` 用 null 而非缺省键，与 schema `required` 对得上，可直接作黄金报文基线。 |
+| 2 | §2.3 `SourceLocation` 五个变体 | 判别字段与必填项清晰；text 1-based、pdf 1-based、notebook 0-based 足以实现 F-02 的跳转；独立图片与抽取图的位置基准见 C-10。 |
+| 3 | §2.5 `DocumentChunk` | `content` 为 BM25/嵌入唯一文本源（BAN-07）、`(kb_id,file_id,seq)` 唯一、`content_hash=sha256(normalized)` 可支撑去重与增量；与 §3.5 `Chunker` 的确定性要求自洽。 |
+| 4 | §2.2 `FileNode` | 目录也分配 `file_id`（移动后引用稳定）、`parse_status` 目录恒 `skipped`、`error{code,message}` 对应 DDL 两列；`fs_*` 与目录树 UI 可直接落地。 |
+| 5 | §2.10 / §5.4 同步对象与路由 | 四类事件 × 动作序列明确，`move` 只改元数据与索引路径（不重解析）与立项报告 2.4 一致；`SyncEventKind`/`SyncSource`/`SyncActionKind` 小写取值与 `crates/contracts/src/sync.rs` 一致。 |
+| 6 | §3.4/§3.5/§3.6 服务签名 | fs 写盘后发 active 事件、`DocumentParser`/`Chunker`/`Embedder` 端口分工、`SyncService::route` 纯路由无副作用，均可在 `crates/fs`/`pipeline`/`sync` 落地；与依赖矩阵（sync 可依赖 storage+index，pipeline 不依赖 index）不冲突。 |
+| 7 | §6.1 传输与 §6.4 生命周期 | NDJSON/UTF-8/stdout 只放协议帧、32 MiB 单行、20s 启动（首次 120s）、5s 探活×3、崩溃重启≤3 次、空闲 5 分钟 `shutdown`、`max_parallel=2` 且排队在 Rust 侧——C 侧实现无歧义（大文档风险见 C-6）。 |
+| 8 | `sidecar.schema.json` 与 §6.2/§6.3 | 信封 `additionalProperties:false` + 5 方法枚举 + 6 个 -320xx 映射；`ParsedDocument` 10 个必填键、`Block` 9 个键与 §2.4 一致；黄金报文逐条通过校验（含缺 `jsonschema` 时回退 `scripts/validate-schemas.py` 内置校验器的路径）。 |
+| 9 | DEC-20261031-26 `BlockType` 大写 | **C 确认**：代码型枚举报大写（TEXT/TITLE/TABLE/CODE/IMAGE/LIST、`ParseWarning.code`），业务类别枚举小写（`FileKind`/`ChunkType`/`Sync*`）。`python/parsers` 的 `models.BLOCK_TYPES` 与黄金报文已按大写落地。 |
+| 10 | DEC-20261031-25（PX-01，Qdrant 进程契约） | **C 无异议**：C 侧只在写入联调时消费 `runtime.json` 的端口与 `/healthz` 结果，不参与进程管理；"已成功批次不重放 + 置 `partial_failed`"对 `sync` 的任务语义无额外要求。 |
+
+#### 4.5.2 待补缺口
+
+| # | 缺口 | 证据 | 影响 | 建议处置 | 时点 |
+|---|---|---|---|---|---|
+| C-1 | **`ParseOptions` 线上字段名与 Rust 类型不一致** | §6.2 `options:{mode, page_range?, keep_cache, ocr}`；§2.16 `ParseOptions{mineru_mode, cache_enabled, ocr, page_range}` | Rust 侧若直接序列化领域类型，sidecar 读不到 `mode` 会静默回落 `standard`、`keep_cache` 丢失导致重复解析，且 §7 的 `parse_options_hash` 与实际行为不符 | §6.2 补一行映射（`mode`↔`mineru_mode`、`keep_cache`↔`cache_enabled`），`crates/pipeline` 用独立 wire DTO，禁止直接序列化领域类型；本骨架已把映射收敛在 `models.ParseOptions.from_wire/to_wire` 一处 | PATCH，W1 前 |
+| C-2 | **`health` 返回形态与 `ParserHealth` 冲突，`visited` 未定义** | §6.2 `health → {ok, uptime_ms, inflight, visited}`；§2.16 `ParserHealth{ok, protocol_version, mineru_version, inflight, supported_formats[]}`；`crates/contracts/src/parse.rs` 的 `ParserHealth` 与后者一致、无 `uptime_ms`/`visited`，且全文无 `visited` 定义 | §3.5 `DocumentParser::health()` 的返回类型无法同时满足两处；D 的状态栏要 `supported_formats` 时无来源；Rust 反序列化真实 `health` 帧会因未知字段失败（若 `deny_unknown_fields`） | 以 §2.16 为规范：`health` result = `ParserHealth` + 可选 `uptime_ms`；删除 `visited`（若确有用途，改名 `parsed_documents` 并给定义）。黄金报文已按此形态（`tests/mocks/sidecar/health.response.json`） | **冻结前**（报文形态，成本≈0） |
+| C-3 | **`parse_file` 缺 `rel_path`，`ParsedDocument.rel_path` 无处填充** | §6.2 参数只有 `{file_id, kb_id, abs_path, format, cache_dir, options}`；§2.4 要求 `rel_path` 必填；§6.4.6 与 BAN-12 规定路径校验在 Rust 侧 | sidecar 拿不到 `rel_path` 也无法安全推导（KB 根不在报文里）；只能由 Rust 回填 → §2.4 的 ParsedDocument 不再自洽，mock 与真实实现各写一套 | params 增 `rel_path`（POSIX，相对 `files/`，Rust 已校验），并把 `abs_path` 的含义写死为“位于 `files/` 副本根或待导入源目录内”。本骨架已按此实现（`models.ParseFileParams` 与黄金请求），A 不采纳时删该字段即可 | **冻结前**（报文形态，成本≈0） |
+| C-4 | **`cancel` 的 `params.id` 与信封 `id` 同名** | §6.2 `cancel ({id:"<被取消的 parse_file id>"})` 与信封 `{"id":"<frame id>"}` 两层同名 | 日志/错误里“id=…”二义；客户端漏套一层会把目标与请求 id 搞混，取消静默失效 | params 改 `target_id`（PATCH），并在 §6.2 写明“`params.id` 指被取消的请求 id，不含信封 id”；本骨架两者都接受 | PATCH，W1 前（黄金报文改一个键） |
+| C-5 | **解析缓存根与缓存键互相矛盾** | §1.2/§7 布局固定为 `<kb_root>/cache/<file_id>/<content_hash>/`；§7 规则 1 说键 = `(file_id, content_hash, parser_version, parse_options_hash)`，但布局里没有 parser_version/options 层；§6.2 `initialize.cache_root` 是应用级（示例 `/app_data/PerKnowBase/parsers/cache`），`parse_file` 又单独传 `cache_dir` | 重构（`RebuildReason=parse_mode` / DEC-20261026-05）改了解析模式仍会命中同一 content_hash 目录，把旧 ParsedDocument 当新结果；导出 `include_cache` 时缓存归属不明 | 定稿前二选一并写死：①（建议）缓存跟随库 `<kb_root>/cache/<file_id>/<parser_version>-<options_hash>/<content_hash>/`，`cache_root` 只作模型/临时文件根；②缓存跟随应用 `cache_root/<kb_id>/...` 且导出不带缓存。无论哪种，§7 的键与布局必须一一对应 | 冻结前定口径（文档级），实现 W1+ |
+| C-6 | **32 MiB 单行上限会把合法大文档变成重启循环** | §6.1 “超限视为协议错误并重启 sidecar”；§2.4 `blocks[]` 全量返回；§7 已预留 `blocks.jsonl`（可选）说明大文档真实存在 | 百页级 PDF/大表格的 ParsedDocument 可达数十 MiB；超限 → Rust 重启 → 同一文件再次超限，该文件永远 `failed` 并反复重启影响整批（F-12 长文档、DR-03） | W1 前选一条：①上限提到 64 MiB + 块数/字节软上限 + `warnings[TOO_LARGE]`；②大文档只回 `cache_path` + 摘要（`parsed.json` 由 Rust 读）；③同文件超限只重启一次并直接标 `failed`（禁止循环）。本骨架不解析，不受影响 | W1 前定（MINOR） |
+| C-7 | **-32001 的 `retryable` 语义自相矛盾** | §6.3 `-32001 → PARSER_UNAVAILABLE`，而 §2 该码 `retryable=true`；§6.5 “MAJOR 不同 → 拒绝启动并提示重装”；§6.2 又写“返回 -32001 PROTOCOL_MISMATCH”，但 `PROTOCOL_MISMATCH` 不在 30 个错误码里 | Rust 侧若按 `retryable` 决定重启，MAJOR 不匹配会无限重启；若按 §6.5 直接失败，则与 §2 的 retryable 值冲突，两处实现必然不一致 | §6.3 补：-32001 的 `data.retryable=false`、`data.reason=protocol_major_mismatch`，§6.4 重启策略排除协议不匹配；把 §6.2 的“PROTOCOL_MISMATCH”措辞改成“-32001（app_code=PARSER_UNAVAILABLE，不可重试）”。黄金报文已按此实现 | **冻结前**（一句话 + 一个样例） |
+| C-8 | **标准 JSON-RPC 错误码没有 app_code 映射** | §6.3 只映射 6 个 -320xx；实际还会出现 -32600（信封非法）、-32601（§6.5 MINOR 缺方法）、-32602（参数非法）、-32603/-32099（内部异常）、-32700（帧不可解析） | Rust 映射表有空洞 → 只能兜底 `INTERNAL`，`user_message_key` 对不上（§2.17），前端提示千篇一律；`-32601`（能力缺失）与内部异常无法区分 | §6.3 表尾补一行：标准码 → `INTERNAL`（`retryable=false`），用 `data.reason` 区分 `method_not_found`/`invalid_params`/`parse_error`/`internal_error`；-32700/-32600 由 Rust 处理为“重启 sidecar”，不进入 AppError 映射 | PATCH，W1 前 |
+| C-9 | **`format` 取值集未定义** | §6.2 `parse_file` 参数写 `format`，未说明取 `FileKind`（§5.2 小写）还是扩展名；与返回 `kind` 的关系不明 | Rust 与 Python 两侧各自猜测（`md` vs `markdown`），`PARSE_UNSUPPORTED` 判定可能与支持矩阵不一致 | 明确 `format` = `FileKind` 小写取值（与 §5.2 一致），扩展名→kind 的映射在 Rust 侧完成后传入；`kind` 由 sidecar 原样回填 | PATCH，W1 前 |
+| C-10 | **文档内抽取的图片块没有合法位置表示** | §2.3 不变量“`image.file` 必须等于该 chunk 所属 `rel_path`”；§7 又允许 `assets/`“抽取的图片/表格截图（可被 chunk 引用）”；§2.4 `Block.image` 只有 `{rel_path}`，未定义基准（`files/` 还是 `cache/`） | PDF/docx 内插图：chunk 所属 rel_path 是文档本身，`image.file` 若是 `assets/p1.png` 就违反不变量；若禁止引用 assets，F-11“以文搜图”只能覆盖独立图片文件 | 把不变量改写为两种合法情形：①独立图片 `image.file == chunk.rel_path`；②文档抽取图 `image.file` 是 cache 内 `assets/` 相对路径、以 `cache/` 为基准且不得回指 `files/`；同时给 `Block.image.rel_path` 补基准说明 | **冻结前**定口径（文档级；样例与黄金报文暂不涉及抽取图） |
+
+> 签字附带条件：**C-2、C-3、C-7** 建议在 `contract_version 0.1.0` 冻结前修订（报文形态/错误语义，实现未写、黄金报文未定稿，成本≈0）；**C-5、C-10** 冻结前定口径（文档级），实现从 W1 起；**C-1、C-4、C-8、C-9** 为 PATCH 澄清，W1 前随手改；**C-6** 是 W1 前必须定的实现策略，不影响冻结。C 侧不以此为阻塞：`python/parsers` 已按“当前契约 + C-3 补 `rel_path`”落地，A 定稿后同步一次黄金报文即可（改动集中在 `models.ParseFileParams` 与 1 个请求样例）。
+
 ## 5. 签字
 
 | 角色 | 结论 | 日期 | 备注 |
 |---|---|---|---|
 | A | 同意冻结（待全体签字） | 2026-10-31 | 见 §3 自查 |
 | B | 有条件同意冻结（F4/F5 冻结前改；F1/F2/F6 须 W1 前定；F3/F7 从容） | 2026-11-09 | 已确认 DEC-20261031-25；意见见 §4.4 |
-| C | 待签 | — | 需先确认 DEC-20261031-26 |
+| C | 有条件同意冻结（C-2/C-3/C-7 冻结前改；C-5/C-10 冻结前定口径；C-1/C-4/C-8/C-9 PATCH；C-6 W1 前定） | 2026-12-05 | 已确认 DEC-20261031-25（无异议）与 DEC-20261031-26（`BlockType` 大写）；意见见 §4.5；PC-02/PC-03 已交付 |
 | D | 待签 | — | 需确认命令/事件可用性 |
 
 签字方式：在本表追加一行结论（或 PR approve 并在 `decisions.md` 的对应 DEC 的 `确认` 字段留言），然后在 `STATUS.md` §3.5 把 PX-02 置 `完成`，并在 `contracts/CHANGELOG.md` 顶部把 0.1.0 标为“已冻结”。
@@ -114,4 +154,7 @@
 | `crates/contracts` 的 `ts` feature 未在 CI 编译（生成链是 D 的 PD-03） | D | PD-03 落地后由 `gen-diff` 作业覆盖 |
 | `apps/ui` 尚未建立 → 前端侧禁令扫描与 `version.ts` 版本比对暂为 `[skip]` | D | PD-02 落地后自动生效 |
 | `cargo build`/`clippy` 未在评审机验证（无 crates 缓存） | A | CI `rust` 作业（ubuntu + windows） |
-| sidecar 黄金报文样例未落地（PC-02） | C | W0 结束前补到 `tests/mocks/` |
+| sidecar 黄金报文样例（PC-02） | C | **已完成**（2026-12-05）：`tests/mocks/sidecar/` 16 个样例（5 方法对 + 6 个错误码）+ `python/parsers` 回放与校验单测 |
+| CI 没有 python 作业：sidecar 单测与 fixtures 自检未进门禁 | A | 在 `ci.yml` 增加 `python` 作业：`python -m unittest discover -s python/parsers/tests -t python/parsers` + `python tests/integration/fixtures/check_fixtures.py`（W1） |
+| `tests/mocks/` 之前不在 `docs/project-structure.md` 目录树（PC-02 新建） | C | 已在同一 PR 补入 §1/§5 目录树并注明归属 |
+| `.gitignore` 的 `tests/integration/fixtures/remote/*` 会把说明文件一并忽略 | C | 已在同一 PR 加 `!tests/integration/fixtures/remote/README.md`（2026-12-05） |

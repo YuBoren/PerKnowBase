@@ -9,10 +9,10 @@
 | 项 | 值 |
 |---|---|
 | 阶段 | Phase-0：契约冻结 + 工程骨架（不写业务实现） |
-| 契约版本 | `0.1.0`（预冻结补齐已完成；**等待 B/C/D 签字**） |
+| 契约版本 | `0.1.0`（预冻结补齐已完成；**B/C 已签，待 D 签字**） |
 | 分支 | ybr(开发分支，master为稳定分支) |
-| 下一里程碑 | 契约签字（PX-02）→ B/C/D 各自骨架并行 |
-| 更新日期 | 2026-10-31 |
+| 下一里程碑 | 契约签字（PX-02，待 D）→ B/C 骨架并行 |
+| 更新日期 | 2026-12-05 |
 
 ## 2. 契约完成度
 
@@ -27,9 +27,9 @@
 | JSON Schema 五件套 | `contracts/schemas/` | 完成 | A（PA-03/PA-04） | 5 个 schema + 6 个示例；用法见 `contracts/README.md` §6 |
 | Rust 类型实现 | `crates/contracts` | 完成 | A（PA-05） | 全部领域类型 + 版本常量；`ts` feature 待 D 的生成链接入 |
 | TS 类型与命令 client 生成契约 | `apps/ui/src/lib/tauri-api` | 未开始 | D（PD-03） | 生成链未建立，`version.ts` 暂缺（校验脚本会 `[skip]`） |
-| 集成 fixtures | `tests/integration/fixtures/` | 未开始 | C（PC-03） | 样例文件清单 |
-| sidecar 黄金报文样例 | `tests/mocks/` 或 `python/parsers/tests/` | 未开始 | C（PC-02） | 契约测试用固定请求/响应 |
-| 契约评审签字 | `docs/contract-review-0.1.0.md` | **进行中** | A 组织（PX-02），B/C/D 审核 | A 自查已过，待三方签字 |
+| 集成 fixtures | `tests/integration/fixtures/` | 完成 | C（PC-03） | 12 个样例 + `manifest.json` 期望清单 + 自检脚本；大样例走 `remote/` |
+| sidecar 黄金报文样例 | `tests/mocks/sidecar/` | 完成 | C（PC-02） | 16 个样例（5 方法对 + 6 错误码）；`python/parsers` 可回放并通过 schema 校验 |
+| 契约评审签字 | `docs/contract-review-0.1.0.md` | **进行中** | A 组织（PX-02），B/C/D 审核 | A 自查已过；B（2026-11-09）、C（2026-12-05）已签，待 D |
 
 ## 3. 任务看板（Phase-0，按角色）
 
@@ -61,9 +61,9 @@
 
 | ID | 任务 | 状态 | 交付物 |
 |---|---|---|---|
-| PC-01 | 审核 C 段契约：sidecar 协议（`interface-contracts.md` §6）、`FileNode`/`ParsedDocument`/`DocumentChunk`/`SyncEvent`（`data-model.md` §2.2/§2.4/§2.5/§2.10）、缓存布局（§7） | 未开始 | 审核意见（PR）+ 签字 |
-| PC-02 | `python/parsers` 协议 echo 骨架（`protocol.py` + NDJSON）+ 黄金报文样例 | 未开始 | `python/parsers`、`tests/mocks/` |
-| PC-03 | 集成 fixtures（样例文件 + 期望结果清单） | 未开始 | `tests/integration/fixtures/` |
+| PC-01 | 审核 C 段契约：sidecar 协议（`interface-contracts.md` §6）、`FileNode`/`ParsedDocument`/`DocumentChunk`/`SyncEvent`（`data-model.md` §2.2/§2.4/§2.5/§2.10）、缓存布局（§7） | 完成 | `docs/contract-review-0.1.0.md` §4.5（10 条缺口 C-1~C-10）+ §5 签字；DEC-20261031-25/26 确认 |
+| PC-02 | `python/parsers` 协议 echo 骨架（`protocol.py` + NDJSON）+ 黄金报文样例 | 完成 | `python/parsers`（protocol/models/server/__main__ + 63 项单测）、`tests/mocks/sidecar/` |
+| PC-03 | 集成 fixtures（样例文件 + 期望结果清单） | 完成 | `tests/integration/fixtures/`（12 样例 + `manifest.json` + 生成/自检脚本） |
 
 ### 3.4 D — 前端基础设施与质量
 
@@ -79,24 +79,26 @@
 | ID | 任务 | 状态 | 交付物 |
 |---|---|---|---|
 | PX-01 | Qdrant 进程契约补全（A 起草，B 审核）：启动、端口回退、重启、单实例、数据目录迁移 | **待审核** | `data-model.md` §3.1.1 + DEC-20261031-25 |
-| PX-02 | 契约评审与签字（A 组织，B/C/D 审核） | **进行中** | `docs/contract-review-0.1.0.md`（A 自查完成，B/C/D 待签） |
+| PX-02 | 契约评审与签字（A 组织，B/C/D 审核） | **进行中** | `docs/contract-review-0.1.0.md`（A 自查完成，B/C 已签，**待 D**） |
 
 ## 4. 下一步（按优先级）
 
-1. **PX-02 签字**：B/C/D 先确认 DEC-20261031-25（Qdrant 进程）与 DEC-20261031-26（`BlockType` 大写），再按 `docs/contract-review-0.1.0.md` §4 逐项审。
+1. **PX-02 签字**：B（2026-11-09）、C（2026-12-05）已签并确认 DEC-20261031-25（Qdrant 进程）与 DEC-20261031-26（`BlockType` 大写），**只剩 D**。D 签字后 A 把两个 DEC 转 `Accepted`、CHANGELOG 标“已冻结”。C 提出的 C-1~C-10 见 `docs/contract-review-0.1.0.md` §4.5.2，其中 C-2/C-3/C-7 建议冻结前改（C 侧报文会随之同步）。
 2. **B**：`crates/index` 空 trait → Qdrant 进程实现骨架（按 §3.1.1 逐条落地）+ PB-01 审核。
-3. **C**：PC-02（sidecar 协议 echo + 黄金报文）/ PC-03（fixtures）；顺带确认 `BlockType` 大写。
+3. **C**：PC-01/02/03 已完成（评审意见 + 签字、sidecar 骨架 + 黄金报文、fixtures + 期望清单）。等 A 对 C-2/C-3/C-7 的裁决后同步 `tests/mocks/sidecar/` 的 `rel_path` 与 health 形态；W1 起 `crates/pipeline`（txt/md/ipynb 解析 + `Chunker`）与 `crates/sync` 路由骨架；`fixtures/manifest.json` 的期望交 D 在 `scenarios/parse-matrix` 执行。
 4. **D**：PD-02（React 壳）→ PD-03（生成链）；落地后 `version.ts` 版本比对、前端 `invoke`/`fetch` 扫描、`gen-diff` 作业自动生效。
 5. **A**：Phase-1 起步补 `crates/storage` 的 `MetadataRepo` 端口与迁移 runner、`crates/kb`/`crates/settings` 服务骨架；命令按 `commands/table.rs` 的 `Pending` 列表逐个接上。
 6. **CI 重跑**：workflow 语法已修（DEC-20261031-27），推送后重跑一次；确认 `rust`、`contracts`、`guards` 三作业首绿，再按日志修剩余问题。
 
 ## 5. 阻塞与待决
 
-- **提交待办**：本机沙箱禁止写 `.git`，本轮改动（CI 语法修复 + `AppError` 派生 `PartialEq` + 文档同步）留在工作区；在有写权限的环境执行 `git add -A && git commit && git push`（commit 建议 trailer：`Agent-Task: PA-05,PA-10,PX-02`、`Agent-Decision: DEC-20261031-27`）。
+- **提交待办（C 本轮）**：本机沙箱禁止写 `.git`（`git add` 报 `index.lock: Permission denied`），本轮改动留在工作区：新增 `python/`、`tests/`，修改 `.gitignore`（放开 `fixtures/remote/README.md`）/`STATUS.md`/`decisions.md`/`docs/contract-review-0.1.0.md`/`docs/project-structure.md`/`docs/acceptance-traceability.md`。在有写权限的环境执行 `git add -A && git commit && git push`（建议 trailer：`Agent-Task: PC-01,PC-02,PC-03,PX-02`、`Agent-Decision: none（只确认 DEC-20261031-25/26，无新决策）`）。
 - **CI 首跑未完成**：首推因 workflow 语法被 GitHub 拒绝（job 级 `if` 不支持 `hashFiles`），已修并记 DEC-20261031-27；修复后需重跑一次，确认 `rust`（fmt/clippy/test）与 `contracts`/`guards` 作业首绿。
 - **本机验证缺口**：沙箱内 `cargo` 无法 spawn `rustc`、无 `pnpm`，因此 `cargo build/clippy/test` 与 `pnpm build` 仍未跑过。已用直调 `rustc`/`clippy-driver`（`crates/contracts`、`crates/core`、`apps/desktop/src-tauri` 全部通过，`-W clippy::all -D warnings` 无告警）、`rustfmt --check`、五个校验脚本与空库迁移执行做替代验证。**CI 是最终闸门**。
 - `apps/ui` 未建立：前端 `invoke`/`fetch` 扫描与 `version.ts` 版本比对暂为 `[skip]`（随 PD-02 自动生效）。
-- 待 B/C/D 确认：DEC-20261031-25、DEC-20261031-26（Proposed）。
+- 待 D 确认：DEC-20261031-25、DEC-20261031-26（Proposed；B、C 已确认，D 签字后 A 转 `Accepted`）。
+- **C 段契约缺口待 A 裁决**：C-1~C-10（`docs/contract-review-0.1.0.md` §4.5.2）。C-2（`health` 返回形态）/ C-3（`parse_file` 补 `rel_path`）/ C-7（-32001 不可重试）建议冻结前改；C-5（缓存根与缓存键）/ C-10（文档抽取图的位置基准）冻结前定口径；其余为 PATCH 澄清。`python/parsers` 与黄金报文已按 C-3 实现，A 若驳回只需删 1 个字段 + 1 个样例键。
+- **CI 缺 python 作业**：`python/parsers` 的 63 项单测与 `tests/integration/fixtures/check_fixtures.py` 目前只能本地跑，未进门槛（`ci.yml` 归 A）。
 - 待用户确认：`LICENSES/THIRD-PARTY.md` §3 的 Phase-1 依赖（qdrant-client / tantivy / ort / notify / reqwest / zip / keyring 等）选型与许可；MinerU（AGPL）以独立进程使用的边界。
 - 开放问题见 [`decisions.md`](decisions.md) §5（历史上限、回收站、移动端构造、OCR 预留）。
 

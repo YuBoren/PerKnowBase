@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":"0199a1f0-dddd-7c3a-9d2e-000000000015","error":{"code":-32012,"message":"文件在调用时已被删除","data":{"app_code":"PATH_NOT_FOUND","retryable":false,"file_id":"0199a1f0-cccc-7c3a-9d2e-000000000004","reason":"file_removed"}}}

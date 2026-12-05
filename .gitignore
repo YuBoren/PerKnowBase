@@ -18,6 +18,8 @@ apps/ui/dist/
 *.pem
 # 大样例（>1MB 放 fixtures/remote/README.md 说明获取方式）
 tests/integration/fixtures/remote/*
+# 但 remote 的说明文件要入库（大样例的获取方式写在里面，见 tests/integration/fixtures/README.md）
+!tests/integration/fixtures/remote/README.md
 tests/e2e/artifacts/
 # Python sidecar
 __pycache__/

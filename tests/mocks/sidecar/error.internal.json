@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":"0199a1f0-dddd-7c3a-9d2e-000000000016","error":{"code":-32099,"message":"sidecar 内部异常","data":{"app_code":"INTERNAL","retryable":false,"reason":"internal_error","method":"parse_file"}}}

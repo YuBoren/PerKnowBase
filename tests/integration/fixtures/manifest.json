@@ -1,0 +1,396 @@
+{
+  "manifest_version": 1,
+  "updated_at": "2026-12-05",
+  "notes": [
+    "字段语义见 tests/integration/fixtures/README.md §3。",
+    "bytes 与 sha256 由 check_fixtures.py --update 回写；手工改样例后必须重跑。",
+    "expect 只描述契约级可判定项（kind/块类型/定位符/warnings/chunk 下界），解析实现细节以契约与验收追溯为准。"
+  ],
+  "limits": {
+    "max_committed_bytes": 1048576,
+    "max_total_bytes": 8388608
+  },
+  "fixtures": [
+    {
+      "path": "md/optics-basics.md",
+      "kind": "markdown",
+      "parser": "native",
+      "bytes": 209,
+      "sha256": "d1ed1f0d2f6acc1e3e24d68e857b39cb7b01d9352de74559941e9b40beea0707",
+      "purpose": "标题层级 / 正文 / 列表 / 代码块与行号定位的基准文件",
+      "acceptance": [
+        "F-12",
+        "FR-03"
+      ],
+      "expect": {
+        "page_count": null,
+        "block_types": [
+          "TITLE",
+          "TEXT",
+          "TITLE",
+          "LIST",
+          "CODE"
+        ],
+        "block_types_exact": true,
+        "line_anchors": [
+          {
+            "block_type": "TITLE",
+            "line_start": 1,
+            "level": 1
+          },
+          {
+            "block_type": "TEXT",
+            "line_start": 3
+          },
+          {
+            "block_type": "TITLE",
+            "line_start": 5,
+            "level": 2
+          },
+          {
+            "block_type": "LIST",
+            "line_start": 7
+          },
+          {
+            "block_type": "CODE",
+            "line_start": 10
+          }
+        ],
+        "text_contains": [
+          "光学基础",
+          "硅的折射率",
+          "斯涅尔定律",
+          "n_si = 3.5"
+        ],
+        "warnings": [],
+        "chunk": {
+          "min_chunks": 2,
+          "content_must_include": [
+            "斯涅尔定律"
+          ]
+        },
+        "notes": "CODE 块的 text 只含代码体（不含围栏行），source_location 覆盖围栏起止行。"
+      }
+    },
+    {
+      "path": "md/empty.md",
+      "kind": "markdown",
+      "parser": "native",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "purpose": "0 字节文件：必须给 EMPTY_TEXT 警告而不是解析失败",
+      "acceptance": [
+        "DR-03",
+        "F-12"
+      ],
+      "expect": {
+        "page_count": null,
+        "warnings": [
+          "EMPTY_TEXT"
+        ],
+        "text_contains": [],
+        "notes": "parse_status=parsed + warnings[EMPTY_TEXT]；chunk 数必须为 0，不得生成空 content 的块。"
+      }
+    },
+    {
+      "path": "txt/notes.txt",
+      "kind": "text",
+      "parser": "native",
+      "bytes": 177,
+      "sha256": "e484e0413e20269c621dd41d89f30c30a92e41237cb498d129132bde9cb137b3",
+      "purpose": "纯文本直读 + 行号定位；含空行与中文",
+      "acceptance": [
+        "F-12"
+      ],
+      "expect": {
+        "page_count": null,
+        "block_types": [
+          "TEXT"
+        ],
+        "block_types_exact": false,
+        "text_contains": [
+          "反射率随入射角变化",
+          "633 nm",
+          "末行无空行"
+        ],
+        "warnings": [],
+        "chunk": {
+          "min_chunks": 1,
+          "content_must_include": [
+            "薄膜厚度"
+          ]
+        }
+      }
+    },
+    {
+      "path": "json/params.json",
+      "kind": "json",
+      "parser": "native",
+      "bytes": 241,
+      "sha256": "d890e7237f115fe64c675aafaeb9d52b088754e20384734e2db3bf0239ae0223",
+      "purpose": "JSON 直读：键路径可检索（FR-03）",
+      "acceptance": [
+        "F-12"
+      ],
+      "expect": {
+        "page_count": null,
+        "block_types_exact": false,
+        "text_contains": [
+          "optics-2026",
+          "wavelengths_nm"
+        ],
+        "warnings": [],
+        "chunk": {
+          "min_chunks": 1,
+          "content_must_include": [
+            "optics-2026"
+          ]
+        }
+      }
+    },
+    {
+      "path": "code/snippet.py",
+      "kind": "code",
+      "parser": "native",
+      "bytes": 562,
+      "sha256": "11c1d2432689573eac447960e6cb90bedea93e7cbab9b1a0ff335c090a54c3c2",
+      "purpose": "源码文件 AST 感知分块（函数边界不切开）",
+      "acceptance": [
+        "F-12",
+        "FR-03"
+      ],
+      "expect": {
+        "page_count": null,
+        "block_types": [
+          "CODE"
+        ],
+        "block_types_exact": false,
+        "text_contains": [
+          "critical_angle",
+          "reflectance",
+          "math.asin"
+        ],
+        "warnings": [],
+        "chunk": {
+          "min_chunks": 1,
+          "content_must_include": [
+            "def critical_angle"
+          ]
+        },
+        "notes": "chunk_type=code；块边界应与函数边界对齐（BAN-14：不得绕过 Chunker 手工切）。"
+      }
+    },
+    {
+      "path": "ipynb/analysis.ipynb",
+      "kind": "notebook",
+      "parser": "native",
+      "bytes": 754,
+      "sha256": "b6fbc57da18711fa9d042a9cc52c2f9d1673d4271596318d1501cf252995c210",
+      "purpose": "Jupyter：code/markdown cell 分开解析并可回指 cell（立项报告 2.4）",
+      "acceptance": [
+        "F-12",
+        "FR-03"
+      ],
+      "expect": {
+        "page_count": null,
+        "block_types_exact": false,
+        "notebook": {
+          "cells": [
+            "markdown",
+            "code",
+            "markdown"
+          ]
+        },
+        "text_contains": [
+          "拟合流程",
+          "numpy",
+          "呈线性下降"
+        ],
+        "warnings": [],
+        "chunk": {
+          "min_chunks": 2,
+          "content_must_include": [
+            "xs.mean"
+          ]
+        },
+        "notes": "source_location.kind=notebook，cell 为 0-based，cell_kind 为 markdown/code。"
+      }
+    },
+    {
+      "path": "csv/measurements.csv",
+      "kind": "csv",
+      "parser": "mineru",
+      "bytes": 88,
+      "sha256": "e616b5ce80fa8ed8cdf6504d2643708a679a58b72bf053726f77c8405eea6b15",
+      "purpose": "CSV → 单个 TABLE 块，sheet 为文件名（DEC-20261028-19）",
+      "acceptance": [
+        "F-12",
+        "FR-03"
+      ],
+      "expect": {
+        "page_count": null,
+        "block_types": [
+          "TABLE"
+        ],
+        "block_types_exact": true,
+        "table": {
+          "sheet": "measurements.csv",
+          "rows": 4,
+          "cols": 4
+        },
+        "warnings": [],
+        "chunk": {
+          "min_chunks": 1,
+          "content_must_include": [
+            "uncertainty"
+          ]
+        },
+        "notes": "source_location.kind=table，row 可为行号（0-based 数据行）。"
+      }
+    },
+    {
+      "path": "html/article.html",
+      "kind": "html",
+      "parser": "mineru",
+      "bytes": 351,
+      "sha256": "9acd83adc70d46ae6834853758a81b7da8fa36ba88875b4e72e115f8f987c49a",
+      "purpose": "HTML 抽正文：标题/段落/列表，去掉标签与样式",
+      "acceptance": [
+        "F-12"
+      ],
+      "expect": {
+        "page_count": null,
+        "block_types_exact": false,
+        "text_contains": [
+          "薄膜测量记录",
+          "椭偏仪",
+          "405 nm"
+        ],
+        "warnings": [],
+        "chunk": {
+          "min_chunks": 1,
+          "content_must_include": [
+            "椭偏仪"
+          ]
+        },
+        "notes": "不得把 <title> 与 <h1> 重复计两块之外的内容，脚本样式不得进 content。"
+      }
+    },
+    {
+      "path": "pdf/minimal-text.pdf",
+      "kind": "pdf",
+      "parser": "mineru",
+      "bytes": 781,
+      "sha256": "6fe4bf0783afee1906239a9a3b250856c3cc76c148ed7121f79316ffbec63223",
+      "purpose": "单页带文本层 PDF：页码定位（pdf.page）与 page_count",
+      "acceptance": [
+        "F-12",
+        "FR-02"
+      ],
+      "expect": {
+        "page_count": 1,
+        "block_types_exact": false,
+        "text_contains": [
+          "Optics Basics",
+          "Silicon",
+          "1.46"
+        ],
+        "warnings": [],
+        "chunk": {
+          "min_chunks": 1,
+          "content_must_include": [
+            "3.5"
+          ]
+        },
+        "notes": "source_location.kind=pdf，page 必须 1-based；本样例为纯 ASCII 文本层，无 CJK 字体。"
+      }
+    },
+    {
+      "path": "docx/summary.docx",
+      "kind": "docx",
+      "parser": "mineru",
+      "bytes": 37061,
+      "sha256": "0a7b9550cdae16d05a64de5f0571a153a802f01d51038d39292076e0f32aed0a",
+      "purpose": "docx：标题层级 + 段落 + 2 行表格",
+      "acceptance": [
+        "F-12"
+      ],
+      "expect": {
+        "page_count": null,
+        "block_types_exact": false,
+        "text_contains": [
+          "薄膜测量摘要",
+          "结论：硅的折射率显著高于二氧化硅",
+          "椭偏仪"
+        ],
+        "warnings": [],
+        "chunk": {
+          "min_chunks": 1,
+          "content_must_include": [
+            "二氧化硅"
+          ]
+        },
+        "notes": "docx 无页码概念，定位退回文件级或行号（由 pipeline 决定并在 PR 说明）。"
+      }
+    },
+    {
+      "path": "xlsx/measurements.xlsx",
+      "kind": "xlsx",
+      "parser": "mineru",
+      "bytes": 5534,
+      "sha256": "eb73bdb1d2c855ca74ee8f6f1e7a409d504b5583f43264a90fe665686c4949b3",
+      "purpose": "xlsx：按 sheet 拆 TABLE 块，sheet 名必填（DEC-20261028-19 / F-12）",
+      "acceptance": [
+        "F-12",
+        "FR-03"
+      ],
+      "expect": {
+        "page_count": null,
+        "block_types": [
+          "TABLE"
+        ],
+        "block_types_exact": false,
+        "table": {
+          "sheets": [
+            "Sheet1",
+            "Params"
+          ]
+        },
+        "warnings": [],
+        "chunk": {
+          "min_chunks": 2,
+          "content_must_include": [
+            "椭偏仪"
+          ]
+        },
+        "notes": "每个 sheet 至少一个块；source_location.kind=table，sheet 必填、row/col 可选。"
+      }
+    },
+    {
+      "path": "image/diagram.png",
+      "kind": "image",
+      "parser": "native",
+      "bytes": 460,
+      "sha256": "4fb1cc4efd1ee2afcc5666d76a864b92d2e5fae2327d919292500b439097f9a0",
+      "purpose": "图片：不做文本解析，直接向量化并支持以文搜图（FR-04）",
+      "acceptance": [
+        "F-11",
+        "FR-04"
+      ],
+      "expect": {
+        "page_count": null,
+        "block_types": [
+          "IMAGE"
+        ],
+        "block_types_exact": true,
+        "images": [
+          {
+            "rel_path": "image/diagram.png"
+          }
+        ],
+        "warnings": [],
+        "notes": "source_location.kind=image 且 file 必须等于该块所属 rel_path；OCR 为【扩展】，本期不产生文本。"
+      }
+    }
+  ]
+}

@@ -36,6 +36,7 @@ PerKnowBase/
 │  └─ parsers/                   # MinerU sidecar（C）
 ├─ tests/
 │  ├─ integration/               # 跨模块集成（D 牵头）
+│  ├─ mocks/                     # 协议级 mock：sidecar 黄金报文（C）、mock LLM（B，Phase-1）
 │  └─ e2e/                       # 端到端与跨平台冒烟
 ├─ scripts/                      # 生成/校验脚本（A + D）
 ├─ LICENSES/                     # 第三方许可清单（A，Phase-0 建；至少含 THIRD-PARTY.md）
@@ -254,15 +255,18 @@ python/parsers/
 tests/
 ├─ integration/                 # D 牵头（Rust 集成测试 + TS 契约测试）
 │  ├─ scenarios/                # 建库→解析→检索→跳转 等端到端场景
-│  ├─ fixtures/                 # 小体积样例：md/pdf/docx/csv/ipynb/png
-│  └─ mocks/                    # mock LLM、mock sidecar（协议级）
+│  └─ fixtures/                 # 小体积样例（C，PC-03）：md/pdf/docx/xlsx/csv/ipynb/html/png + manifest.json 期望清单 + tools/ 生成脚本
+├─ mocks/                       # 协议级 mock（唯一来源）
+│  ├─ sidecar/                  # sidecar 黄金报文（C，PC-02）：5 方法对 + 6 个错误码
+│  └─ llm/                      # mock LLM 报文（B，Phase-1；尚未建立）
 └─ e2e/                         # Playwright/WebDriver：多标签、跳转、导入导出
 ```
 
 约定：
 
 - **禁止**把大文件（>1MB）提交到仓库；大样例放 `fixtures/remote/README.md` 说明获取方式。
-- mock sidecar 必须复用 `interfaces-contracts.md` §6 的报文样例，避免“mock 与真实协议漂移”。
+- mock sidecar 必须复用 `tests/mocks/sidecar/` 的报文样例（其内容即 `interfaces-contracts.md` §6 的黄金帧），避免“mock 与真实协议漂移”；样例可由 `python/parsers` 以 `--mode golden` 直接回放。
+- fixtures 与 mocks 的分工：`fixtures/` 是**输入样例文件**（带期望，C 维护），`mocks/` 是**线上报文**（协议级断言，按 owner 分工）。
 - 每个 FR 至少 1 个 integration 场景，映射写入 `docs/acceptance-traceability.md`。
 
 ---
@@ -280,6 +284,8 @@ tests/
 | `dev.*` | 一键起 Tauri + Vite + sidecar（开发态） | D | 本地 |
 
 **Phase-0 现状**：前五个脚本已可跑（用法与降级行为见 `scripts/README.md`）；`gen-types` 与 `dev` 由 D 在 Phase-1 提供。
+
+模块级自检（不在 `scripts/`，但评审必须跑）：`python/parsers/tests/`（`python -m unittest discover -s python/parsers/tests -t python/parsers`，当前 63 项）与 `tests/integration/fixtures/check_fixtures.py`（样例清单/体积/哈希）。两者尚未进 CI 作业，见 `STATUS.md` §5。
 
 CI 作业（`.github/workflows/ci.yml`）：`fmt+clippy+test` → `tsc+lint+unit` → `contracts` → `gen-diff` → `deps` → `boundaries` → `migrations` → `integration-smoke`。全部为 **required checks**。
 
@@ -314,7 +320,8 @@ CI 作业（`.github/workflows/ci.yml`）：`fmt+clippy+test` → `tsc+lint+unit
 - [x] 步骤 1（A）：目录骨架、workspace `Cargo.toml`、12 个空 crate、`.github/workflows/ci.yml`、`scripts/` 五个校验脚本、`LICENSES/THIRD-PARTY.md`
 - [x] 步骤 2（A）：`crates/contracts` 类型骨架 + `CONTRACT_VERSION`；`crates/core` 的 `EventSink`/`CancelToken`/路径校验/哈希/时间
 - [x] A 的补充项：`crates/storage/migrations/{app,kb}/0001_init.sql`、Tauri 壳骨架（`app_info` + 39 条命令登记）、`contracts/schemas/` 五件套、`docs/contract-review-0.1.0.md`
-- [ ] 步骤 3–5（B/C/D）：索引空 trait、sidecar 协议 echo + 黄金报文、React 壳与生成链
+- [x] 步骤 4（C，2026-12-05）：`python/parsers` 协议 echo 骨架（`protocol.py`/`models.py`/`server.py` + 单测）、`tests/mocks/sidecar/` 黄金报文、`tests/integration/fixtures/` 样例与期望清单
+- [ ] 步骤 3 与 5（B/D）：索引空 trait、React 壳与生成链
 - [ ] `cargo build` 与 `pnpm build` 未在本机验证（无 crates 缓存 / 无 pnpm），由 CI 与各 owner 分支验证
 
 ---

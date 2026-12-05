@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":"0199a1f0-bbbb-7c3a-9d2e-000000000003","error":{"code":-32002,"message":"parse cancelled","data":{"app_code":"CANCELLED","retryable":false,"file_id":"0199a1f0-cccc-7c3a-9d2e-000000000004","reason":"cancelled_by_caller"}}}
