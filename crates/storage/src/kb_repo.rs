@@ -761,9 +761,12 @@ impl MetadataRepo for SqliteKbRepo {
     {
         let mut guard = self.lock()?;
         let tx = guard.transaction().map_err(error::db)?;
-        let handle = TxHandle { tx: &tx };
-        let value = f(&handle)?;
-        drop(handle);
+        // 句柄的作用域必须显式结束：借用在块结束时失效，之后才能 move `tx` 去 commit。
+        // （不要用 `drop(handle)`：`TxHandle` 没有 Drop 实现，clippy 会拒绝 `drop_non_drop`。）
+        let value = {
+            let handle = TxHandle { tx: &tx };
+            f(&handle)?
+        };
         tx.commit().map_err(error::db)?;
         Ok(value)
     }

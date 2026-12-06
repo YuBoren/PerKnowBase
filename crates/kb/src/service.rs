@@ -390,7 +390,7 @@ fn run_create(
         &mut copied_bytes,
     )
     .and_then(|()| {
-        create_database(kb_id, name, &staging, app_settings, parse_mode)?;
+        create_database(kb_id, name, &staging, &final_dir, app_settings, parse_mode)?;
         Ok(())
     });
     if let Err(error) = prepared {
@@ -438,14 +438,16 @@ fn run_delete(app: &Arc<dyn AppRepo>, kb_id: &str, root_dir: &Path) -> AppResult
     Ok(())
 }
 
+/// 在暂存目录 `db_root` 里建 `kb.sqlite3`，但把 `root_dir`（rename 后的最终目录）写进 `kb_meta`。
 fn create_database(
     kb_id: &str,
     name: &str,
-    root: &Path,
+    db_root: &Path,
+    root_dir: &Path,
     app_settings: &AppSettings,
     parse_mode: Option<&str>,
 ) -> AppResult<()> {
-    let repo = SqliteKbRepo::open(kb_id, &root.join("kb.sqlite3"))?;
+    let repo = SqliteKbRepo::open(kb_id, &db_root.join("kb.sqlite3"))?;
     let mut kb_settings = default_kb_settings(app_settings);
     if let Some(mode) = parse_mode {
         kb_settings.parse.mineru_mode = parse_mineru_mode(mode)?;
@@ -453,7 +455,7 @@ fn create_database(
     let meta = KbMetaRow {
         kb_id: kb_id.to_owned(),
         name: name.to_owned(),
-        root_dir: root.to_string_lossy().to_string(),
+        root_dir: root_dir.to_string_lossy().to_string(),
         status: KbStatus::Ready,
         created_at: now_ms(),
         updated_at: now_ms(),
@@ -601,6 +603,19 @@ mod tests {
             kb_root.join("files").join("nested").join("a.txt").is_file(),
             "copied nested file missing"
         );
+        // kb_meta.root_dir 必须指向 rename 后的最终目录，而不是暂存目录（回归：曾误写 .tmp 路径）。
+        let repo = SqliteKbRepo::open(kb_id, &kb_root.join("kb.sqlite3")).expect("open kb db");
+        let meta = repo
+            .kb_meta_get(kb_id)
+            .expect("read kb_meta")
+            .expect("kb_meta row");
+        assert_eq!(
+            meta.root_dir,
+            kb_root.to_string_lossy().to_string(),
+            "kb_meta.root_dir must be the final directory"
+        );
+        drop(repo);
+
         let summary = app
             .registry_get(kb_id)
             .expect("query registry")
