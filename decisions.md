@@ -214,6 +214,8 @@
 
 **后续更新（2026-12-06）**：W1 首跑时 `check-boundaries` 因规则 `\.emit\s*\(` 把服务层的 `EventSink::emit` 误判为违规（`crates/kb`、`crates/settings` 共 7 处）。规则改为`(\bapp\.emit\s*\(|\bapp_handle\.emit\s*\(|\btauri::Emitter)`，仍然只允许外壳出现 Tauri emit；服务层经 `Arc<dyn EventSink>` 发布事件不受影响。改后本地全绿（60 个 Rust 文件 / 185 个 TS 文件）。
 
+**后续更新（2026-12-06，第二次）**：`rust` 作业在 `cargo clippy/test` 前增加“构建前端”两步（pnpm install + `pnpm --dir apps/ui build`），因为 `tauri::generate_context!` 在编译期要求 `frontendDist`（`apps/ui/dist`）存在，而 dist 不入库；`integration-smoke` 作业同样补上。不做这一步，`perknow-desktop` 会在编译期报“frontendDist 路径不存在”。
+
 ---
 ### DEC-20261031-26 `BlockType` 取值大小写：以 §2.4 字面为准（代码型枚举报大写）
 

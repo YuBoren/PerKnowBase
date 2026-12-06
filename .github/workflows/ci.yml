@@ -48,6 +48,17 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      # tauri::generate_context! 在编译期要求 frontendDist 存在（apps/ui/dist 不入库）：
+      # 先构建前端，否则 perknow-desktop 在 cargo clippy/test 阶段直接报“路径不存在”。
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+      - name: build ui for tauri codegen
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --dir apps/ui build
       - name: cargo fmt
         run: cargo fmt --all --check
       - name: cargo clippy
@@ -189,6 +200,19 @@ jobs:
           }
       - uses: dtolnay/rust-toolchain@stable
         if: steps.detect.outputs.exists == 'true'
+      # 同 rust 作业：desktop 的 tauri::generate_context! 需要 frontendDist 存在。
+      - uses: pnpm/action-setup@v4
+        if: steps.detect.outputs.exists == 'true'
+      - uses: actions/setup-node@v4
+        if: steps.detect.outputs.exists == 'true'
+        with:
+          node-version: 20
+          cache: pnpm
+      - name: build ui for tauri codegen
+        if: steps.detect.outputs.exists == 'true'
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --dir apps/ui build
       - name: cargo test (integration)
         if: steps.detect.outputs.exists == 'true'
         run: cargo test --workspace -- --nocapture
