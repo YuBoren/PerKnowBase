@@ -1,6 +1,28 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
+import type { AppError, SearchResult } from "../../lib/tauri-api";
 import { MAX_TABS, resetTabStoreForTest, useTabStore } from "./tab-store";
+
+const EMPTY_RESULT: SearchResult = {
+  request_id: "r1",
+  kb_id: "kb-1",
+  mode: "minimal",
+  query: "q",
+  hits: [],
+  elapsed_ms: 1n,
+  index_version: 0n,
+  retrieval: { bm25_candidates: 0, vector_candidates: 0, fused: 0, degraded: false },
+  warnings: [],
+};
+
+const NOT_FOUND: AppError = {
+  code: "KB_NOT_FOUND",
+  message: "知识库不存在",
+  details: null,
+  retryable: false,
+  correlation_id: "",
+  user_message_key: "error.kb.not_found",
+};
 
 beforeEach(() => {
   resetTabStoreForTest();
@@ -38,5 +60,23 @@ describe("tab store", () => {
     const tabs = useTabStore.getState().tabs;
     expect(tabs.find((tab) => tab.id === first)?.query).toBe("alpha");
     expect(tabs.find((tab) => tab.id === second)?.query).toBe("beta");
+  });
+
+  it("tracks per-tab search state through success and failure", () => {
+    const tab = useTabStore.getState().openTab("first")!;
+
+    useTabStore.getState().beginSearch(tab);
+    expect(useTabStore.getState().tabs.find((t) => t.id === tab)?.status).toBe("searching");
+
+    useTabStore.getState().finishSearch(tab, EMPTY_RESULT);
+    const afterSuccess = useTabStore.getState().tabs.find((t) => t.id === tab);
+    expect(afterSuccess?.status).toBe("succeeded");
+    expect(afterSuccess?.result).toBe(EMPTY_RESULT);
+
+    useTabStore.getState().failSearch(tab, NOT_FOUND);
+    const afterFailure = useTabStore.getState().tabs.find((t) => t.id === tab);
+    expect(afterFailure?.status).toBe("error");
+    expect(afterFailure?.error).toBe(NOT_FOUND);
+    expect(afterFailure?.result).toBeNull();
   });
 });

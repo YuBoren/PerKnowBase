@@ -1,7 +1,12 @@
 import { create } from "zustand";
 
+import type { AppError, SearchResult } from "../../lib/tauri-api";
+
 /** 契约固定上限（`AppSettings.ui.max_tabs = 5`，见 data-model.md §2.14）。 */
 export const MAX_TABS = 5;
+
+/** 单个标签的检索状态机。 */
+export type SearchStatus = "idle" | "searching" | "succeeded" | "error";
 
 export type SearchTab = {
   /** 标签 id（同时作为 `SearchRequest.tab_id`）。 */
@@ -9,6 +14,9 @@ export type SearchTab = {
   title: string;
   /** 该标签的查询串（每 tab 独立状态）。 */
   query: string;
+  status: SearchStatus;
+  result: SearchResult | null;
+  error: AppError | null;
 };
 
 type TabState = {
@@ -19,6 +27,9 @@ type TabState = {
   closeTab: (id: string) => void;
   activateTab: (id: string) => void;
   setQuery: (id: string, query: string) => void;
+  beginSearch: (id: string) => void;
+  finishSearch: (id: string, result: SearchResult) => void;
+  failSearch: (id: string, error: AppError) => void;
 };
 
 let seq = 0;
@@ -29,9 +40,13 @@ function nextTabId(): string {
   return `tab-${seq}`;
 }
 
+function patchTab(tabs: SearchTab[], id: string, patch: Partial<SearchTab>): SearchTab[] {
+  return tabs.map((tab) => (tab.id === id ? { ...tab, ...patch } : tab));
+}
+
 /**
  * 搜索工作区标签（≤5，DEC-20261026-08 的 `tab_id` 隔离要求）。
- * 每个 tab 独立保存查询与（Phase-1）结果，绝不把可变的检索状态放到全局 store。
+ * 每个 tab 独立保存查询、检索状态与结果，绝不把可变的检索状态放到全局 store。
  */
 export const useTabStore = create<TabState>((set, get) => ({
   tabs: [],
@@ -41,14 +56,17 @@ export const useTabStore = create<TabState>((set, get) => ({
       return null;
     }
     const id = nextTabId();
-    set((s) => ({ tabs: [...s.tabs, { id, title, query: "" }], activeTabId: id }));
+    set((state) => ({
+      tabs: [...state.tabs, { id, title, query: "", status: "idle", result: null, error: null }],
+      activeTabId: id,
+    }));
     return id;
   },
   closeTab: (id) => {
-    set((s) => {
-      const tabs = s.tabs.filter((tab) => tab.id !== id);
+    set((state) => {
+      const tabs = state.tabs.filter((tab) => tab.id !== id);
       const activeTabId =
-        s.activeTabId === id ? (tabs.at(-1)?.id ?? null) : s.activeTabId;
+        state.activeTabId === id ? (tabs.at(-1)?.id ?? null) : state.activeTabId;
       return { tabs, activeTabId };
     });
   },
@@ -56,7 +74,16 @@ export const useTabStore = create<TabState>((set, get) => ({
     set({ activeTabId: id });
   },
   setQuery: (id, query) => {
-    set((s) => ({ tabs: s.tabs.map((tab) => (tab.id === id ? { ...tab, query } : tab)) }));
+    set((state) => ({ tabs: patchTab(state.tabs, id, { query }) }));
+  },
+  beginSearch: (id) => {
+    set((state) => ({ tabs: patchTab(state.tabs, id, { status: "searching", error: null }) }));
+  },
+  finishSearch: (id, result) => {
+    set((state) => ({ tabs: patchTab(state.tabs, id, { status: "succeeded", result, error: null }) }));
+  },
+  failSearch: (id, error) => {
+    set((state) => ({ tabs: patchTab(state.tabs, id, { status: "error", error, result: null }) }));
   },
 }));
 
