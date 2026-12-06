@@ -551,7 +551,7 @@ fn pending(operation: &str, milestone: &str) -> AppError {
 mod tests {
     use super::*;
     use perknow_settings::default_app_settings;
-    use perknow_storage::SqliteAppRepo;
+    use perknow_storage::{MetadataRepo, SqliteAppRepo};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     /// 临时目录：用纳秒时间戳保证唯一，测试结束删除。
@@ -626,6 +626,47 @@ mod tests {
         run_delete(&app, kb_id, &kb_root).expect("delete knowledge base");
         assert!(app.registry_get(kb_id).expect("query registry").is_none());
         assert!(!kb_root.exists(), "kb directory should be removed");
+
+        let _ = std::fs::remove_dir_all(&storage_root);
+        let _ = std::fs::remove_dir_all(&source);
+    }
+
+    /// 重启后注册表仍在、库文件可再次打开（W1-A1 的“重启后可列出/打开”）。
+    #[test]
+    fn registry_survives_reopen() {
+        let storage_root = temp_root("kb-reopen");
+        let source = temp_root("kb-reopen-src");
+        std::fs::write(source.join("a.md"), b"x").expect("write source file");
+        let app_settings = default_app_settings(&storage_root);
+        {
+            let app: std::sync::Arc<dyn AppRepo> = std::sync::Arc::new(
+                SqliteAppRepo::open(&storage_root.join("app.sqlite3")).expect("open app db"),
+            );
+            run_create(
+                &storage_root,
+                &app,
+                &app_settings,
+                "0199reopen",
+                "重开测试",
+                &source,
+                None,
+            )
+            .expect("create knowledge base");
+        }
+
+        // 重新打开应用库（等价于应用重启），注册表与库文件都应还在。
+        let app_again =
+            SqliteAppRepo::open(&storage_root.join("app.sqlite3")).expect("reopen app db");
+        let summary = app_again
+            .registry_get("0199reopen")
+            .expect("query registry")
+            .expect("registered after reopen");
+        assert_eq!(summary.name, "重开测试");
+        let kb_root = storage_root.join("0199reopen");
+        assert!(kb_root.join("kb.sqlite3").is_file());
+        let repo =
+            SqliteKbRepo::open("0199reopen", &kb_root.join("kb.sqlite3")).expect("reopen kb db");
+        assert!(repo.kb_meta_get("0199reopen").expect("read meta").is_some());
 
         let _ = std::fs::remove_dir_all(&storage_root);
         let _ = std::fs::remove_dir_all(&source);
