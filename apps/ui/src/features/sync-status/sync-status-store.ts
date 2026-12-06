@@ -1,7 +1,6 @@
 import { create } from "zustand";
 
-/** `index://status` 的 `state`（与契约同值，仅用于界面展示）。 */
-export type IndexState = "idle" | "indexing" | "stale";
+import type { IndexState, IndexStatusEvent, SyncProgressEvent } from "../../lib/tauri-api";
 
 type SyncStatusState = {
   indexed: number;
@@ -10,6 +9,17 @@ type SyncStatusState = {
   state: IndexState;
   /** `sync://progress` 是否有在途任务。 */
   syncing: boolean;
+  applyIndexStatus: (event: IndexStatusEvent) => void;
+  applySyncProgress: (event: SyncProgressEvent) => void;
+  reset: () => void;
+};
+
+const INITIAL = {
+  indexed: 0,
+  total: 0,
+  failed: 0,
+  state: "idle" as IndexState,
+  syncing: false,
 };
 
 /**
@@ -18,10 +28,17 @@ type SyncStatusState = {
  * 事件是通知不是数据源（interface-contracts.md §5 规则 1）：订阅方收到事件后
  * 仍应以命令返回的权威状态为准；本 store 只保存最后一帧用于状态栏展示。
  */
-export const useSyncStatusStore = create<SyncStatusState>(() => ({
-  indexed: 0,
-  total: 0,
-  failed: 0,
-  state: "idle",
-  syncing: false,
+export const useSyncStatusStore = create<SyncStatusState>((set) => ({
+  ...INITIAL,
+  applyIndexStatus: (event) =>
+    set({
+      indexed: Number(event.indexed),
+      total: Number(event.total),
+      failed: event.failed,
+      state: event.state,
+    }),
+  applySyncProgress: (event) =>
+    // `total=0` 表示总数未知，视为仍在途；`done >= total` 视为本轮结束。
+    set({ syncing: !(event.total > 0 && event.done >= event.total) }),
+  reset: () => set(INITIAL),
 }));
