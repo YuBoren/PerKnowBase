@@ -780,3 +780,137 @@ struct TxHandle<'a, 'c> {
 }
 
 impl RepoTx for TxHandle<'_, '_> {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use perknow_contracts::{ChunkType, FileKind, SourceLocation};
+
+    const TS: &str = "2026-12-06T00:00:00.000Z";
+
+    fn repo() -> SqliteKbRepo {
+        SqliteKbRepo::open("kb-test", Path::new(":memory:")).expect("open in-memory kb")
+    }
+
+    fn node(file_id: &str, rel_path: &str) -> FileNode {
+        FileNode {
+            file_id: file_id.to_owned(),
+            kb_id: "kb-test".to_owned(),
+            parent_id: None,
+            rel_path: rel_path.to_owned(),
+            name: rel_path.to_owned(),
+            kind: FileKind::Markdown,
+            ext: Some("md".to_owned()),
+            size: 12,
+            mtime: TS.to_owned(),
+            content_hash: Some("a".repeat(64)),
+            parse_status: ParseStatus::Parsed,
+            index_status: IndexStatus::Pending,
+            error: None,
+            metadata: None,
+            created_at: TS.to_owned(),
+            updated_at: TS.to_owned(),
+        }
+    }
+
+    fn chunk(chunk_id: &str, seq: u32) -> DocumentChunk {
+        DocumentChunk {
+            chunk_id: chunk_id.to_owned(),
+            kb_id: "kb-test".to_owned(),
+            file_id: "file-1".to_owned(),
+            seq,
+            content: "hello".to_owned(),
+            content_hash: "b".repeat(64),
+            source_location: SourceLocation::Text {
+                line_start: 1,
+                line_end: 1,
+                col_start: 0,
+                col_end: 0,
+            },
+            chunk_type: ChunkType::Text,
+            parent_id: None,
+            token_count: Some(3),
+            metadata: None,
+        }
+    }
+
+    #[test]
+    fn file_node_roundtrip_keeps_timestamps_and_enums() {
+        let repo = repo();
+        repo.file_upsert(&[node("file-1", "notes/a.md")])
+            .expect("upsert file");
+
+        let stored = repo
+            .file_get("kb-test", "notes/a.md")
+            .expect("read file")
+            .expect("file exists");
+        assert_eq!(stored.file_id, "file-1");
+        assert_eq!(stored.mtime, TS, "mtime must round-trip through epoch ms");
+        assert_eq!(stored.kind, FileKind::Markdown);
+        assert_eq!(stored.parse_status, ParseStatus::Parsed);
+
+        let children = repo
+            .file_children("kb-test", "", 0, 10)
+            .expect("list children");
+        assert_eq!(children.len(), 1);
+
+        let removed = repo
+            .file_delete("kb-test", &["notes/a.md".to_owned()])
+            .expect("delete file");
+        assert_eq!(removed, 1);
+        assert!(repo
+            .file_get("kb-test", "notes/a.md")
+            .expect("read file")
+            .is_none());
+    }
+
+    #[test]
+    fn chunk_replace_replaces_and_reads_back() {
+        let repo = repo();
+        repo.file_upsert(&[node("file-1", "notes/a.md")])
+            .expect("upsert file");
+        repo.chunk_replace_file("kb-test", "file-1", &[chunk("c1", 0), chunk("c2", 1)])
+            .expect("replace chunks");
+
+        let ids = repo
+            .chunk_ids_by_file("kb-test", "file-1")
+            .expect("chunk ids");
+        assert_eq!(ids, vec!["c1".to_owned(), "c2".to_owned()]);
+        let stored = repo
+            .chunk_get("kb-test", "c1")
+            .expect("read chunk")
+            .expect("chunk exists");
+        assert_eq!(stored.content, "hello");
+        assert_eq!(stored.source_location, chunk("c1", 0).source_location);
+
+        repo.chunk_replace_file("kb-test", "file-1", &[chunk("c3", 0)])
+            .expect("replace chunks again");
+        assert_eq!(
+            repo.chunk_ids_by_file("kb-test", "file-1")
+                .expect("chunk ids"),
+            vec!["c3".to_owned()]
+        );
+    }
+
+    #[test]
+    fn file_hash_roundtrip() {
+        let repo = repo();
+        repo.file_upsert(&[node("file-1", "notes/a.md")])
+            .expect("upsert file");
+        let record = HashRecord {
+            kb_id: "kb-test".to_owned(),
+            rel_path: "notes/a.md".to_owned(),
+            file_id: "file-1".to_owned(),
+            content_hash: "c".repeat(64),
+            size: 12,
+            mtime: 1_766_000_000_000,
+            hashed_at: 1_766_000_001_000,
+        };
+        repo.file_hash_put(&record).expect("put hash");
+        let stored = repo
+            .file_hash_get("kb-test", "notes/a.md")
+            .expect("read hash")
+            .expect("hash exists");
+        assert_eq!(stored, record);
+    }
+}
