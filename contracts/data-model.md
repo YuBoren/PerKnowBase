@@ -1,6 +1,6 @@
 # 数据模型契约（data-model）
 
-> 版本：`contract_version = 0.1.0`　|　owner：A（存储/表结构）、B（Qdrant payload、Tantivy schema）、C（解析缓存、ParsedDocument）
+> 版本：`contract_version = 0.1.1`　|　owner：A（存储/表结构）、B（Qdrant payload、Tantivy schema）、C（解析缓存、ParsedDocument）
 > 规定：磁盘布局、核心领域对象字段、枚举与状态机、SQLite 表结构、向量/全文索引结构、导出包、版本与迁移。
 > **字段命名、类型、必填性是硬约束**；实现偏离即视为契约违规。
 

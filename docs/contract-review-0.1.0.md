@@ -20,7 +20,7 @@
 - [x] B 签字：检索/索引/LLM/历史接口 + Qdrant payload/进程契约（DEC-20261031-25）——2026-11-09，附条件（见 §4.4）
 - [x] C 签字：sidecar 协议 + `ParsedDocument`/`FileNode`/`DocumentChunk`/`SyncEvent` + 缓存布局 + `BlockType` 大小写（DEC-20261031-26）——2026-12-05，**有条件同意冻结**（见 §4.5）
 - [x] D 签字：39 条命令 / 7 个事件的前端可用性、生成物与 mock 规范——2026-12-05，附条件（见 §4.6）
-- [x] 无 `Disputed` 状态的 DEC；`Proposed` 项已转 `Accepted` 或明确推迟到 0.1.1（DEC-20261205-29）
+- [x] 无 `Disputed` 状态的 DEC；`Proposed` 项已转 `Accepted` 或明确推迟到后续版本（DEC-20261205-29；`0.1.2`）
 
 ## 3. A 的自查结果（2026-10-31）
 
@@ -96,7 +96,7 @@
 | F6 | **`SearchFilters` 有两个条件无法下推** | `SearchFilters` 含 `mtime_after` 与 `rel_path_prefix`（§2.7）；但 Qdrant payload 11 字段里**无 `mtime`**、Tantivy 8 字段里也无；`rel_path` 在 payload 侧是 keyword（仅精确匹配，无前缀语义；Tantivy 侧 raw 可做前缀查询，但与向量侧无法对齐）。契约全文未定义 filters 如何下推到索引 | `mtime_after` 只能事后回查元数据库（每命中一次点查，且过滤后可能不足 `top_k`，静默丢召回）；`rel_path_prefix` 若不定义策略，实现会各自发挥（全量后过滤 / 忽略） | ①payload 与 Tantivy 各加 `mtime`(integer/epoch ms)；②`rel_path_prefix` 二选一：加 `rel_dir` 字段（按目录精确匹配）或明确「由 `search` 取候选后本地前缀过滤 + 写 `warnings`」。`IndexItem` 需同步加 `mtime` 字段 | W1 前（MINOR，趁索引无数据，加了不用重建） |
 | F7 | **检索侧 `warnings[].code` 无枚举**（建议项） | §2.7 `SearchResult.warnings: [{code,message}]`，但 §5.3 检索枚举里没有 `WarningCode`；对比 `ParseWarningCode` 与 30 个错误码都有大写枚举 | 前端无法按 code 分支渲染（降级、分词 fallback、过滤被忽略都只能靠 message 猜） | 在 §5.3 补 `WarningCode`：`BM25_TOKENIZER_FALLBACK`、`FILTER_POST_APPLIED`、`LLM_DEGRADED`、`HISTORY_TRUNCATED` | W1 前（PATCH/MINOR） |
 
-> 签字附带条件：**F4、F5** 由 A 在 `contract_version 0.1.0` 冻结前修订（均为 trait 签名调整，实现未写，成本为 0）；**F1、F2、F6、F7** 归入 0.1.1，其中 F1/F2/F6 必须在 W1 动手前定（否则 `crates/index` 的 `IndexItem` 与 `SearchService` 装配要返工）；**F3** 为建议项，可与 F1 合并一次补。B 在 W1 动 `crates/index` 时按现有契约先行，不以此为阻塞。
+> 签字附带条件：**F4、F5** 由 A 在 `contract_version 0.1.0` 冻结前修订（均为 trait 签名调整，实现未写，成本为 0）；**F1、F2、F6、F7** 归入后续 `0.1.2`，其中 F1/F2/F6 必须在 W1 动手前定（否则 `crates/index` 的 `IndexItem` 与 `SearchService` 装配要返工）；**F3** 为建议项，可与 F1 合并一次补。B 在 W1 动 `crates/index` 时按现有契约先行，不以此为阻塞。
 
 ### 4.5 C 的审核意见（2026-12-05）
 
@@ -218,6 +218,6 @@
 | D-11 | 检索模式由命令名决定，`mode` 不一致返回 `SEARCH_INVALID_REQUEST` |
 | D-9 | 4 处 `ts` 派生复核通过（D 已补） |
 
-**推迟到 0.1.1 / W1 前**：F3、F6、F7；C-1、C-4、C-6、C-8、C-9；D-3、D-5、D-6、D-7。
+**推迟到 `0.1.2` / W1 前**：F3、F6、F7；C-1、C-4、C-6、C-8、C-9；D-3、D-5、D-6、D-7。
 
 **冻结结论**：`contract_version 0.1.0` 自 2026-12-05 起冻结；后续任何变更按 `contracts/README.md` §2/§3 执行。

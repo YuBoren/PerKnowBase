@@ -3,6 +3,13 @@
 > 记录 `contract_version` 变化；每次变更只在顶部新增一条（版本、日期、级别、影响面、DEC），不在此重述字段。
 > 版本号须与 `README.md` 顶部、`crates/contracts/src/version.rs`、生成的 `lib/tauri-api/version.ts` 一致。
 
+## [0.1.1] - 2026-12-06 - MINOR（方法级行为语义补充）
+
+- `interface-contracts.md`：新增 §3.0 共通语义，并为 `KnowledgeBaseService`、`SettingsService`、`MetadataRepo`、`FileSystemService`、`DocumentParser`/`Chunker`/`Embedder`、`SyncService`、`IndexService`、`SearchService`/`Retriever`/`PromptBuilder`/`LlmGateway`/`HistoryService` 的每个方法补注释（前置、行为、错误、并发/幂等、返回值）。
+- **无签名、DTO、表结构、命令或事件变化**；目的仅是消除“同一方法各自解释”的空间（DEC-20261206-30）。
+- 同步：`README.md` 状态、`crates/contracts/src/version.rs`、生成 `lib/tauri-api/version.ts` 均为 `0.1.1`。
+- **不含** 0.1.0 冻结时留待的契约增量（历史遗留项顺延到 `0.1.2`）。
+
 ## [0.1.0] - 2026-12-05 - **已冻结**
 
 - 范围：接口契约、数据模型契约（磁盘布局、对象/枚举、表结构、Qdrant/Tantivy、导出包、解析缓存）、架构边界与禁令、`schemas/` 五件套。
@@ -19,7 +26,7 @@
 - **D-1**：命令 IPC 载荷键固定 `payload`；**D-2**：`app_info` 补 `parser_protocol_version`；**D-4**：`kb_delete.keep_export` 定为 `boolean`；**D-8**：`events.schema` 的 `name` 改为 7 值枚举并约定生成 `EventPayloadMap`；**D-10**：生成 TS 沿用 serde 线上 `snake_case`；**D-11**：检索模式由命令名决定。
 - 代码同步：`crates/contracts` 的 `ParserHealth` 增可选 `uptime_ms`、新增 `PathUpdate`；`crates/contracts` 4 处 `ts` 派生由 D 补齐并经 A 复核（D-9）。
 
-### 留待 0.1.1（不阻塞冻结）
+### 留待 0.1.2（不阻塞冻结）
 
 - B：F3（`chunk_get_many`）、F6（payload/Tantivy/`IndexItem` 加 `mtime` + `rel_path_prefix` 策略）、F7（`WarningCode`）。
 - C：C-1（`ParseOptions` 线上字段映射）、C-4（`cancel.target_id`）、C-6（大文档 32 MiB 策略）、C-8（标准 JSON-RPC 错误码映射）、C-9（`format` = `FileKind`）。

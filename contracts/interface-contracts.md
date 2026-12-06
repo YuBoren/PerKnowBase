@@ -1,6 +1,6 @@
 # 接口契约（interface-contracts）
 
-> 版本：`contract_version = 0.1.0`　|　状态：**已冻结（2026-12-05）**　|　owner：A（sidecar 段 C，检索/索引段 B）
+> 版本：`contract_version = 0.1.1`　|　状态：**已补充方法语义（2026-12-06）**　|　owner：A（sidecar 段 C，检索/索引段 B）
 > 本文件规定：模块间 Rust 接口、前端↔后端命令与事件、Rust↔Python sidecar 协议、错误码与关键时序。
 > 字段级定义在 `data-model.md`；分层与禁令在 `architecture-boundaries.md`。**本文件与 `data-model.md` 冲突时，以 `data-model.md` 的字段定义为准，并立即提 PR 修正本文件。**
 
@@ -69,21 +69,48 @@
 
 > 签名是规范；`Result<T> = std::result::Result<T, AppError>`。所有 trait 由应用服务层持有，实现放在各自 crate。
 
+### 3.0 方法语义约定（所有 trait 共通）
+
+> 本节是方法注释的公共前提；方法注释只写**该方法特有**的语义。
+
+1. **读方法无副作用**：不改库、不改文件、不发事件；可并发调用。
+2. **写方法先校验后写**：一次调用要么在单事务内完成，要么不留下部分持久化状态；事件在成功后发布。
+3. **错误只用 `§2` 的错误码**；本文件未列的错误条件按最接近的码处理，并在实现 PR 中补充说明。
+4. **并发**：同一 KB 的写操作串行（由服务层锁保证）；读可与写并发；跨 KB 可并行。
+5. **取消**：带 `CancellationToken` 的方法在取消后返回 `CANCELLED`（检索域用 `SEARCH_CANCELLED`），并清理临时文件。
+6. **未特别说明时**：`kb_id` 未注册或目录缺失 → `KB_NOT_FOUND`；路径越界 → `PATH_OUTSIDE_KB`；索引不可用 → `INDEX_UNAVAILABLE`（可重试）。
+7. **返回集合一律稳定排序**：除非方法注释另行说明，按业务主键升序，保证快照/测试可复现。
+
 ### 3.1 知识库（A）
 
 ```rust
 #[async_trait]
 pub trait KnowledgeBaseService: Send + Sync {
-    async fn list(&self) -> Result<Vec<KbSummary>>;                       // 注册表 + 在途操作
-    async fn create(&self, req: CreateKbRequest) -> Result<OperationHandle>;   // 复制副本、解析、索引
-    async fn open(&self, kb_id: &str) -> Result<KnowledgeBase>;           // 打开库（校验 schema、挂载索引）
-    async fn close(&self, kb_id: &str) -> Result<()>;                     // 关闭句柄、停 watcher、释放索引
-    async fn switch(&self, kb_id: &str) -> Result<KnowledgeBase>;         // close 当前 + open 目标（原子）
+    /// 列出已注册的知识库（只读，不打开库、不读索引）。
+    /// 顺序：`last_opened_at` 降序，未打开过的按 `name`；目录缺失的条目仍返回，`status=missing`。
+    async fn list(&self) -> Result<Vec<KbSummary>>;
+    /// 从 `source_dir` 建库（异步）：复制副本 → 解析/索引；返回时任务已开始。
+    /// 完成前不写注册表；失败只留 `.tmp`；目标名冲突不覆盖（`PATH_CONFLICT`）。
+    async fn create(&self, req: CreateKbRequest) -> Result<OperationHandle>;
+    /// 打开已注册库：校验 schema/迁移、获取写锁、启动监听；不因索引暂不可用而失败（检索另行报错）。
+    /// 重复打开 → `KB_ALREADY_OPEN`。
+    async fn open(&self, kb_id: &str) -> Result<KnowledgeBase>;
+    /// 关闭：flush 元数据、停 watcher、释放写锁与索引句柄；未打开时幂等返回 `Ok`。
+    async fn close(&self, kb_id: &str) -> Result<()>;
+    /// 切换：close 旧库 → open 新库；新库打开失败时恢复旧库并返回错误；同一 kb 为 no-op。
+    async fn switch(&self, kb_id: &str) -> Result<KnowledgeBase>;
+    /// 删除（异步）：默认删副本+索引+元数据；`keep_export=Some(true)` 先导出到默认位置。
+    /// 已打开则先 close；失败不删注册表；有排他操作 → `KB_BUSY`。
     async fn delete(&self, kb_id: &str, keep_export: Option<bool>) -> Result<OperationHandle>;
+    /// 导入 ZIP（异步）：校验 manifest/版本/校验和后解压、注册为新库；不覆盖已有库。
     async fn import(&self, req: ImportKbRequest) -> Result<OperationHandle>;
+    /// 导出 ZIP（异步）：持写锁，打包副本/元数据/索引/manifest；不修改库内容。
     async fn export(&self, req: ExportRequest) -> Result<OperationHandle>;
+    /// 融合（异步）：两库写锁 + journal；`copy` 保留源库，`move` 成功后删源；失败按 journal 回滚。
     async fn merge(&self, req: MergeRequest) -> Result<OperationHandle>;
+    /// 按 `RebuildPlan` 重建（异步、可续跑）；只由“确认重构”调用，不自动触发。
     async fn rebuild(&self, plan: RebuildPlan) -> Result<OperationHandle>;
+    /// 取消长任务：幂等；未知/已完成的 `op_id` 返回 `Ok`；取消后清理临时产物。
     async fn cancel(&self, op_id: &str) -> Result<()>;
 }
 ```
@@ -101,13 +128,21 @@ pub trait KnowledgeBaseService: Send + Sync {
 ```rust
 #[async_trait]
 pub trait SettingsService: Send + Sync {
-    async fn get_app(&self) -> Result<AppSettings>;                  // 密钥字段只返回 has_key: bool
+    /// 读应用设置（只读）；密钥只返回 `has_key`，不回显明文；`app_settings` 行缺失时返回默认值（不写库）。
+    async fn get_app(&self) -> Result<AppSettings>;
+    /// 局部更新应用设置：校验范围与不可变项（`ui.max_tabs`）；单事务写；成功后发 `kb://changed(settings)`；返回脱敏全量。
     async fn update_app(&self, patch: AppSettingsPatch) -> Result<AppSettings>;
+    /// 读库级设置（只读）：`kb_id` 必须已注册，**不要求已打开**；直接读 `kb.sqlite3`。
+    /// `settings` 行缺失视为 `KB_CORRUPTED`（建库/迁移必须写入该行）；不触发重建。
     async fn get_kb(&self, kb_id: &str) -> Result<KbSettings>;
-    async fn update_kb(&self, kb_id: &str, patch: KbSettingsPatch) -> Result<UpdateKbSettingsResult>; // 含 requires_rebuild
-    async fn export_json(&self) -> Result<String>;                   // 密钥不导出，标记 has_key
+    /// 局部更新库级设置：校验 → 单事务写 → 返回 `requires_rebuild`/`plan`；**不自动重建**；发 `kb://changed(settings)`。
+    async fn update_kb(&self, kb_id: &str, patch: KbSettingsPatch) -> Result<UpdateKbSettingsResult>;
+    /// 导出应用设置 JSON：脱敏、字段顺序稳定；不含密钥，不含库级设置。
+    async fn export_json(&self) -> Result<String>;
+    /// 导入应用设置 JSON：schema 校验、拒绝未知字段；**不覆盖已存密钥**；不触碰库级设置；发 `kb://changed(settings)`。
     async fn import_json(&self, json: &str) -> Result<AppSettings>;
-    async fn set_llm_secret(&self, provider: &str, secret: &str) -> Result<()>; // 走系统密钥库/加密存储
+    /// 写入/清除 LLM 密钥：空串表示清除；仅系统凭据库或加密存储；不写日志/事件。
+    async fn set_llm_secret(&self, provider: &str, secret: &str) -> Result<()>;
 }
 ```
 
@@ -119,31 +154,51 @@ pub trait SettingsService: Send + Sync {
 ```rust
 pub trait MetadataRepo: Send + Sync {
     // 知识库/文件
+    /// 读 `kb_meta`；不存在返回 `None`（不报错、不创建）。
     fn kb_meta_get(&self, kb_id: &str) -> Result<Option<KbMetaRow>>;
-    /// 单事务 +1 并返回新值（重建/融合/索引恢复共用；F2）。
+    /// 单事务 +1 并返回新值；`kb_meta` 行缺失 → `KB_CORRUPTED`。
     fn kb_meta_incr_index_version(&self, kb_id: &str) -> Result<u64>;
+    /// 按 `file_id` upsert；不删除未出现的节点；批量更新树时由调用方保证同一事务。
     fn file_upsert(&self, nodes: &[FileNode]) -> Result<()>;
+    /// 按 `(kb_id, rel_path)` 精确读取；不存在返回 `None`。
     fn file_get(&self, kb_id: &str, rel_path: &str) -> Result<Option<FileNode>>;
+    /// 删除文件/目录（FK 级联 `file_hash`/`chunk`）；返回删除的 `file_node` 行数；不存在返回 0。
     fn file_delete(&self, kb_id: &str, paths: &[String]) -> Result<usize>;
+    /// 只返回**直接子节点**（不递归）；目录在前、名称排序；`offset/limit` 作用于子节点。
     fn file_children(&self, kb_id: &str, rel_dir: &str, offset: u32, limit: u32) -> Result<Vec<FileNode>>;
     // 哈希
+    /// 读文件级哈希；不存在返回 `None`。
     fn file_hash_get(&self, kb_id: &str, rel_path: &str) -> Result<Option<HashRecord>>;
+    /// 按 `(kb_id, rel_path)` upsert 文件级哈希。
     fn file_hash_put(&self, rec: &HashRecord) -> Result<()>;
     // 块
-    fn chunk_replace_file(&self, kb_id: &str, file_id: &str, chunks: &[DocumentChunk]) -> Result<()>; // 单事务
+    /// 单事务替换一个文件的全部块：删旧 → 插新 → 更新 `file_node.index_status`；空切片表示只删。
+    fn chunk_replace_file(&self, kb_id: &str, file_id: &str, chunks: &[DocumentChunk]) -> Result<()>;
+    /// 按 `chunk_id` 读取；不存在返回 `None`。
     fn chunk_get(&self, kb_id: &str, chunk_id: &str) -> Result<Option<DocumentChunk>>;
+    /// 返回文件的全部 `chunk_id`，按 `seq` 升序。
     fn chunk_ids_by_file(&self, kb_id: &str, file_id: &str) -> Result<Vec<String>>;
     // 同步任务 / 历史 / 合并日志
+    /// 插入任务；`task_id` 已存在 → `INTERNAL`（任务 id 由调用方生成且唯一）。
     fn sync_task_create(&self, t: &SyncTask) -> Result<()>;
+    /// 按 `task_id` 更新可变字段（状态/计数/错误/时间）；不存在 → `INTERNAL`。
     fn sync_task_update(&self, t: &SyncTask) -> Result<()>;
+    /// 单事务写 `history` + `history_hit` 快照。
     fn history_insert(&self, h: &HistoryRecord) -> Result<()>;
+    /// 按 `created_at` 降序分页；`total`/`has_more` 与过滤条件一致。
     fn history_list(&self, kb_id: &str, f: HistoryFilter, offset: u32, limit: u32) -> Result<HistoryPage>;
+    /// 删除指定历史（级联 hits）；返回删除条数；不存在返回 0。
     fn history_delete(&self, kb_id: &str, ids: &[String]) -> Result<usize>;
+    /// 先按 `keep` 条数、再按 `max_bytes` 总量从旧到新裁剪；返回删除条数。
     fn history_trim(&self, kb_id: &str, keep: u32, max_bytes: u64) -> Result<u32>;
+    /// 追加 journal 条目（只增不改，`(op_id, seq)` 唯一）。
     fn journal_append(&self, e: &MergeJournalEntry) -> Result<()>;
-    fn merge_op_put(&self, op: &MergeOpRow) -> Result<()>;          // 融合整体状态（merge_op）
-    fn rebuild_state_put(&self, s: &RebuildStateRow) -> Result<()>; // 重构断点续跑
-    fn tx<T>(&self, f: impl FnOnce(&dyn RepoTx) -> Result<T>) -> Result<T>;  // 显式事务
+    /// 按 `op_id` upsert 融合整体状态。
+    fn merge_op_put(&self, op: &MergeOpRow) -> Result<()>;
+    /// 按 `kb_id` upsert 重构断点。
+    fn rebuild_state_put(&self, s: &RebuildStateRow) -> Result<()>;
+    /// 在单事务中执行闭包；闭包返回 `Err` 时整体回滚；禁止嵌套调用。
+    fn tx<T>(&self, f: impl FnOnce(&dyn RepoTx) -> Result<T>) -> Result<T>;
 }
 ```
 
@@ -155,14 +210,22 @@ pub trait MetadataRepo: Send + Sync {
 ```rust
 #[async_trait]
 pub trait FileSystemService: Send + Sync {
+    /// 只返回 `rel_dir` 的直接子节点（不递归）；目录在前、名称排序；`has_more` 由 `total` 与 `offset/limit` 计算。
     async fn list_children(&self, kb_id: &str, rel_dir: &str, p: Page) -> Result<ChildPage>;
+    /// 复制外部文件到库内：同内容（hash 相同）跳过；重名不覆盖，记入 `failed`；成功后逐文件发 active create 事件。
     async fn add_files(&self, kb_id: &str, target_rel_dir: &str, sources: &[PathBuf]) -> Result<AddResult>;
+    /// 递归复制文件夹，保留目录结构；冲突策略同 `add_files`；成功后按文件发 active create 事件。
     async fn add_folder(&self, kb_id: &str, target_rel_dir: &str, source: &Path) -> Result<AddResult>;
+    /// 删除文件/目录；不存在的路径记入 `failed`；成功的路径发 active delete 事件。
     async fn remove(&self, kb_id: &str, rel_paths: &[String]) -> Result<RemoveResult>;
+    /// 同库内移动/重命名；目标父目录必须存在；冲突记入 `failed`；成功的条目发 active move 事件（带 `old_rel_path`）。
     async fn move_entries(&self, kb_id: &str, ops: &[MoveOp]) -> Result<MoveResult>;
+    /// 用系统默认应用打开；`at` 为跳转提示（行/页/图片），实现可尽力而为；路径缺失 → `PATH_NOT_FOUND`。
     async fn open_external(&self, kb_id: &str, rel_path: &str, at: Option<SourceLocation>) -> Result<()>;
+    /// 在系统资源管理器中定位；任一路径缺失 → `PATH_NOT_FOUND`（不做部分成功）。
     async fn reveal(&self, kb_id: &str, rel_paths: &[String]) -> Result<()>;
-    async fn refresh(&self, kb_id: &str, rel_dir: Option<String>) -> Result<OperationHandle>; // 全量对账
+    /// 对指定目录（`None`=全库）做一次全量对账，返回长任务句柄；不直接写索引。
+    async fn refresh(&self, kb_id: &str, rel_dir: Option<String>) -> Result<OperationHandle>;
 }
 ```
 
@@ -174,18 +237,28 @@ pub trait FileSystemService: Send + Sync {
 ```rust
 #[async_trait]
 pub trait DocumentParser: Send + Sync {
+    /// 解析一个文件：先按缓存键查缓存，命中直接返回；未命中才调 sidecar。
+    /// 不写元数据库、不改 `files/`；失败不写缓存；取消返回 `CANCELLED`。
     async fn parse(&self, file: FileRef, opts: ParseOptions, cancel: CancellationToken) -> Result<ParsedDocument>;
+    /// 纯能力判断：按 `FileKind` + 扩展名（大小写不敏感）判断，不访问磁盘、不启动 sidecar。
     fn supports(&self, kind: FileKind, ext: &str) -> bool;
+    /// 探活：返回 `ParserHealth`；sidecar 不可用 → `PARSER_UNAVAILABLE`（不重试）。
     async fn health(&self) -> Result<ParserHealth>;
 }
 pub trait Chunker: Send + Sync {
-    fn chunk(&self, doc: &ParsedDocument, opts: &ChunkOptions) -> Result<Vec<DocumentChunk>>; // 纯函数、可重放
+    /// 纯函数、确定性：同一 `ParsedDocument + ChunkOptions` 必须产出完全一致的块（含 `source_location`）。
+    /// 不读写磁盘/数据库；参数由调用方保证合法（无效输入视为实现缺陷，不引入新的错误码）。
+    fn chunk(&self, doc: &ParsedDocument, opts: &ChunkOptions) -> Result<Vec<DocumentChunk>>;
 }
 #[async_trait]
 pub trait Embedder: Send + Sync {
+    /// 批量嵌入文本：输出与输入**等长、同序**；不写库；模型未就绪 → `MODEL_NOT_READY`，推理失败 → `EMBED_FAILED`。
     async fn embed_texts(&self, texts: &[String]) -> Result<Vec<EmbeddingRecord>>;
+    /// 批量嵌入图片：输出与输入**等长、同序**；错误语义同 `embed_texts`。
     async fn embed_images(&self, images: &[ImageRef]) -> Result<Vec<EmbeddingRecord>>;
+    /// 当前模型维度（常量，不随请求变化）。
     fn dim(&self) -> u32;
+    /// 当前模型标识（常量，与 `EmbeddingRecord.model_id` 一致）。
     fn model_id(&self) -> &str;
 }
 ```
@@ -198,12 +271,18 @@ pub trait Embedder: Send + Sync {
 ```rust
 #[async_trait]
 pub trait SyncService: Send + Sync {
+    /// 启动监听（幂等）：已启动为 no-op；只挂 watcher，不触发扫描。
     async fn start(&self, kb_id: &str) -> Result<()>;
+    /// 停止监听（幂等）：已停止为 no-op；已入队任务继续执行到完成，不在此取消。
     async fn stop(&self, kb_id: &str) -> Result<()>;
+    /// 手动触发：同库同时最多一个 running（否则 `SYNC_IN_PROGRESS`）；排队后返回任务。
     async fn trigger(&self, kb_id: &str, scope: SyncScope) -> Result<SyncTask>;
+    /// 只读快照：运行中任务、待处理事件数、监听状态、最近成功/失败。
     async fn status(&self, kb_id: &str) -> Result<SyncStatus>;
-    async fn set_interval(&self, kb_id: &str, secs: u32) -> Result<()>; // 10..=3600，默认 60
-    async fn route(&self, ev: SyncEvent) -> Result<Vec<SyncAction>>;     // 纯路由，无副作用
+    /// 设置被动监听周期（10..=3600 秒，默认 60）：写应用设置并重排 watcher；越界 → `SETTINGS_INVALID`。
+    async fn set_interval(&self, kb_id: &str, secs: u32) -> Result<()>;
+    /// 纯路由：根据事件返回动作序列；不读文件、不写库、不发事件、不调 index/pipeline。
+    async fn route(&self, ev: SyncEvent) -> Result<Vec<SyncAction>>;
 }
 ```
 
@@ -214,15 +293,24 @@ pub trait SyncService: Send + Sync {
 ```rust
 #[async_trait]
 pub trait IndexService: Send + Sync {
+    /// 幂等：collection 已存在且配置一致则 no-op；不存在则创建；维度/模型不一致 → `INDEX_VERSION_MISMATCH`。
     async fn ensure_collection(&self, kb_id: &str, cfg: &VectorCfg) -> Result<()>;
-    async fn upsert(&self, kb_id: &str, items: &[IndexItem]) -> Result<()>;       // 向量 + Tantivy 双写
+    /// 批量双写：先 Qdrant upsert，再 Tantivy commit；按 `chunk_id` 幂等；空切片 no-op。
+    /// 任一失败 → 标 `index_status=stale` 并返回 `INDEX_UNAVAILABLE`（可重试），不得只写一半报成功。
+    async fn upsert(&self, kb_id: &str, items: &[IndexItem]) -> Result<()>;
+    /// 按 `chunk_id` 删除；不存在的 id 忽略；幂等。
     async fn delete(&self, kb_id: &str, chunk_ids: &[String]) -> Result<()>;
-    /// 移动：批量更新 payload/存储字段；Tantivy 无 update，需 delete+add，故调用方传 `content`（F5）。
+    /// 移动：批量更新 payload，并对 Tantivy 执行 delete+add（`content` 由调用方从 `chunk.content` 取）；幂等。
     async fn update_path(&self, kb_id: &str, items: &[PathUpdate]) -> Result<()>;
+    /// 只读向量检索：返回按分数降序的 `ScoredChunk`（不含预览）；`top_k` 由调用方裁剪。
     async fn search_vector(&self, kb_id: &str, q: &VectorQuery) -> Result<Vec<ScoredChunk>>;
+    /// 只读 BM25 检索：语料必须来自 `chunk.content`；返回按分数降序的 `ScoredChunk`（不含预览）。
     async fn search_bm25(&self, kb_id: &str, q: &Bm25Query) -> Result<Vec<ScoredChunk>>;
+    /// 导出 collection 快照到 `out`；不改动现有索引。
     async fn snapshot(&self, kb_id: &str, out: &Path) -> Result<()>;
+    /// 从快照恢复：调用方保证无并发写；失败后索引标记 `stale`，由上层决定重建。
     async fn restore(&self, kb_id: &str, snapshot: &Path) -> Result<()>;
+    /// 只读健康检查：Qdrant/Tantivy 可用性与 collection 状态。
     async fn health(&self) -> Result<IndexHealth>;
 }
 ```
@@ -235,24 +323,44 @@ pub trait IndexService: Send + Sync {
 ```rust
 #[async_trait]
 pub trait SearchService: Send + Sync {
-    async fn search(&self, req: SearchRequest, cancel: CancellationToken) -> Result<SearchResult>;      // Minimal
-    async fn summarize(&self, req: SearchRequest, cancel: CancellationToken) -> Result<SummaryResponse>; // Summary
-    async fn build_prompt(&self, req: SearchRequest) -> Result<PromptPackage>;                          // Test
+    /// 极简模式：混合检索 → 取预览 → `SearchResult`；不调 LLM。
+    /// 成功后异步写历史（失败不影响返回）；取消返回 `SEARCH_CANCELLED`。
+    async fn search(&self, req: SearchRequest, cancel: CancellationToken) -> Result<SearchResult>;
+    /// 总结模式：检索 → PromptBuilder → LlmGateway → 校验引用 → `SummaryResponse`。
+    /// 未配置/调用失败时降级（`degraded=true` + 拼接上下文），错误进 `warnings`；成功后异步写历史。
+    async fn summarize(&self, req: SearchRequest, cancel: CancellationToken) -> Result<SummaryResponse>;
+    /// 测试模式：检索 → PromptBuilder → `PromptPackage`；**不调 LLM**；成功后异步写历史。
+    async fn build_prompt(&self, req: SearchRequest) -> Result<PromptPackage>;
+    /// 取消进行中的检索请求（幂等）；未知/已完成 id 返回 `Ok`。
     async fn cancel(&self, request_id: &str) -> Result<()>;
 }
-pub trait Retriever: Send + Sync { async fn retrieve(&self, req: &SearchRequest) -> Result<SearchResult>; }
-pub trait PromptBuilder: Send + Sync { fn build(&self, r: &SearchResult, mode: SearchMode) -> Result<PromptPackage>; }
+pub trait Retriever: Send + Sync {
+    /// 纯检索：BM25 + Vector + RRF，返回带 `index_version` 的结果；不写历史、不发事件。
+    async fn retrieve(&self, req: &SearchRequest) -> Result<SearchResult>;
+}
+pub trait PromptBuilder: Send + Sync {
+    /// 纯函数：按 `mode` 拼上下文与指令；超预算时截断并置 `truncated=true`；不调 LLM、不读写库。
+    fn build(&self, r: &SearchResult, mode: SearchMode) -> Result<PromptPackage>;
+}
 #[async_trait]
 pub trait LlmGateway: Send + Sync {
+    /// 单次补全：超时/重试由本层处理；`stream=false`；密钥不进日志/错误详情。
+    /// 错误按 `LLM_*` 映射；返回的 `content` 由调用方校验引用。
     async fn complete(&self, req: LlmRequest) -> Result<LlmResponse>;
+    /// 连通性探测：不改变持久化配置；失败返回对应 `LLM_*`，不重试。
     async fn probe(&self, cfg: &LlmCfg) -> Result<LlmProbeResult>;
 }
 #[async_trait]
 pub trait HistoryService: Send + Sync {
+    /// 写一条历史（含 hits 快照）；由检索服务在成功后异步调用；失败可忽略，不影响检索结果。
     async fn record(&self, rec: HistoryRecord) -> Result<()>;
+    /// 按 `created_at` 降序分页；`filter` 在 SQL 层生效；返回 `total/has_more`。
     async fn list(&self, kb_id: &str, f: HistoryFilter, offset: u32, limit: u32) -> Result<HistoryPage>;
+    /// 删除指定历史；返回删除条数；幂等。
     async fn delete(&self, kb_id: &str, ids: &[String]) -> Result<usize>;
+    /// 读单条历史（含快照）；不存在 → `PATH_NOT_FOUND`；快照悬空不报错，`alive=false`。
     async fn get(&self, kb_id: &str, id: &str) -> Result<HistoryRecord>;
+    /// 从旧到新裁剪：先按条数、再按 `max_bytes`；返回删除条数；幂等。
     async fn trim(&self, kb_id: &str, keep: u32, max_bytes: u64) -> Result<u32>;
 }
 ```
@@ -270,7 +378,10 @@ pub trait HistoryService: Send + Sync {
 ### 3.9 应用外壳（A 拥有注册，实现按 owner）
 
 ```rust
-pub trait CommandRouter: Send + Sync { fn register(&self, app: &mut tauri::App); }  // 仅 A 可改
+pub trait CommandRouter: Send + Sync {
+    /// 只做命令注册；不实现业务、不解析业务参数、不访问 DB/索引。
+    fn register(&self, app: &mut tauri::App);
+}
 ```
 
 - shell 只做：参数反序列化 → 调 service → `AppError` 映射（含 `user_message_key`）→ 返回 DTO。

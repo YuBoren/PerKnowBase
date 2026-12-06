@@ -9,10 +9,10 @@
 | 项 | 值 |
 |---|---|
 | 阶段 | **Phase-1 / W1：文本 MVP** |
-| 契约版本 | `0.1.0` 已冻结（2026-12-05）；后续变更走 `0.1.1`，流程见 `contracts/README.md` §2/§3 |
+| 契约版本 | `0.1.1` 已冻结（2026-12-06；`0.1.0` 基线 + 方法语义）。后续变更走 `0.1.2`，流程见 `contracts/README.md` §2/§3 |
 | 分支 | `ybr`（开发分支；`master` 稳定） |
 | 当前里程碑 | W1：打通“建库 → 解析 → 索引 → 极简检索 → UI 展示” |
-| 更新日期 | 2026-12-05 |
+| 更新日期 | 2026-12-06 |
 
 Phase-0（契约冻结 + 工程骨架）已完成，签收记录见 [`docs/contract-review-0.1.0.md`](docs/contract-review-0.1.0.md)、[`contracts/CHANGELOG.md`](contracts/CHANGELOG.md) 与 `DEC-20261205-29`；本文件不再重复列已完成项。
 
@@ -70,7 +70,7 @@ Phase-0（契约冻结 + 工程骨架）已完成，签收记录见 [`docs/contr
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
 | W1-X1 | CI `python` 作业（sidecar 单测 + fixtures 自检） | 未开始 | 与现有五作业同为 required check |
-| W1-X2 | `0.1.1` 契约增量（按需先 DEC/PR） | 未开始 | 不阻塞 W1；见 `DEC-20261205-29` 与 `contracts/CHANGELOG.md` |
+| W1-X2 | `0.1.2` 契约增量（遗留项，按需先 DEC/PR） | 未开始 | 不阻塞 W1；见 `DEC-20261205-29` 与 `contracts/CHANGELOG.md` |
 
 **W1 联调顺序**：A1/A2 → C1/C2 → B2/B3 → A4 → D2；B1 与 A1 并行；D1/D3 跟随 A5。
 
@@ -90,7 +90,7 @@ Phase-0（契约冻结 + 工程骨架）已完成，签收记录见 [`docs/contr
 - **E2E 未实跑**：本机无 Chromium；W5 前由 D 安装并跑通。
 - **CI 缺 python 作业**：W1-X1 补齐；在此之前 sidecar 单测与 fixtures 自检只能本地跑。
 - **Phase-1 依赖许可**：qdrant-client / tantivy / ort / notify / reqwest / zip / keyring 等引入前，按 BAN-20 写 DEC 并登记 `LICENSES/`；MinerU 保持独立进程 + JSON-RPC（AGPL 边界不变）。
-- **`0.1.1` 契约增量**：冻结前遗留项已登记在 `DEC-20261205-29`；W1 内需要时先改契约再实现，不另行在 STATUS 展开。
+- **`0.1.2` 契约增量**：`0.1.0` 冻结时的遗留项已登记在 `DEC-20261205-29`（`0.1.1` 只做方法语义）；W1 内需要时先改契约再实现，不另行在 STATUS 展开。
 
 ## 6. 交接约定
 
