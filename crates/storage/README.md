@@ -1,6 +1,6 @@
 # perknow-storage（L2）
 
-> owner：A　|　状态：Phase-0 空壳（只有 `lib.rs` 文档注释，无实现）　|　契约：见下
+> owner：A　|　状态：Phase-1 / W1 已实现（连接、迁移、注册表、元数据/块）　|　契约：见下
 
 ## 职责
 
@@ -19,9 +19,25 @@ SQLite 连接与 PRAGMA、迁移执行与账本、`MetadataRepo`/`AppRepo` 端�
 - `crates/storage/migrations/README.md`
 - 本 crate 依赖的外部库：rusqlite（bundled）/ serde_json / serde / thiserror
 
+## Phase-1 / W1 实现状态
+
+| 模块 | 内容 |
+|---|---|
+| `conn` | 打开/只读打开、`journal_mode=WAL`、`foreign_keys=ON`、`busy_timeout=5000`、单事务闭包 |
+| `migrations` | app / kb 两条链（脚本 `include_str!` 编译期嵌入）、账本 + checksum 校验、`SCHEMA_VERSION` 上限 |
+| `app_repo` | `app_settings` 单行读写、`kb_registry` 列表/读取/upsert/状态/最近打开/删除 |
+| `kb_repo` | `kb_meta` 读写与 `index_version` 自增、`file_node` upsert/get/delete/children、`file_hash`、`chunk` 替换/读取、库级 `settings` 读写、`tx` |
+
+**尚未实现**（返回 `INTERNAL`，随调用方在 W2/W3 落地）：`sync_task_create/update`、`history_*`、
+`journal_append`、`merge_op_put`、`rebuild_state_put`。
+
+**已知偏差**：`file_children` 目前按 `rel_path` 排序；契约要求的“目录在前、名称排序”需要 `FileNode.is_dir`，
+已登记为 `0.1.2` 候选（DEC-20261206-31）。
+
 ## 测试
 
-`cargo test -p perknow-storage`（Phase-0 无测试；单测写在 `src/` 内的 `#[cfg(test)]`，集成用例放 `tests/integration`）。
+`cargo test -p perknow-storage`（本机若受 MSVC/CL 工具链限制，以 CI 的 `rust` 作业为准）。
+时间转换（RFC 3339 ↔ epoch 毫秒）的单测在 `crates/core`。
 
 ## 约定
 

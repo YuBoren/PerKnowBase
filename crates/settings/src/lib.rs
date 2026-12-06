@@ -1,14 +1,20 @@
-//! perknow-settings（L3）— `SettingsService`：应用级/库级设置、密钥加密存储、导入导出、`requires_rebuild` 判定。。
+//! # perknow-settings（L3）
 //!
-//! Phase-0 状态：**空壳**。只有文档注释，没有实现（AGENTS.md §5：第 0 周不写业务实现）。
+//! `SettingsService`（`contracts/interface-contracts.md` §3.2）：应用级设置（`app.sqlite3`）
+//! 与库级设置（每库 `kb.sqlite3`），含默认值、局部更新校验、导入导出、重构判定。
 //!
-//! # 契约
+//! Phase-1 / W1 状态：
+//! - 已实现：`get_app`/`update_app`/`get_kb`/`update_kb`/`export_json`/`import_json`。
+//! - 未实现：`set_llm_secret`（密钥存储随设置面板 W3 接入系统凭据库，见 STATUS §5）。
 //!
-//! - `contracts/interface-contracts.md` §3.2
-//! - `contracts/data-model.md` §2.14/§5.4
-//!
-//! # 边界
-//!
-//! - 允许依赖：`contracts`、`core`、`storage`
-//! - 禁止：`tauri`、`index`、`pipeline`
-//! - 公共 API 只从本文件 `pub use`（BAN-09）；错误统一 `perknow_contracts::AppError`。
+//! 边界：只依赖 `perknow-contracts`/`perknow-core`/`perknow-storage`；禁止 `tauri`/`index`/`pipeline`。
+
+#![deny(unsafe_code)]
+#![warn(rust_2018_idioms)]
+
+pub mod defaults;
+pub mod patch;
+mod service;
+
+pub use defaults::{default_app_settings, default_kb_settings, APP_VERSION};
+pub use service::{SettingsService, SettingsServiceImpl};

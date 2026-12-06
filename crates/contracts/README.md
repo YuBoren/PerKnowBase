@@ -1,6 +1,6 @@
 # perknow-contracts（L0）
 
-> owner：A（主笔）　|　状态：Phase-0 空壳（只有 `lib.rs` 文档注释，无实现）　|　契约：见下
+> owner：A（主笔）　|　状态：Phase-1：全部领域类型与版本常量已落地（契约 0.1.1）　|　契约：见下
 
 ## 职责
 

@@ -3,7 +3,7 @@
 //! 为什么需要这张表：
 //! - 文档是权威，这里是**可被脚本比对**的副本：`scripts/validate-contracts.ps1` 会比较
 //!   `interface-contracts.md` §4 表格里的命令名与本文件的 `COMMANDS`，两边不一致即失败；
-//! - 新命令的顺序是：先改契约 → 再改本表 → 最后在 `commands::handler()` 里注册。
+//! - 新命令的顺序是：先改契约 → 再改本表 → 最后在 `lib.rs` 的 `invoke_handler` 里注册。
 //!
 //! 未实现的命令**不注册**（前端拿到“命令不存在”），避免出现假成功的空实现。
 
@@ -21,7 +21,7 @@ pub enum Owner {
 /// 实现状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
-    /// 已在 `handler()` 注册。
+    /// 已在 `lib.rs` 的 `invoke_handler` 注册。
     Implemented,
     /// 仅登记，尚未实现。
     Pending,
@@ -40,12 +40,12 @@ pub struct CommandSpec {
 
 /// 全部 39 条命令（顺序与契约表一致）。
 pub const COMMANDS: [CommandSpec; 39] = [
-    spec("kb_list", Owner::A, Status::Pending),
-    spec("kb_create", Owner::A, Status::Pending),
-    spec("kb_open", Owner::A, Status::Pending),
-    spec("kb_close", Owner::A, Status::Pending),
-    spec("kb_switch", Owner::A, Status::Pending),
-    spec("kb_delete", Owner::A, Status::Pending),
+    spec("kb_list", Owner::A, Status::Implemented),
+    spec("kb_create", Owner::A, Status::Implemented),
+    spec("kb_open", Owner::A, Status::Implemented),
+    spec("kb_close", Owner::A, Status::Implemented),
+    spec("kb_switch", Owner::A, Status::Implemented),
+    spec("kb_delete", Owner::A, Status::Implemented),
     spec("kb_export", Owner::A, Status::Pending),
     spec("kb_import", Owner::A, Status::Pending),
     spec("kb_merge", Owner::A, Status::Pending),
@@ -67,12 +67,12 @@ pub const COMMANDS: [CommandSpec; 39] = [
     spec("history_delete", Owner::B, Status::Pending),
     spec("history_clear", Owner::B, Status::Pending),
     spec("history_get", Owner::B, Status::Pending),
-    spec("settings_get_app", Owner::A, Status::Pending),
-    spec("settings_update_app", Owner::A, Status::Pending),
-    spec("settings_get_kb", Owner::A, Status::Pending),
-    spec("settings_update_kb", Owner::A, Status::Pending),
-    spec("settings_export", Owner::A, Status::Pending),
-    spec("settings_import", Owner::A, Status::Pending),
+    spec("settings_get_app", Owner::A, Status::Implemented),
+    spec("settings_update_app", Owner::A, Status::Implemented),
+    spec("settings_get_kb", Owner::A, Status::Implemented),
+    spec("settings_update_kb", Owner::A, Status::Implemented),
+    spec("settings_export", Owner::A, Status::Implemented),
+    spec("settings_import", Owner::A, Status::Implemented),
     spec("settings_set_llm_secret", Owner::A, Status::Pending),
     spec("sync_trigger", Owner::C, Status::Pending),
     spec("sync_status", Owner::C, Status::Pending),

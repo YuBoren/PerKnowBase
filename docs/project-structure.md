@@ -288,9 +288,9 @@ tests/
 
 **Phase-0 现状**：前五个脚本已可跑（用法与降级行为见 `scripts/README.md`）；`gen-types` 与 `dev` 由 D 在 Phase-1 提供。
 
-模块级自检（不在 `scripts/`，但评审必须跑）：`python/parsers/tests/`（`python -m unittest discover -s python/parsers/tests -t python/parsers`，当前 63 项）与 `tests/integration/fixtures/check_fixtures.py`（样例清单/体积/哈希）。两者尚未进 CI 作业，见 `STATUS.md` §5。
+模块级自检（由 CI 的 `python` 作业执行）：`python/parsers/tests/`（`python -m unittest discover -s python/parsers/tests -t python/parsers`）与 `tests/integration/fixtures/check_fixtures.py`（样例清单/体积/哈希）。
 
-CI 作业（`.github/workflows/ci.yml`）：`fmt+clippy+test` → `tsc+lint+unit` → `contracts` → `gen-diff` → `deps` → `boundaries` → `migrations` → `integration-smoke`。全部为 **required checks**。
+CI 作业（`.github/workflows/ci.yml`）：`rust`（fmt+clippy+test）→ `contracts` → `guards`（deps/boundaries/migrations/licenses）→ `python`（sidecar 单测 + fixtures 自检）→ `ui`（tsc+lint+unit）→ `gen-diff` → `integration-smoke`。全部为 **required checks**。
 
 ---
 

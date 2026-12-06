@@ -1,6 +1,6 @@
 # perknow-core（L1）
 
-> owner：A　|　状态：Phase-0 空壳（只有 `lib.rs` 文档注释，无实现）　|　契约：见下
+> owner：A　|　状态：Phase-1 已实现（ID / 时间 / 哈希 / 路径 / 取消 / 事件 / 错误工具）　|　契约：见下
 
 ## 职责
 

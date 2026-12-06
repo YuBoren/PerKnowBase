@@ -70,6 +70,7 @@
 
 | 编号 | 标题 | 状态 | 影响 | 契约版本 |
 |---|---|---|---|---|
+| DEC-20261206-31 | `FileNode` 缺 `is_dir`：`file_children` 排序暂按 `rel_path` | Proposed | C、D、A、B | 0.1.2 |
 | DEC-20261206-30 | 接口契约补方法级行为语义（0.1.1） | Accepted | 全员 | 0.1.1 |
 | DEC-20261205-29 | A 对 0.1.0 评审意见的裁决与冻结 | Accepted | 全员 | 0.1.0 |
 | DEC-20261205-28 | 前端依赖集合与命令 client 生成链（PD-02/PD-03） | Accepted | D、A、CI | 0.1.0 |
@@ -105,6 +106,25 @@
 
 ## 4. 决策详情（最新在上）
 
+### DEC-20261206-31 `FileNode` 缺 `is_dir`：`file_children` 排序暂按 `rel_path`
+
+- 日期：2026-12-06　决策者：A　状态：Proposed　契约版本：**target 0.1.2（MINOR）**
+- 影响：C（`fs` 写入文件树）、D（目录树 UI）、B/A（读取方）　通知：@C @D @A @B　确认：A 已提出，待 C/D 确认　关联：`contracts/interface-contracts.md` §3.3、`contracts/data-model.md` §2.2/§4.2、W1-A2
+
+**决策**：① 契约 §3.3 要求 `file_children` “目录在前、名称排序”，但 `FileNode` 与 `file_node` 表**没有目录标记**（`kind` 是 12 种文件类型，不含目录）；用 `ext IS NULL`/`content_hash IS NULL` 推断不可靠。② `0.1.2` 给 `FileNode` 增可选字段 `is_dir: bool`（默认 `false`）并给 `file_node` 增列（新增 migration）。③ 在此之前，`MetadataRepo::file_children` 按 `rel_path` 升序稳定排序返回；UI/调用方**不得**假设“目录在前”，需要分组时按自身数据判断。④ W1 不阻塞：`create` 阶段还不写 `file_node`，目录树由 `fs` 落地时统一写。
+
+**理由**：排序规则依赖一个契约里不存在的字段，先按稳定序返回能保证快照可复现（§3.0 规则 7），也不会让实现自创一套“目录判定”；补字段属于 MINOR（新增可选 + 新增列），成本低于改 `kind` 枚举（MAJOR）。
+
+**影响**：
+- [ ] `contracts/data-model.md` §2.2/§4.2 增 `is_dir`，`CHANGELOG` 记 0.1.2
+- [ ] `crates/contracts` `FileNode.is_dir`（默认 false；ts-rs 重新生成）
+- [ ] `crates/storage` 新增 migration `0002_file_is_dir.sql` + 查询/写入列
+- [ ] C：`fs` 写入时置 `is_dir`；D：目录树按 `is_dir` 分组
+- [x] W1-A2 以 `rel_path` 排序并在 `ports.rs` 注明偏差
+
+**回滚**：若 0.1.2 不采纳该字段，保持 `rel_path` 排序即可，调用方不受影响；不要用启发式规则替代。
+
+---
 ### DEC-20261206-30 接口契约补方法级行为语义（0.1.1）
 
 - 日期：2026-12-06　决策者：A　状态：Accepted　契约版本：**0.1.0 → 0.1.1（MINOR）**

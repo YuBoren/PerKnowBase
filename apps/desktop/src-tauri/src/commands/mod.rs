@@ -8,4 +8,6 @@
 //! - 未实现的命令**不注册**：前端拿到的是“命令不存在”，而不是一个假成功的空实现。
 
 pub mod app_info;
+pub mod kb;
+pub mod settings;
 pub mod table;

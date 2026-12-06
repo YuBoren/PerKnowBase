@@ -1,0 +1,778 @@
+//! `kb.sqlite3` 实现（[`MetadataRepo`]）：元数据、文件/哈希、块，以及事务句柄。
+//!
+//! W1 落地：`kb_meta` 读写、`file_node`/`file_hash`/`chunk` 的增删查、`tx`。
+//! 同步任务、历史、融合日志、重构断点的表已存在，但实现随调用方在 W2+ 补齐；
+//! 未实现的方法返回 `INTERNAL`（不返回假成功，避免上层误判）。
+
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
+
+use perknow_contracts::{
+    AppError, AppResult, DocumentChunk, ErrorCode, FileError, FileNode, HistoryFilter, HistoryPage,
+    HistoryRecord, IndexStatus, KbMetaRow, KbSettings, MergeJournalEntry, MergeOpRow, ParseStatus,
+    RebuildStateRow, SyncTask, SCHEMA_VERSION,
+};
+use perknow_core::now_ms;
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
+
+use crate::conn;
+use crate::error;
+use crate::migrations;
+use crate::ports::{HashRecord, MetadataRepo, RepoTx};
+use crate::wire;
+
+const FILE_COLUMNS: &str = "file_id, kb_id, parent_id, rel_path, name, kind, ext, size, mtime, \
+     content_hash, parse_status, index_status, error_code, error_message, metadata, created_at, updated_at";
+
+const FILE_UPSERT_SQL: &str = "INSERT INTO file_node \
+       (file_id, kb_id, parent_id, rel_path, name, kind, ext, size, mtime, content_hash, \
+        parse_status, index_status, error_code, error_message, metadata, created_at, updated_at) \
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17) \
+     ON CONFLICT(file_id) DO UPDATE SET \
+        parent_id = excluded.parent_id, rel_path = excluded.rel_path, name = excluded.name, \
+        kind = excluded.kind, ext = excluded.ext, size = excluded.size, mtime = excluded.mtime, \
+        content_hash = excluded.content_hash, parse_status = excluded.parse_status, \
+        index_status = excluded.index_status, error_code = excluded.error_code, \
+        error_message = excluded.error_message, metadata = excluded.metadata, \
+        updated_at = excluded.updated_at";
+
+const CHUNK_INSERT_SQL: &str = "INSERT INTO chunk \
+       (chunk_id, kb_id, file_id, seq, content, content_hash, source_location, chunk_type, \
+        parent_id, token_count, metadata, created_at) \
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)";
+
+/// `kb.sqlite3` 连接持有者：一个知识库一个实例。
+pub struct SqliteKbRepo {
+    kb_id: String,
+    conn: Mutex<Connection>,
+}
+
+impl SqliteKbRepo {
+    /// 打开（必要时创建）知识库库并执行 kb 迁移链；库版本高于应用支持 → `KB_SCHEMA_TOO_NEW`。
+    pub fn open(kb_id: &str, path: &Path) -> AppResult<Self> {
+        let mut conn = conn::open(path)?;
+        // 先跑本应用的链，再读账本实际最高版本：导入自更新版本的库必须拒绝打开。
+        migrations::run_kb(&mut conn)?;
+        let applied = migrations::applied_version(&conn, migrations::KB_LEDGER)?;
+        if applied > SCHEMA_VERSION {
+            return Err(AppError::new(
+                ErrorCode::KbSchemaTooNew,
+                "knowledge base schema is newer than this application supports",
+            ));
+        }
+        Ok(Self {
+            kb_id: kb_id.to_owned(),
+            conn: Mutex::new(conn),
+        })
+    }
+
+    /// 打开已存在的库，**不执行迁移**（读设置等只读路径用；写路径必须用 [`Self::open`]）。
+    pub fn open_existing(kb_id: &str, path: &Path) -> AppResult<Self> {
+        let conn = conn::open(path)?;
+        Ok(Self {
+            kb_id: kb_id.to_owned(),
+            conn: Mutex::new(conn),
+        })
+    }
+
+    /// 读库级设置；`settings` 缺行 → `KB_CORRUPTED`（建库/迁移必须写入该行）。
+    pub fn settings_get(&self) -> AppResult<KbSettings> {
+        let guard = self.lock()?;
+        let row: Option<String> = guard
+            .query_row(
+                "SELECT json FROM settings WHERE kb_id = ?1",
+                params![self.kb_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(error::db)?;
+        match row {
+            Some(json) => wire::from_json::<KbSettings>(&json),
+            None => Err(error::corrupted(
+                "settings row is missing (kb.sqlite3 was not initialised correctly)",
+            )),
+        }
+    }
+
+    /// 写库级设置（单行）。
+    pub fn settings_put(&self, settings: &KbSettings) -> AppResult<()> {
+        let json = wire::to_json(settings)?;
+        let guard = self.lock()?;
+        guard
+            .execute(
+                "INSERT INTO settings (kb_id, json, updated_at) VALUES (?1, ?2, ?3) \
+                 ON CONFLICT(kb_id) DO UPDATE SET json = excluded.json, updated_at = excluded.updated_at",
+                params![self.kb_id, json, now_ms()],
+            )
+            .map_err(error::db)?;
+        Ok(())
+    }
+
+    /// 写入/更新 `kb_meta`（建库与状态变更用）。
+    pub fn meta_put(&self, meta: &KbMetaRow) -> AppResult<()> {
+        let status = wire::enum_to_string(&meta.status)?;
+        let snapshot = wire::to_json(&meta.settings_snapshot)?;
+        let guard = self.lock()?;
+        guard
+            .execute(
+                "INSERT INTO kb_meta \
+                   (kb_id, name, root_dir, status, created_at, updated_at, schema_version, \
+                    contract_version, app_version, index_version, vector_model, vector_dim, \
+                    settings_snapshot, stats_files, stats_chunks, stats_vectors, stats_failed) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17) \
+                 ON CONFLICT(kb_id) DO UPDATE SET \
+                    name = excluded.name, root_dir = excluded.root_dir, status = excluded.status, \
+                    updated_at = excluded.updated_at, schema_version = excluded.schema_version, \
+                    contract_version = excluded.contract_version, \
+                    app_version = excluded.app_version, index_version = excluded.index_version, \
+                    vector_model = excluded.vector_model, vector_dim = excluded.vector_dim, \
+                    settings_snapshot = excluded.settings_snapshot, \
+                    stats_files = excluded.stats_files, stats_chunks = excluded.stats_chunks, \
+                    stats_vectors = excluded.stats_vectors, stats_failed = excluded.stats_failed",
+                params![
+                    meta.kb_id,
+                    meta.name,
+                    meta.root_dir,
+                    status,
+                    meta.created_at,
+                    meta.updated_at,
+                    meta.schema_version as i64,
+                    meta.contract_version,
+                    meta.app_version,
+                    meta.index_version as i64,
+                    meta.vector_model,
+                    meta.vector_dim as i64,
+                    snapshot,
+                    meta.stats_files as i64,
+                    meta.stats_chunks as i64,
+                    meta.stats_vectors as i64,
+                    meta.stats_failed as i64,
+                ],
+            )
+            .map_err(error::db)?;
+        Ok(())
+    }
+
+    /// `files/` 下的文件节点数（不含目录的精确判断见 0.1.2 的 `is_dir` 议题）。
+    pub fn file_count(&self) -> AppResult<u64> {
+        let guard = self.lock()?;
+        let count: i64 = guard
+            .query_row(
+                "SELECT COUNT(*) FROM file_node WHERE kb_id = ?1",
+                params![self.kb_id],
+                |row| row.get(0),
+            )
+            .map_err(error::db)?;
+        Ok(count.max(0) as u64)
+    }
+
+    /// 校验库版本不高于应用支持版本。
+    pub fn ensure_supported(&self) -> AppResult<()> {
+        let guard = self.lock()?;
+        let applied = migrations::applied_version(&guard, migrations::KB_LEDGER)?;
+        if applied > SCHEMA_VERSION {
+            return Err(AppError::new(
+                ErrorCode::KbSchemaTooNew,
+                "knowledge base schema is newer than this application supports",
+            ));
+        }
+        Ok(())
+    }
+
+    fn lock(&self) -> AppResult<MutexGuard<'_, Connection>> {
+        self.conn.lock().map_err(|_| error::poisoned())
+    }
+}
+
+struct RawMeta {
+    kb_id: String,
+    name: String,
+    root_dir: String,
+    status: String,
+    created_at: i64,
+    updated_at: i64,
+    schema_version: i64,
+    contract_version: String,
+    app_version: String,
+    index_version: i64,
+    vector_model: String,
+    vector_dim: i64,
+    settings_snapshot: String,
+    stats_files: i64,
+    stats_chunks: i64,
+    stats_vectors: i64,
+    stats_failed: i64,
+}
+
+impl RawMeta {
+    fn into_row(self) -> AppResult<KbMetaRow> {
+        Ok(KbMetaRow {
+            kb_id: self.kb_id,
+            name: self.name,
+            root_dir: self.root_dir,
+            status: wire::enum_from_string(&self.status)?,
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+            schema_version: self.schema_version.max(0) as u32,
+            contract_version: self.contract_version,
+            app_version: self.app_version,
+            index_version: self.index_version.max(0) as u64,
+            vector_model: self.vector_model,
+            vector_dim: self.vector_dim.max(0) as u32,
+            settings_snapshot: wire::from_json::<KbSettings>(&self.settings_snapshot)?,
+            stats_files: self.stats_files.max(0) as u64,
+            stats_chunks: self.stats_chunks.max(0) as u64,
+            stats_vectors: self.stats_vectors.max(0) as u64,
+            stats_failed: self.stats_failed.max(0) as u32,
+        })
+    }
+}
+
+struct RawFile {
+    file_id: String,
+    kb_id: String,
+    parent_id: Option<String>,
+    rel_path: String,
+    name: String,
+    kind: String,
+    ext: Option<String>,
+    size: i64,
+    mtime: i64,
+    content_hash: Option<String>,
+    parse_status: String,
+    index_status: String,
+    error_code: Option<String>,
+    error_message: Option<String>,
+    metadata: Option<String>,
+    created_at: i64,
+    updated_at: i64,
+}
+
+impl RawFile {
+    fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            file_id: row.get(0)?,
+            kb_id: row.get(1)?,
+            parent_id: row.get(2)?,
+            rel_path: row.get(3)?,
+            name: row.get(4)?,
+            kind: row.get(5)?,
+            ext: row.get(6)?,
+            size: row.get(7)?,
+            mtime: row.get(8)?,
+            content_hash: row.get(9)?,
+            parse_status: row.get(10)?,
+            index_status: row.get(11)?,
+            error_code: row.get(12)?,
+            error_message: row.get(13)?,
+            metadata: row.get(14)?,
+            created_at: row.get(15)?,
+            updated_at: row.get(16)?,
+        })
+    }
+
+    fn into_node(self) -> AppResult<FileNode> {
+        let error = match (self.error_code, self.error_message) {
+            (Some(code), Some(message)) => Some(FileError { code, message }),
+            (Some(code), None) => Some(FileError {
+                code,
+                message: String::new(),
+            }),
+            _ => None,
+        };
+        let metadata = match self.metadata {
+            Some(text) => Some(
+                serde_json::from_str(&text)
+                    .map_err(|_| error::corrupted("invalid file metadata json"))?,
+            ),
+            None => None,
+        };
+        Ok(FileNode {
+            file_id: self.file_id,
+            kb_id: self.kb_id,
+            parent_id: self.parent_id,
+            rel_path: self.rel_path,
+            name: self.name,
+            kind: wire::enum_from_string(&self.kind)?,
+            ext: self.ext,
+            size: self.size.max(0) as u64,
+            mtime: wire::ts(self.mtime),
+            content_hash: self.content_hash,
+            parse_status: wire::enum_from_string::<ParseStatus>(&self.parse_status)?,
+            index_status: wire::enum_from_string::<IndexStatus>(&self.index_status)?,
+            error,
+            metadata,
+            created_at: wire::ts(self.created_at),
+            updated_at: wire::ts(self.updated_at),
+        })
+    }
+}
+
+struct RawChunk {
+    chunk_id: String,
+    kb_id: String,
+    file_id: String,
+    seq: i64,
+    content: String,
+    content_hash: String,
+    source_location: String,
+    chunk_type: String,
+    parent_id: Option<String>,
+    token_count: Option<i64>,
+    metadata: Option<String>,
+}
+
+impl RawChunk {
+    fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            chunk_id: row.get(0)?,
+            kb_id: row.get(1)?,
+            file_id: row.get(2)?,
+            seq: row.get(3)?,
+            content: row.get(4)?,
+            content_hash: row.get(5)?,
+            source_location: row.get(6)?,
+            chunk_type: row.get(7)?,
+            parent_id: row.get(8)?,
+            token_count: row.get(9)?,
+            metadata: row.get(10)?,
+        })
+    }
+
+    fn into_chunk(self) -> AppResult<DocumentChunk> {
+        let metadata = match self.metadata {
+            Some(text) => Some(
+                serde_json::from_str(&text)
+                    .map_err(|_| error::corrupted("invalid chunk metadata json"))?,
+            ),
+            None => None,
+        };
+        Ok(DocumentChunk {
+            chunk_id: self.chunk_id,
+            kb_id: self.kb_id,
+            file_id: self.file_id,
+            seq: self.seq.max(0) as u32,
+            content: self.content,
+            content_hash: self.content_hash,
+            source_location: wire::from_json(&self.source_location)?,
+            chunk_type: wire::enum_from_string(&self.chunk_type)?,
+            parent_id: self.parent_id,
+            token_count: self.token_count.map(|value| value.max(0) as u32),
+            metadata,
+        })
+    }
+}
+
+impl MetadataRepo for SqliteKbRepo {
+    fn kb_meta_get(&self, kb_id: &str) -> AppResult<Option<KbMetaRow>> {
+        let guard = self.lock()?;
+        let row = guard
+            .query_row(
+                "SELECT kb_id, name, root_dir, status, created_at, updated_at, schema_version, \
+                        contract_version, app_version, index_version, vector_model, vector_dim, \
+                        settings_snapshot, stats_files, stats_chunks, stats_vectors, stats_failed \
+                 FROM kb_meta WHERE kb_id = ?1",
+                params![kb_id],
+                |row| {
+                    Ok(RawMeta {
+                        kb_id: row.get(0)?,
+                        name: row.get(1)?,
+                        root_dir: row.get(2)?,
+                        status: row.get(3)?,
+                        created_at: row.get(4)?,
+                        updated_at: row.get(5)?,
+                        schema_version: row.get(6)?,
+                        contract_version: row.get(7)?,
+                        app_version: row.get(8)?,
+                        index_version: row.get(9)?,
+                        vector_model: row.get(10)?,
+                        vector_dim: row.get(11)?,
+                        settings_snapshot: row.get(12)?,
+                        stats_files: row.get(13)?,
+                        stats_chunks: row.get(14)?,
+                        stats_vectors: row.get(15)?,
+                        stats_failed: row.get(16)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(error::db)?;
+        match row {
+            Some(raw) => Ok(Some(raw.into_row()?)),
+            None => Ok(None),
+        }
+    }
+
+    fn kb_meta_incr_index_version(&self, kb_id: &str) -> AppResult<u64> {
+        let mut guard = self.lock()?;
+        let tx = guard.transaction().map_err(error::db)?;
+        let updated = tx
+            .execute(
+                "UPDATE kb_meta SET index_version = index_version + 1, updated_at = ?2 WHERE kb_id = ?1",
+                params![kb_id, now_ms()],
+            )
+            .map_err(error::db)?;
+        if updated == 0 {
+            return Err(error::corrupted("kb_meta row is missing"));
+        }
+        let version: i64 = tx
+            .query_row(
+                "SELECT index_version FROM kb_meta WHERE kb_id = ?1",
+                params![kb_id],
+                |row| row.get(0),
+            )
+            .map_err(error::db)?;
+        tx.commit().map_err(error::db)?;
+        Ok(version.max(0) as u64)
+    }
+
+    fn file_upsert(&self, nodes: &[FileNode]) -> AppResult<()> {
+        if nodes.is_empty() {
+            return Ok(());
+        }
+        let mut guard = self.lock()?;
+        let tx = guard.transaction().map_err(error::db)?;
+        // 父/子同批写入时，外键必须在提交时统一校验。
+        tx.execute_batch("PRAGMA defer_foreign_keys = ON;")
+            .map_err(error::db)?;
+        {
+            let mut statement = tx.prepare(FILE_UPSERT_SQL).map_err(error::db)?;
+            for node in nodes {
+                let kind = wire::enum_to_string(&node.kind)?;
+                let parse_status = wire::enum_to_string(&node.parse_status)?;
+                let index_status = wire::enum_to_string(&node.index_status)?;
+                let metadata = match node.metadata.as_ref() {
+                    Some(value) => Some(
+                        serde_json::to_string(value)
+                            .map_err(|_| error::corrupted("cannot encode file metadata"))?,
+                    ),
+                    None => None,
+                };
+                let (error_code, error_message) = match node.error.as_ref() {
+                    Some(failure) => (Some(failure.code.clone()), Some(failure.message.clone())),
+                    None => (None, None),
+                };
+                statement
+                    .execute(params![
+                        node.file_id,
+                        node.kb_id,
+                        node.parent_id,
+                        node.rel_path,
+                        node.name,
+                        kind,
+                        node.ext,
+                        node.size as i64,
+                        wire::ts_ms(&node.mtime)?,
+                        node.content_hash,
+                        parse_status,
+                        index_status,
+                        error_code,
+                        error_message,
+                        metadata,
+                        wire::ts_ms(&node.created_at)?,
+                        wire::ts_ms(&node.updated_at)?,
+                    ])
+                    .map_err(error::db)?;
+            }
+        }
+        tx.commit().map_err(error::db)?;
+        Ok(())
+    }
+
+    fn file_get(&self, kb_id: &str, rel_path: &str) -> AppResult<Option<FileNode>> {
+        let guard = self.lock()?;
+        let sql = format!("SELECT {FILE_COLUMNS} FROM file_node WHERE kb_id = ?1 AND rel_path = ?2");
+        let row = guard
+            .query_row(&sql, params![kb_id, rel_path], RawFile::read)
+            .optional()
+            .map_err(error::db)?;
+        match row {
+            Some(raw) => Ok(Some(raw.into_node()?)),
+            None => Ok(None),
+        }
+    }
+
+    fn file_delete(&self, kb_id: &str, paths: &[String]) -> AppResult<usize> {
+        if paths.is_empty() {
+            return Ok(0);
+        }
+        let mut guard = self.lock()?;
+        let tx = guard.transaction().map_err(error::db)?;
+        let mut removed = 0usize;
+        {
+            let mut statement = tx
+                .prepare("DELETE FROM file_node WHERE kb_id = ?1 AND rel_path = ?2")
+                .map_err(error::db)?;
+            for path in paths {
+                removed += statement.execute(params![kb_id, path]).map_err(error::db)?;
+            }
+        }
+        tx.commit().map_err(error::db)?;
+        Ok(removed)
+    }
+
+    fn file_children(
+        &self,
+        kb_id: &str,
+        rel_dir: &str,
+        offset: u32,
+        limit: u32,
+    ) -> AppResult<Vec<FileNode>> {
+        let guard = self.lock()?;
+        let parent: Option<String> = if rel_dir.is_empty() {
+            None
+        } else {
+            guard
+                .query_row(
+                    "SELECT file_id FROM file_node WHERE kb_id = ?1 AND rel_path = ?2",
+                    params![kb_id, rel_dir],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(error::db)?
+        };
+
+        let mut nodes = Vec::new();
+        match parent {
+            Some(parent_id) => {
+                let sql = format!(
+                    "SELECT {FILE_COLUMNS} FROM file_node \
+                     WHERE kb_id = ?1 AND parent_id = ?2 ORDER BY rel_path LIMIT ?3 OFFSET ?4"
+                );
+                let mut statement = guard.prepare(&sql).map_err(error::db)?;
+                let rows = statement
+                    .query_map(
+                        params![kb_id, parent_id, limit as i64, offset as i64],
+                        RawFile::read,
+                    )
+                    .map_err(error::db)?;
+                for row in rows {
+                    nodes.push(row.map_err(error::db)?.into_node()?);
+                }
+            }
+            None => {
+                let sql = format!(
+                    "SELECT {FILE_COLUMNS} FROM file_node \
+                     WHERE kb_id = ?1 AND parent_id IS NULL ORDER BY rel_path LIMIT ?2 OFFSET ?3"
+                );
+                let mut statement = guard.prepare(&sql).map_err(error::db)?;
+                let rows = statement
+                    .query_map(params![kb_id, limit as i64, offset as i64], RawFile::read)
+                    .map_err(error::db)?;
+                for row in rows {
+                    nodes.push(row.map_err(error::db)?.into_node()?);
+                }
+            }
+        }
+        Ok(nodes)
+    }
+
+    fn file_hash_get(&self, kb_id: &str, rel_path: &str) -> AppResult<Option<HashRecord>> {
+        let guard = self.lock()?;
+        let row = guard
+            .query_row(
+                "SELECT file_id, content_hash, size, mtime, hashed_at FROM file_hash \
+                 WHERE kb_id = ?1 AND rel_path = ?2",
+                params![kb_id, rel_path],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, i64>(4)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(error::db)?;
+        match row {
+            Some((file_id, content_hash, size, mtime, hashed_at)) => Ok(Some(HashRecord {
+                kb_id: kb_id.to_owned(),
+                rel_path: rel_path.to_owned(),
+                file_id,
+                content_hash,
+                size: size.max(0) as u64,
+                mtime,
+                hashed_at,
+            })),
+            None => Ok(None),
+        }
+    }
+
+    fn file_hash_put(&self, record: &HashRecord) -> AppResult<()> {
+        let guard = self.lock()?;
+        guard
+            .execute(
+                "INSERT INTO file_hash (file_id, kb_id, rel_path, content_hash, algorithm, size, mtime, hashed_at) \
+                 VALUES (?1, ?2, ?3, ?4, 'sha256', ?5, ?6, ?7) \
+                 ON CONFLICT(file_id) DO UPDATE SET \
+                    rel_path = excluded.rel_path, content_hash = excluded.content_hash, \
+                    size = excluded.size, mtime = excluded.mtime, hashed_at = excluded.hashed_at",
+                params![
+                    record.file_id,
+                    record.kb_id,
+                    record.rel_path,
+                    record.content_hash,
+                    record.size as i64,
+                    record.mtime,
+                    record.hashed_at,
+                ],
+            )
+            .map_err(error::db)?;
+        Ok(())
+    }
+
+    fn chunk_replace_file(
+        &self,
+        kb_id: &str,
+        file_id: &str,
+        chunks: &[DocumentChunk],
+    ) -> AppResult<()> {
+        let mut guard = self.lock()?;
+        let tx = guard.transaction().map_err(error::db)?;
+        // 父子块可能同批写入：外键在提交时统一校验。
+        tx.execute_batch("PRAGMA defer_foreign_keys = ON;")
+            .map_err(error::db)?;
+        tx.execute(
+            "DELETE FROM chunk WHERE kb_id = ?1 AND file_id = ?2",
+            params![kb_id, file_id],
+        )
+        .map_err(error::db)?;
+        {
+            let mut statement = tx.prepare(CHUNK_INSERT_SQL).map_err(error::db)?;
+            for chunk in chunks {
+                let source_location = wire::to_json(&chunk.source_location)?;
+                let chunk_type = wire::enum_to_string(&chunk.chunk_type)?;
+                let metadata = match chunk.metadata.as_ref() {
+                    Some(value) => Some(
+                        serde_json::to_string(value)
+                            .map_err(|_| error::corrupted("cannot encode chunk metadata"))?,
+                    ),
+                    None => None,
+                };
+                statement
+                    .execute(params![
+                        chunk.chunk_id,
+                        chunk.kb_id,
+                        chunk.file_id,
+                        chunk.seq as i64,
+                        chunk.content,
+                        chunk.content_hash,
+                        source_location,
+                        chunk_type,
+                        chunk.parent_id,
+                        chunk.token_count.map(|value| value as i64),
+                        metadata,
+                        now_ms(),
+                    ])
+                    .map_err(error::db)?;
+            }
+        }
+        tx.execute(
+            "UPDATE file_node SET index_status = 'indexing', updated_at = ?3 \
+             WHERE kb_id = ?1 AND file_id = ?2",
+            params![kb_id, file_id, now_ms()],
+        )
+        .map_err(error::db)?;
+        tx.commit().map_err(error::db)?;
+        Ok(())
+    }
+
+    fn chunk_get(&self, kb_id: &str, chunk_id: &str) -> AppResult<Option<DocumentChunk>> {
+        let guard = self.lock()?;
+        let row = guard
+            .query_row(
+                "SELECT chunk_id, kb_id, file_id, seq, content, content_hash, source_location, \
+                        chunk_type, parent_id, token_count, metadata \
+                 FROM chunk WHERE kb_id = ?1 AND chunk_id = ?2",
+                params![kb_id, chunk_id],
+                RawChunk::read,
+            )
+            .optional()
+            .map_err(error::db)?;
+        match row {
+            Some(raw) => Ok(Some(raw.into_chunk()?)),
+            None => Ok(None),
+        }
+    }
+
+    fn chunk_ids_by_file(&self, kb_id: &str, file_id: &str) -> AppResult<Vec<String>> {
+        let guard = self.lock()?;
+        let mut statement = guard
+            .prepare("SELECT chunk_id FROM chunk WHERE kb_id = ?1 AND file_id = ?2 ORDER BY seq")
+            .map_err(error::db)?;
+        let rows = statement
+            .query_map(params![kb_id, file_id], |row| row.get::<_, String>(0))
+            .map_err(error::db)?;
+        let mut ids = Vec::new();
+        for row in rows {
+            ids.push(row.map_err(error::db)?);
+        }
+        Ok(ids)
+    }
+
+    fn sync_task_create(&self, _task: &SyncTask) -> AppResult<()> {
+        Err(error::pending("sync_task_create"))
+    }
+
+    fn sync_task_update(&self, _task: &SyncTask) -> AppResult<()> {
+        Err(error::pending("sync_task_update"))
+    }
+
+    fn history_insert(&self, _record: &HistoryRecord) -> AppResult<()> {
+        Err(error::pending("history_insert"))
+    }
+
+    fn history_list(
+        &self,
+        _kb_id: &str,
+        _filter: HistoryFilter,
+        _offset: u32,
+        _limit: u32,
+    ) -> AppResult<HistoryPage> {
+        Err(error::pending("history_list"))
+    }
+
+    fn history_delete(&self, _kb_id: &str, _ids: &[String]) -> AppResult<usize> {
+        Err(error::pending("history_delete"))
+    }
+
+    fn history_trim(&self, _kb_id: &str, _keep: u32, _max_bytes: u64) -> AppResult<u32> {
+        Err(error::pending("history_trim"))
+    }
+
+    fn journal_append(&self, _entry: &MergeJournalEntry) -> AppResult<()> {
+        Err(error::pending("journal_append"))
+    }
+
+    fn merge_op_put(&self, _op: &MergeOpRow) -> AppResult<()> {
+        Err(error::pending("merge_op_put"))
+    }
+
+    fn rebuild_state_put(&self, _state: &RebuildStateRow) -> AppResult<()> {
+        Err(error::pending("rebuild_state_put"))
+    }
+
+    fn tx<T, F>(&self, f: F) -> AppResult<T>
+    where
+        F: FnOnce(&dyn RepoTx) -> AppResult<T>,
+    {
+        let mut guard = self.lock()?;
+        let tx = guard.transaction().map_err(error::db)?;
+        let handle = TxHandle { tx: &tx };
+        let value = f(&handle)?;
+        drop(handle);
+        tx.commit().map_err(error::db)?;
+        Ok(value)
+    }
+}
+
+/// [`RepoTx`] 的实现：只包住 `rusqlite::Transaction`，不向闭包暴露连接。
+struct TxHandle<'a, 'c> {
+    /// 保留给 W2+ 通过 `tx` 执行的写操作；W1 的闭包只用它作为能力证明。
+    #[allow(dead_code)]
+    tx: &'a Transaction<'c>,
+}
+
+impl RepoTx for TxHandle<'_, '_> {}

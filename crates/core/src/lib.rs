@@ -35,4 +35,4 @@ pub use path::{
     ensure_within_root, rel_from_root, resolve_existing, resolve_for_create, to_posix,
     validate_rel_path, MAX_REL_PATH_LEN,
 };
-pub use time::{now_ms, now_rfc3339_ms, to_rfc3339_ms};
+pub use time::{from_rfc3339_ms, now_ms, now_rfc3339_ms, to_rfc3339_ms};

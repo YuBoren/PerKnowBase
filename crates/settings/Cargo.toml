@@ -14,3 +14,7 @@ repository.workspace = true
 [dependencies]
 perknow-contracts = { workspace = true }
 perknow-core = { workspace = true }
+perknow-storage = { workspace = true }
+async-trait = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }

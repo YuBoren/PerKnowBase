@@ -35,11 +35,11 @@ Phase-0（契约冻结 + 工程骨架）已完成，签收记录见 [`docs/contr
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W1-A1 | `app.sqlite3` 注册表 + `kb_list/kb_create/kb_open/kb_close` 命令贯通 | 未开始 | 新建库可注册、重启后可列出/打开；命令载荷键 `payload` |
-| W1-A2 | `crates/storage` 的 `MetadataRepo` 端口与迁移 runner | 未开始 | app/kb 两条链可执行；含 `kb_meta_incr_index_version` |
-| W1-A3 | `crates/settings` 应用级/库级设置读写 | 未开始 | 默认值可读、可改、可持久化 |
-| W1-A4 | `KnowledgeBaseService::create` 编排 | 未开始 | 复制副本 → C 解析/嵌入 → B 索引 → 状态可查 |
-| W1-A5 | Tauri 壳接线：错误映射、事件通道、`app_info` | 未开始 | 前端能收到 `AppError` 与进度事件 |
+| W1-A1 | `app.sqlite3` 注册表 + `kb_list/kb_create/kb_open/kb_close` 命令贯通 | 进行中 | 代码已落：注册表 upsert/查询 + 6 条 `kb_*` 命令（含 `payload` 键）；待 CI 编译与前端联调 |
+| W1-A2 | `crates/storage` 的 `MetadataRepo` 端口与迁移 runner | 进行中 | 已落：两条链（账本 + checksum）、`AppRepo`、`MetadataRepo` 的 kb_meta/file_*/chunk_*/tx；sync/history/merge 待 W2/W3 |
+| W1-A3 | `crates/settings` 应用级/库级设置读写 | 进行中 | 已落：默认值、patch 校验、app/kb 读写、导入导出、`requires_rebuild`；`set_llm_secret` 待 W3 |
+| W1-A4 | `KnowledgeBaseService::create` 编排 | 进行中 | 已落：后台复制 → 建库 → 注册 → `kb://op-done`（立即返回句柄）；解析/索引编排待 C/B 接入 |
+| W1-A5 | Tauri 壳接线：错误映射、事件通道、`app_info` | 进行中 | 已落：`services` 装配、13 条命令注册、`kb://changed`/`kb://op-done` 通道；`AppError` 1:1 透出 |
 
 ### B — 检索与索引
 
@@ -69,7 +69,7 @@ Phase-0（契约冻结 + 工程骨架）已完成，签收记录见 [`docs/contr
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W1-X1 | CI `python` 作业（sidecar 单测 + fixtures 自检） | 未开始 | 与现有五作业同为 required check |
+| W1-X1 | CI `python` 作业（sidecar 单测 + fixtures 自检） | 进行中 | 作业已加入 `.github/workflows/ci.yml`（unittest + `check_fixtures.py`）；待首跑 |
 | W1-X2 | `0.1.2` 契约增量（遗留项，按需先 DEC/PR） | 未开始 | 不阻塞 W1；见 `DEC-20261205-29` 与 `contracts/CHANGELOG.md` |
 
 **W1 联调顺序**：A1/A2 → C1/C2 → B2/B3 → A4 → D2；B1 与 A1 并行；D1/D3 跟随 A5。
@@ -86,9 +86,12 @@ Phase-0（契约冻结 + 工程骨架）已完成，签收记录见 [`docs/contr
 
 ## 5. 阻塞与待决
 
-- **本机 cargo 限制**：`cargo clippy/test --workspace` 受 `libsqlite3-sys` 的 `cl.exe`/`c1.dll` 影响未跑通；CI 为最终闸门。W1 首次推送后确认 `rust`/`contracts`/`guards`/`ui`/`gen-diff` 全绿。
+- **本机无法编译 W1-A 代码**：shell 沙箱在这台机器上不可用（workspace-write 下 bash 启动失败），且 `rusqlite`(bundled) 需要 MSVC `cl.exe`；因此 A 的代码**未经本机编译**。闸门是 CI 的 `rust`/`python` 作业；打开「工作区修改++」权限后可在本机补跑。
+- **A 的改动待提交**：工作区已包含 W1-A1~A5 + W1-X1 的代码与文档（另有一个临时文件 `crates/kb/src/service.rs.draft` 需删除）；需在有 git 权限的环境提交（trailer：`Agent-Task: W1-A1,W1-A2,W1-A3,W1-A4,W1-A5,W1-X1`、`Agent-Decision: DEC-20261206-31`）。
 - **E2E 未实跑**：本机无 Chromium；W5 前由 D 安装并跑通。
-- **CI 缺 python 作业**：W1-X1 补齐；在此之前 sidecar 单测与 fixtures 自检只能本地跑。
+- **MetadataRepo 未实现方法**：`sync_task_*`、`history_*`、`journal_append`、`merge_op_put`、`rebuild_state_put` 在 W1 返回 `INTERNAL`，随 W2/W3 的调用方一起落地。
+- **knowledge-base 未接入的段落**：解析/分块/嵌入/索引编排（待 C/B）、`locks/kb.lock` 文件锁（待 `fs` 的 flock 能力）、`exclude_globs`、`keep_export=true`、`set_llm_secret`（W3）。
+- **契约缺口（0.1.2 候选）**：`FileNode` 缺 `is_dir`，`file_children` 暂按 `rel_path` 排序，见 `DEC-20261206-31`。
 - **Phase-1 依赖许可**：qdrant-client / tantivy / ort / notify / reqwest / zip / keyring 等引入前，按 BAN-20 写 DEC 并登记 `LICENSES/`；MinerU 保持独立进程 + JSON-RPC（AGPL 边界不变）。
 - **`0.1.2` 契约增量**：`0.1.0` 冻结时的遗留项已登记在 `DEC-20261205-29`（`0.1.1` 只做方法语义）；W1 内需要时先改契约再实现，不另行在 STATUS 展开。
 
