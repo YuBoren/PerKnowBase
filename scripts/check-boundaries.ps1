@@ -29,7 +29,7 @@ function Add-Failure([string]$Message) {
 
 $RustRules = @(
     @{ Token = '(\buse\s+tauri\b|\btauri::)'; Allowed = @('perknow-desktop'); Ban = 'BAN-05'; Hint = 'L1-L3 不得依赖 tauri，事件走 EventSink::emit' },
-    @{ Token = '\.emit\s*\('; Allowed = @('perknow-desktop'); Ban = 'BAN-05'; Hint = '事件唯一 emit 点在外壳的 EventSink 实现' },
+    @{ Token = '(\bapp\.emit\s*\(|\bapp_handle\.emit\s*\(|\btauri::Emitter)'; Allowed = @('perknow-desktop'); Ban = 'BAN-05'; Hint = 'Tauri emit 只允许在外壳的 EventSink 实现；L1-L3 用 EventSink::emit' },
     @{ Token = '\brusqlite\b'; Allowed = @('perknow-storage'); Ban = 'BAN-03'; Hint = '唯一 SQL 出口是 crates/storage' },
     @{ Token = '\bqdrant_client::'; Allowed = @('perknow-index'); Ban = 'BAN-04'; Hint = '唯一 Qdrant 出口是 crates/index' },
     @{ Token = '\btantivy::'; Allowed = @('perknow-index'); Ban = 'BAN-04'; Hint = '唯一 Tantivy 出口是 crates/index' },

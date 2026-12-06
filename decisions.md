@@ -212,6 +212,8 @@
 
 **回滚**：恢复 job 级 `if` + `hashFiles` 会让 workflow 再次无效，禁止；若要改变跳过策略（例如“不存在即红”），另写 DEC。
 
+**后续更新（2026-12-06）**：W1 首跑时 `check-boundaries` 因规则 `\.emit\s*\(` 把服务层的 `EventSink::emit` 误判为违规（`crates/kb`、`crates/settings` 共 7 处）。规则改为`(\bapp\.emit\s*\(|\bapp_handle\.emit\s*\(|\btauri::Emitter)`，仍然只允许外壳出现 Tauri emit；服务层经 `Arc<dyn EventSink>` 发布事件不受影响。改后本地全绿（60 个 Rust 文件 / 185 个 TS 文件）。
+
 ---
 ### DEC-20261031-26 `BlockType` 取值大小写：以 §2.4 字面为准（代码型枚举报大写）
 

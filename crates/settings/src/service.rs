@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use perknow_contracts::{
-    AppError, AppResult, AppSettings, AppSettingsPatch, ErrorCode, Event, KbChangedEvent,
-    KbChangeKind, KbSettings, KbSettingsPatch, RebuildPlan, RebuildStep, UpdateKbSettingsResult,
+    AppError, AppResult, AppSettings, AppSettingsPatch, ErrorCode, Event, KbChangeKind,
+    KbChangedEvent, KbSettings, KbSettingsPatch, RebuildPlan, RebuildStep, UpdateKbSettingsResult,
 };
 use perknow_core::{new_op_id, EventSink};
 use perknow_storage::{AppRepo, SqliteKbRepo};
@@ -143,8 +143,8 @@ impl SettingsService for SettingsServiceImpl {
     }
 
     async fn import_json(&self, json: &str) -> AppResult<AppSettings> {
-        let value: serde_json::Value = serde_json::from_str(json)
-            .map_err(|_| invalid("settings json is not valid JSON"))?;
+        let value: serde_json::Value =
+            serde_json::from_str(json).map_err(|_| invalid("settings json is not valid JSON"))?;
         check_app_settings_keys(&value)?;
         let mut imported: AppSettings = serde_json::from_value(value)
             .map_err(|_| invalid("settings json does not match AppSettings"))?;
@@ -180,9 +180,7 @@ fn check_app_settings_keys(value: &serde_json::Value) -> AppResult<()> {
         };
         for key in object.keys() {
             if !allowed.contains(&key.as_str()) {
-                return Err(invalid(&format!(
-                    "unknown settings field '{scope}.{key}'"
-                )));
+                return Err(invalid(&format!("unknown settings field '{scope}.{key}'")));
             }
         }
         Ok(())

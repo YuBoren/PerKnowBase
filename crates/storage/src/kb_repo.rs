@@ -481,7 +481,8 @@ impl MetadataRepo for SqliteKbRepo {
 
     fn file_get(&self, kb_id: &str, rel_path: &str) -> AppResult<Option<FileNode>> {
         let guard = self.lock()?;
-        let sql = format!("SELECT {FILE_COLUMNS} FROM file_node WHERE kb_id = ?1 AND rel_path = ?2");
+        let sql =
+            format!("SELECT {FILE_COLUMNS} FROM file_node WHERE kb_id = ?1 AND rel_path = ?2");
         let row = guard
             .query_row(&sql, params![kb_id, rel_path], RawFile::read)
             .optional()

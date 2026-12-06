@@ -63,7 +63,9 @@ pub fn validate_app_settings(settings: &AppSettings) -> AppResult<()> {
         .iter()
         .any(|value| !(1..=50).contains(value))
     {
-        return Err(invalid("display.top_k_options entries must be within 1..=50"));
+        return Err(invalid(
+            "display.top_k_options entries must be within 1..=50",
+        ));
     }
     if !(80..=2000).contains(&settings.display.preview_chars) {
         return Err(invalid("display.preview_chars must be within 80..=2000"));
@@ -78,7 +80,10 @@ pub fn validate_app_settings(settings: &AppSettings) -> AppResult<()> {
 }
 
 /// 应用一组 patch 到应用设置。
-pub fn apply_app_patch(mut current: AppSettings, patch: AppSettingsPatch) -> AppResult<AppSettings> {
+pub fn apply_app_patch(
+    mut current: AppSettings,
+    patch: AppSettingsPatch,
+) -> AppResult<AppSettings> {
     if let Some(group) = patch.storage {
         if let Some(root) = group.storage_root {
             if root.trim().is_empty() {
@@ -122,7 +127,9 @@ pub fn apply_app_patch(mut current: AppSettings, patch: AppSettingsPatch) -> App
     if let Some(group) = patch.display {
         if let Some(options) = group.top_k_options {
             if options.is_empty() || options.iter().any(|value| !(1..=50).contains(value)) {
-                return Err(invalid("display.top_k_options entries must be within 1..=50"));
+                return Err(invalid(
+                    "display.top_k_options entries must be within 1..=50",
+                ));
             }
             current.display.top_k_options = options;
         }
@@ -194,7 +201,9 @@ pub fn apply_kb_patch(current: KbSettings, patch: KbSettingsPatch) -> AppResult<
         }
         if let Some(overlap) = group.overlap_chars {
             if overlap >= next.chunk.max_chars {
-                return Err(invalid("chunk.overlap_chars must be smaller than chunk.max_chars"));
+                return Err(invalid(
+                    "chunk.overlap_chars must be smaller than chunk.max_chars",
+                ));
             }
             next.chunk.overlap_chars = overlap;
         }
@@ -333,7 +342,6 @@ fn reason_for(reasons: &[RebuildReasonDetail]) -> RebuildReason {
         RebuildReason::ParseMode
     }
 }
-
 
 #[cfg(test)]
 mod tests {

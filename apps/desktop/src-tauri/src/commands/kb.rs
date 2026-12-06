@@ -35,10 +35,7 @@ pub async fn kb_open(
 
 /// 关闭当前库（未打开时幂等）。
 #[tauri::command]
-pub async fn kb_close(
-    payload: KbIdPayload,
-    services: State<'_, Services>,
-) -> Result<(), AppError> {
+pub async fn kb_close(payload: KbIdPayload, services: State<'_, Services>) -> Result<(), AppError> {
     services.kb.close(&payload.kb_id).await
 }
 
@@ -57,5 +54,8 @@ pub async fn kb_delete(
     payload: KbDeletePayload,
     services: State<'_, Services>,
 ) -> Result<OperationHandle, AppError> {
-    services.kb.delete(&payload.kb_id, payload.keep_export).await
+    services
+        .kb
+        .delete(&payload.kb_id, payload.keep_export)
+        .await
 }

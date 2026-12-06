@@ -203,3 +203,125 @@ body {
   color: var(--muted);
   margin: 0;
 }
+.kb-form {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.kb-form__input {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text);
+  padding: 8px 10px;
+  font-size: 14px;
+}
+
+.kb-form__input--wide {
+  flex: 1;
+  min-width: 280px;
+}
+
+.kb-form__submit,
+.kb-action {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text);
+  padding: 8px 12px;
+  cursor: pointer;
+}
+
+.kb-form__submit {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.kb-action:disabled,
+.kb-form__submit:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.kb-action--danger {
+  color: #b42318;
+}
+
+.kb-alert {
+  margin: 0;
+  border: 1px solid #f3b7b3;
+  border-radius: 6px;
+  background: #fdf1f0;
+  color: #b42318;
+  padding: 8px 10px;
+  font-size: 13px;
+}
+
+.kb-notice {
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--muted);
+  padding: 8px 10px;
+  font-size: 13px;
+}
+
+.kb-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.kb-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  padding: 12px 14px;
+}
+
+.kb-item__main {
+  min-width: 0;
+}
+
+.kb-item__title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 4px;
+}
+
+.kb-item__status,
+.kb-item__current {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 1px 8px;
+}
+
+.kb-item__current {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.kb-item__meta {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.kb-item__actions {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}

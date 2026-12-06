@@ -200,7 +200,10 @@ impl AppRepo for SqliteAppRepo {
             )
             .map_err(error::db)?;
         if updated == 0 {
-            return Err(AppError::new(ErrorCode::KbNotFound, "knowledge base is not registered"));
+            return Err(AppError::new(
+                ErrorCode::KbNotFound,
+                "knowledge base is not registered",
+            ));
         }
         Ok(())
     }
@@ -214,7 +217,10 @@ impl AppRepo for SqliteAppRepo {
             )
             .map_err(error::db)?;
         if updated == 0 {
-            return Err(AppError::new(ErrorCode::KbNotFound, "knowledge base is not registered"));
+            return Err(AppError::new(
+                ErrorCode::KbNotFound,
+                "knowledge base is not registered",
+            ));
         }
         Ok(())
     }

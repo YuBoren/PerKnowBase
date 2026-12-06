@@ -48,9 +48,7 @@ pub async fn settings_update_kb(
 
 /// 导出应用设置 JSON（脱敏）。
 #[tauri::command]
-pub async fn settings_export(
-    services: State<'_, Services>,
-) -> Result<serde_json::Value, AppError> {
+pub async fn settings_export(services: State<'_, Services>) -> Result<serde_json::Value, AppError> {
     let json = services.settings.export_json().await?;
     Ok(serde_json::json!({ "json": json }))
 }

@@ -83,9 +83,8 @@ fn run_chain(conn: &mut Connection, ledger: &str, chain: &[Migration]) -> AppRes
         let body = strip_pragmas(migration.sql);
         let tx = conn.transaction().map_err(error::db)?;
         tx.execute_batch(&body).map_err(error::db)?;
-        let insert = format!(
-            "INSERT INTO {ledger} (version, applied_at, checksum) VALUES (?1, ?2, ?3)"
-        );
+        let insert =
+            format!("INSERT INTO {ledger} (version, applied_at, checksum) VALUES (?1, ?2, ?3)");
         tx.execute(&insert, params![migration.version, now_ms(), checksum])
             .map_err(error::db)?;
         tx.commit().map_err(error::db)?;
@@ -98,7 +97,9 @@ fn applied_entries(conn: &Connection, ledger: &str) -> AppResult<Vec<(u32, Strin
     let sql = format!("SELECT version, checksum FROM {ledger} ORDER BY version");
     let mut statement = conn.prepare(&sql).map_err(error::db)?;
     let rows = statement
-        .query_map([], |row| Ok((row.get::<_, u32>(0)?, row.get::<_, String>(1)?)))
+        .query_map([], |row| {
+            Ok((row.get::<_, u32>(0)?, row.get::<_, String>(1)?))
+        })
         .map_err(error::db)?;
     let mut entries = Vec::new();
     for row in rows {
@@ -120,7 +121,6 @@ fn strip_pragmas(sql: &str) -> String {
 
 /// 本 crate 支持的库表版本上限（与 `SCHEMA_VERSION` 一致，供 KB_SCHEMA_TOO_NEW 判定）。
 pub const SUPPORTED_SCHEMA_VERSION: u32 = SCHEMA_VERSION;
-
 
 #[cfg(test)]
 mod tests {

@@ -35,7 +35,7 @@ Phase-0（契约冻结 + 工程骨架）已完成，签收记录见 [`docs/contr
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W1-A1 | `app.sqlite3` 注册表 + `kb_list/kb_create/kb_open/kb_close` 命令贯通 | 进行中 | 代码已落：注册表 upsert/查询 + 6 条 `kb_*` 命令（含 `payload` 键）；待 CI 编译与前端联调 |
+| W1-A1 | `app.sqlite3` 注册表 + `kb_list/kb_create/kb_open/kb_close` 命令贯通 | 进行中 | 代码已落：注册表 + 6 条 `kb_*` 命令 + 知识库管理页（列表/建库/打开/删除，`tsc + eslint` 通过）；待真实 Tauri 联调与 CI 编译 |
 | W1-A2 | `crates/storage` 的 `MetadataRepo` 端口与迁移 runner | 进行中 | 已落：两条链（账本 + checksum）、`AppRepo`、`MetadataRepo` 的 kb_meta/file_*/chunk_*/tx；sync/history/merge 待 W2/W3 |
 | W1-A3 | `crates/settings` 应用级/库级设置读写 | 进行中 | 已落：默认值、patch 校验、app/kb 读写、导入导出、`requires_rebuild`；`set_llm_secret` 待 W3 |
 | W1-A4 | `KnowledgeBaseService::create` 编排 | 进行中 | 已落：后台复制 → 建库 → 注册 → `kb://op-done`（立即返回句柄）；解析/索引编排待 C/B 接入 |
@@ -86,8 +86,8 @@ Phase-0（契约冻结 + 工程骨架）已完成，签收记录见 [`docs/contr
 
 ## 5. 阻塞与待决
 
-- **本机无法编译 W1-A 代码**：shell 沙箱在这台机器上不可用（workspace-write 下 bash 启动失败），且 `rusqlite`(bundled) 需要 MSVC `cl.exe`；因此 A 的代码**未经本机编译**。闸门是 CI 的 `rust`/`python` 作业；打开「工作区修改++」权限后可在本机补跑。
-- **A 的改动待提交**：工作区已包含 W1-A1~A5 + W1-X1 的代码与文档（另有一个临时文件 `crates/kb/src/service.rs.draft` 需删除）；需在有 git 权限的环境提交（trailer：`Agent-Task: W1-A1,W1-A2,W1-A3,W1-A4,W1-A5,W1-X1`、`Agent-Decision: DEC-20261206-31`）。
+- **本机 Rust 编译受限**：沙箱阻止 `cargo → rustc` 的子进程；且 `rusqlite`(bundled) 在本机 MSVC 上因 `cl.exe` 的 D8050（无法执行 `c1.dll`）失败。结论：本机可跑 `rustfmt`、五个校验脚本、UI 的 `tsc/eslint`；Rust 编译与测试**以 CI 为准**（CI Ubuntu 无 MSVC 问题）。
+- **CI 首跑修复**（见 `CI测试记录12-6.md`）：① `cargo fmt` 全量重排（`rustfmt` 逐文件执行后 `--check` 通过）；② `check-boundaries` 的 `.emit(` 规则误报 `EventSink::emit`，已改为只禁 Tauri emit（`app.emit`/`app_handle.emit`/`tauri::Emitter`），见 DEC-20261031-27 后续；③ `python` 作业 63 项测试通过；④ `libsqlite3-sys` 失败属**本机环境**，非代码/CI 问题。
 - **E2E 未实跑**：本机无 Chromium；W5 前由 D 安装并跑通。
 - **MetadataRepo 未实现方法**：`sync_task_*`、`history_*`、`journal_append`、`merge_op_put`、`rebuild_state_put` 在 W1 返回 `INTERNAL`，随 W2/W3 的调用方一起落地。
 - **knowledge-base 未接入的段落**：解析/分块/嵌入/索引编排（待 C/B）、`locks/kb.lock` 文件锁（待 `fs` 的 flock 能力）、`exclude_globs`、`keep_export=true`、`set_llm_secret`（W3）。

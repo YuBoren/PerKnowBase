@@ -15,11 +15,13 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use perknow_contracts::{
     AppError, AppResult, AppSettings, CreateKbRequest, ErrorCode, Event, ExportRequest,
-    ImportKbRequest, KbChangedEvent, KbChangeKind, KbMetaRow, KbOpDoneEvent, KbSettings, KbStats,
-    KbStatus, KbSummary, KnowledgeBase, MergeRequest, MineruMode, OpKind, OpStatus, OperationHandle,
-    RebuildPlan, CONTRACT_VERSION, SCHEMA_VERSION,
+    ImportKbRequest, KbChangeKind, KbChangedEvent, KbMetaRow, KbOpDoneEvent, KbSettings, KbStats,
+    KbStatus, KbSummary, KnowledgeBase, MergeRequest, MineruMode, OpKind, OpStatus,
+    OperationHandle, RebuildPlan, CONTRACT_VERSION, SCHEMA_VERSION,
 };
-use perknow_core::{io_error, new_kb_id, new_op_id, now_ms, now_rfc3339_ms, to_rfc3339_ms, EventSink};
+use perknow_core::{
+    io_error, new_kb_id, new_op_id, now_ms, now_rfc3339_ms, to_rfc3339_ms, EventSink,
+};
 use perknow_settings::{default_kb_settings, SettingsService, APP_VERSION};
 use perknow_storage::{AppRepo, SqliteKbRepo};
 
@@ -489,7 +491,8 @@ fn parse_mineru_mode(value: &str) -> AppResult<MineruMode> {
 
 /// 递归复制源目录到副本根；跳过符号链接（避免把库外内容带进知识库）。
 fn copy_tree(source: &Path, target: &Path, files: &mut u64, bytes: &mut u64) -> AppResult<()> {
-    std::fs::create_dir_all(target).map_err(|error| io_error("create destination directory", &error))?;
+    std::fs::create_dir_all(target)
+        .map_err(|error| io_error("create destination directory", &error))?;
     let entries =
         std::fs::read_dir(source).map_err(|error| io_error("read source directory", &error))?;
     for entry in entries {
@@ -540,4 +543,105 @@ fn pending(operation: &str, milestone: &str) -> AppError {
         ErrorCode::Internal,
         format!("KnowledgeBaseService::{operation} lands in {milestone}"),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use perknow_settings::default_app_settings;
+    use perknow_storage::SqliteAppRepo;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    /// 临时目录：用纳秒时间戳保证唯一，测试结束删除。
+    fn temp_root(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("perknow-{label}-{nanos}"));
+        std::fs::create_dir_all(&path).expect("create temp root");
+        path
+    }
+
+    /// `run_create` 的 W1 验收：复制源目录、建库、注册表可见；随后 `run_delete` 清理。
+    #[test]
+    fn create_then_delete_roundtrip() {
+        let storage_root = temp_root("kb-storage");
+        let source = temp_root("kb-source");
+        std::fs::write(source.join("note.md"), b"# hello").expect("write source file");
+        std::fs::create_dir_all(source.join("nested")).expect("create source dir");
+        std::fs::write(source.join("nested").join("a.txt"), b"abc").expect("write nested file");
+
+        let app: std::sync::Arc<dyn AppRepo> = std::sync::Arc::new(
+            SqliteAppRepo::open(&storage_root.join("app.sqlite3")).expect("open app db"),
+        );
+        let app_settings = default_app_settings(&storage_root);
+        let kb_id = "0199test-kb";
+        let name = "测试知识库";
+
+        run_create(
+            &storage_root,
+            &app,
+            &app_settings,
+            kb_id,
+            name,
+            &source,
+            None,
+        )
+        .expect("create knowledge base");
+
+        // 副本目录与数据库都在，注册表可见。
+        let kb_root = storage_root.join(kb_id);
+        assert!(kb_root.join("kb.sqlite3").is_file(), "kb database missing");
+        assert!(
+            kb_root.join("files").join("note.md").is_file(),
+            "copied file missing"
+        );
+        assert!(
+            kb_root.join("files").join("nested").join("a.txt").is_file(),
+            "copied nested file missing"
+        );
+        let summary = app
+            .registry_get(kb_id)
+            .expect("query registry")
+            .expect("registered");
+        assert_eq!(summary.name, name);
+        assert_eq!(summary.status, KbStatus::Ready);
+
+        run_delete(&app, kb_id, &kb_root).expect("delete knowledge base");
+        assert!(app.registry_get(kb_id).expect("query registry").is_none());
+        assert!(!kb_root.exists(), "kb directory should be removed");
+
+        let _ = std::fs::remove_dir_all(&storage_root);
+        let _ = std::fs::remove_dir_all(&source);
+    }
+
+    /// 建库失败（源目录不存在）时不得留下暂存目录或注册表行。
+    #[test]
+    fn failed_create_leaves_no_registry_row() {
+        let storage_root = temp_root("kb-fail-storage");
+        let missing_source = storage_root.join("does-not-exist");
+        let app: std::sync::Arc<dyn AppRepo> = std::sync::Arc::new(
+            SqliteAppRepo::open(&storage_root.join("app.sqlite3")).expect("open app db"),
+        );
+        let app_settings = default_app_settings(&storage_root);
+
+        let result = run_create(
+            &storage_root,
+            &app,
+            &app_settings,
+            "0199test-fail",
+            "失败知识库",
+            &missing_source,
+            None,
+        );
+        assert!(result.is_err());
+        assert!(app
+            .registry_get("0199test-fail")
+            .expect("query registry")
+            .is_none());
+        assert!(!storage_root.join("0199test-fail.tmp").exists());
+
+        let _ = std::fs::remove_dir_all(&storage_root);
+    }
 }

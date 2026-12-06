@@ -28,10 +28,8 @@ pub fn open_readonly(path: &Path) -> AppResult<Connection> {
 
 /// 写前设置：WAL + 外键 + 5s 忙等待。
 fn configure(conn: &Connection) -> AppResult<()> {
-    conn.execute_batch(
-        "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;",
-    )
-    .map_err(error::db)
+    conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;")
+        .map_err(error::db)
 }
 
 /// 单事务执行闭包：闭包返回 `Err` 时整体回滚（`Transaction` drop 即回滚）。

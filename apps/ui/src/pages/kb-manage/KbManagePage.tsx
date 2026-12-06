@@ -1,18 +1,238 @@
+import type { FormEvent } from "react";
+import { useCallback, useEffect, useState } from "react";
+
 import { EmptyState } from "../../components/EmptyState";
 import { PageHeader } from "../../components/PageHeader";
+import { commands } from "../../lib/tauri-api";
+import type { AppError, KbSummary } from "../../lib/tauri-api";
+import { useAppStore } from "../../lib/store/app-store";
 import { t } from "../../locales/zh-CN";
 
 /**
  * 知识库管理页（owner：A）。
  *
- * D 只提供壳、路由与共享组件；创建/打开/切换/删除/导入导出/融合由 A 在 Phase-1 接入，
- * 通过 `lib/tauri-api` 的生成 client 调 `kb_*` 命令。
+ * W1：列表 / 从目录建库 / 打开切换 / 删除。命令全部经 `lib/tauri-api`（BAN-08）。
+ * 建库是后台长任务（契约 §3.1）：`kb_create` 立即返回句柄，注册表行在复制完成后才出现；
+ * 这里用短轮询兜底，等 D 的事件 hook（`features/` 下的订阅点）就绪后改为 `kb://op-done` 驱动。
+ * 页面文案暂内置（W1 页面私有）；迁到 `locales/zh-CN.ts` 由 D 统一。
  */
+const TEXT = {
+  refresh: "刷新",
+  namePlaceholder: "知识库名称",
+  sourcePlaceholder: "源目录绝对路径（会完整复制，不修改源文件）",
+  create: "从目录建库",
+  loading: "加载中…",
+  emptyTitle: "还没有知识库",
+  emptyHint: "填名称与源目录后点“从目录建库”。",
+  open: "打开/切换",
+  remove: "删除",
+  current: "当前",
+  needsInput: "请填写名称与源目录。",
+  refreshNote: "复制完成后列表会自动刷新。",
+  deleteConfirm: "删除知识库「{name}」？副本目录会被移除，此操作不可撤销。",
+} as const;
+
+const STATUS_LABEL: Record<string, string> = {
+  creating: "创建中",
+  ready: "可用",
+  busy: "忙碌",
+  missing: "目录缺失",
+  corrupted: "已损坏",
+};
+
+/** 每 500ms 拉一次列表，直到条件满足或 10s 超时（W1 的临时轮询）。 */
+async function pollList(predicate: (items: KbSummary[]) => boolean): Promise<KbSummary[]> {
+  let items: KbSummary[] = [];
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    await new Promise<void>((resolve) => window.setTimeout(resolve, 500));
+    items = await commands.kb_list();
+    if (predicate(items)) {
+      break;
+    }
+  }
+  return items;
+}
+
 export function KbManagePage() {
+  const [items, setItems] = useState<KbSummary[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<AppError | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [name, setName] = useState("");
+  const [sourceDir, setSourceDir] = useState("");
+  const currentKbId = useAppStore((state) => state.kbId);
+  const setKbId = useAppStore((state) => state.setKbId);
+
+  const refresh = useCallback(async () => {
+    try {
+      const list = await commands.kb_list();
+      setItems(list);
+      setError(null);
+    } catch (failure) {
+      setError(failure as AppError);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  async function handleCreate(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const trimmedName = name.trim();
+    const trimmedSource = sourceDir.trim();
+    if (!trimmedName || !trimmedSource) {
+      setNotice(TEXT.needsInput);
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const handle = await commands.kb_create({
+        name: trimmedName,
+        source_dir: trimmedSource,
+        options: null,
+      });
+      setName("");
+      setSourceDir("");
+      setNotice(`建库已开始（${handle.op_id}）。${TEXT.refreshNote}`);
+      setItems(await pollList((list) => list.some((item) => item.kb_id === handle.kb_id)));
+    } catch (failure) {
+      setError(failure as AppError);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleOpen(item: KbSummary) {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const kb = await commands.kb_switch({ kb_id: item.kb_id });
+      setKbId(kb.kb_id);
+      setNotice(`已打开：${kb.name}`);
+      await refresh();
+    } catch (failure) {
+      setError(failure as AppError);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDelete(item: KbSummary) {
+    if (!window.confirm(TEXT.deleteConfirm.replace("{name}", item.name))) {
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await commands.kb_delete({ kb_id: item.kb_id });
+      if (currentKbId === item.kb_id) {
+        setKbId(null);
+      }
+      setNotice(`删除已开始：${item.name}`);
+      setItems(await pollList((list) => !list.some((entry) => entry.kb_id === item.kb_id)));
+    } catch (failure) {
+      setError(failure as AppError);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <section className="page">
-      <PageHeader title={t("kbManage.title")} />
-      <EmptyState title={t("common.placeholder")} hint="启动 → 打开/创建知识库界面在 Phase-1 由 A 实现。" />
+      <PageHeader
+        title={t("kbManage.title")}
+        actions={
+          <button type="button" className="kb-action" onClick={() => void refresh()} disabled={busy}>
+            {TEXT.refresh}
+          </button>
+        }
+      />
+
+      {error ? (
+        <p className="kb-alert" role="alert">
+          [{error.code}] {error.message}
+        </p>
+      ) : null}
+      {notice ? (
+        <p className="kb-notice" role="status">
+          {notice}
+        </p>
+      ) : null}
+
+      <form className="kb-form" onSubmit={(event) => void handleCreate(event)}>
+        <input
+          className="kb-form__input"
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+          placeholder={TEXT.namePlaceholder}
+          aria-label={TEXT.namePlaceholder}
+          disabled={busy}
+        />
+        <input
+          className="kb-form__input kb-form__input--wide"
+          value={sourceDir}
+          onChange={(event) => setSourceDir(event.target.value)}
+          placeholder={TEXT.sourcePlaceholder}
+          aria-label={TEXT.sourcePlaceholder}
+          disabled={busy}
+        />
+        <button type="submit" className="kb-form__submit" disabled={busy}>
+          {TEXT.create}
+        </button>
+      </form>
+
+      {loading ? (
+        <p className="muted">{TEXT.loading}</p>
+      ) : items.length === 0 ? (
+        <EmptyState title={TEXT.emptyTitle} hint={TEXT.emptyHint} />
+      ) : (
+        <ul className="kb-list">
+          {items.map((item) => (
+            <li key={item.kb_id} className="kb-item">
+              <div className="kb-item__main">
+                <p className="kb-item__title">
+                  <strong>{item.name}</strong>
+                  <span className="kb-item__status">{STATUS_LABEL[item.status] ?? item.status}</span>
+                  {item.kb_id === currentKbId ? (
+                    <span className="kb-item__current">{TEXT.current}</span>
+                  ) : null}
+                </p>
+                <p className="kb-item__meta">{item.root_dir}</p>
+                <p className="kb-item__meta">
+                  文件 {item.stats.files} · 块 {item.stats.chunks} · 向量 {item.stats.vectors} · 应用{" "}
+                  {item.app_version}（schema {item.schema_version}）
+                </p>
+              </div>
+              <div className="kb-item__actions">
+                <button
+                  type="button"
+                  className="kb-action"
+                  onClick={() => void handleOpen(item)}
+                  disabled={busy || item.status === "missing"}
+                >
+                  {TEXT.open}
+                </button>
+                <button
+                  type="button"
+                  className="kb-action kb-action--danger"
+                  onClick={() => void handleDelete(item)}
+                  disabled={busy}
+                >
+                  {TEXT.remove}
+                </button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
     </section>
   );
 }
