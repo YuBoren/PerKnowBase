@@ -201,6 +201,7 @@ apps/ui/
    ├─ app/
    │  ├─ router.tsx              # 路由：启动/管理/浏览器/搜索/历史/设置
    │  ├─ providers.tsx           # 主题、i18n、通知
+   │  ├─ VersionGate.tsx         # 启动契约版本闸门
    │  └─ layout/                 # 侧边栏、状态栏（同步/索引状态）
    ├─ pages/
    │  ├─ kb-manage/              # A：创建/打开/切换/删除/导入导出/融合
@@ -216,7 +217,9 @@ apps/ui/
    ├─ lib/
    │  ├─ tauri-api/              # D 维护生成器；产物禁止手改
    │  ├─ store/                  # zustand 切片（按 tab 分域）
-   │  └─ format/                 # 时间/大小/路径展示
+   │  ├─ format/                 # 时间/大小/路径/定位展示
+   │  ├─ id/                     # UUIDv7 生成（request_id）
+   │  └─ errors.ts               # AppError 规整（toAppError）
    ├─ locales/                   # zh-CN（默认）/ en-US（Phase-2）
    └─ assets/
 ```
