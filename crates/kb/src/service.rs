@@ -23,7 +23,7 @@ use perknow_core::{
     io_error, new_kb_id, new_op_id, now_ms, now_rfc3339_ms, to_rfc3339_ms, EventSink,
 };
 use perknow_settings::{default_kb_settings, SettingsService, APP_VERSION};
-use perknow_storage::{AppRepo, SqliteKbRepo};
+use perknow_storage::{AppRepo, MetadataRepo, SqliteKbRepo};
 
 /// 知识库服务端口（`contracts/interface-contracts.md` §3.1）。
 #[async_trait]
@@ -551,7 +551,7 @@ fn pending(operation: &str, milestone: &str) -> AppError {
 mod tests {
     use super::*;
     use perknow_settings::default_app_settings;
-    use perknow_storage::{MetadataRepo, SqliteAppRepo};
+    use perknow_storage::SqliteAppRepo;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     /// 临时目录：用纳秒时间戳保证唯一，测试结束删除。
