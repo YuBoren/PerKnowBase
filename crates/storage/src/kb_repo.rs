@@ -913,4 +913,30 @@ mod tests {
             .expect("hash exists");
         assert_eq!(stored, record);
     }
+
+    #[test]
+    fn meta_incr_index_version_requires_row_and_increments() {
+        let repo = repo();
+        assert!(
+            repo.kb_meta_incr_index_version("kb-test").is_err(),
+            "missing kb_meta row must fail"
+        );
+
+        {
+            let guard = repo.lock().expect("lock connection");
+            guard
+                .execute(
+                    "INSERT INTO kb_meta \
+                       (kb_id, name, root_dir, status, created_at, updated_at, schema_version, \
+                        contract_version, app_version, index_version, vector_model, vector_dim, \
+                        settings_snapshot) \
+                     VALUES (?1, 't', '/r', 'ready', 0, 0, 1, '0.1.1', '0.1.0', 0, 'm', 768, '{}')",
+                    params!["kb-test"],
+                )
+                .expect("insert kb_meta");
+        }
+
+        assert_eq!(repo.kb_meta_incr_index_version("kb-test").expect("incr"), 1);
+        assert_eq!(repo.kb_meta_incr_index_version("kb-test").expect("incr"), 2);
+    }
 }

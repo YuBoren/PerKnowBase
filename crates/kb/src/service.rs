@@ -700,4 +700,47 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&storage_root);
     }
+
+    /// 打开已注册库：返回 KnowledgeBase（files_root/名称/统计），并写入“当前打开”。
+    #[test]
+    fn open_registered_returns_knowledge_base() {
+        let storage_root = temp_root("kb-open");
+        let source = temp_root("kb-open-src");
+        std::fs::write(source.join("a.md"), b"x").expect("write source file");
+        let app_settings = default_app_settings(&storage_root);
+        let app: std::sync::Arc<dyn AppRepo> = std::sync::Arc::new(
+            SqliteAppRepo::open(&storage_root.join("app.sqlite3")).expect("open app db"),
+        );
+        run_create(
+            &storage_root,
+            &app,
+            &app_settings,
+            "0199open",
+            "打开测试",
+            &source,
+            None,
+        )
+        .expect("create knowledge base");
+
+        let events: std::sync::Arc<dyn EventSink> =
+            std::sync::Arc::new(perknow_core::NoopEventSink);
+        let settings = std::sync::Arc::new(perknow_settings::SettingsServiceImpl::new(
+            app.clone(),
+            storage_root.clone(),
+            events.clone(),
+        ));
+        let service = KbServiceImpl::new(app, settings, events, storage_root.clone());
+
+        let kb = service.open_kb("0199open").expect("open knowledge base");
+        assert_eq!(kb.kb_id, "0199open");
+        assert_eq!(kb.name, "打开测试");
+        assert_eq!(kb.status, KbStatus::Ready);
+        assert!(kb.files_root.ends_with("files"));
+        assert_eq!(service.current().expect("current kb").kb_id, "0199open");
+
+        // 释放连接后才能删目录（Windows 上打开中的数据库文件无法删除）。
+        drop(service);
+        let _ = std::fs::remove_dir_all(&storage_root);
+        let _ = std::fs::remove_dir_all(&source);
+    }
 }

@@ -2,7 +2,7 @@
 
 > **用途**：新会话/新成员的第一站，回答“现在做到哪、下一步做什么、卡在哪”。只写**当前状态**，不写历史与理由。
 > **状态**：`未开始` / `进行中` / `待审核` / `完成` / `阻塞`。
-> **写法**：只列未完成与进行中；完成项直接删除（记录留在 git、PR、`decisions.md`）；任务用可执行短语，不转载契约细节或评审编号。
+> **写法**：列出未开始/进行中/待审核/**完成**；同一阶段内保留“完成”以便对照，**阶段收尾时**按角色汇总完成项、从这里删除并换成下一阶段任务（历史留在 git、PR、`decisions.md`）；任务用可执行短语，不转载契约细节或评审编号。
 
 ## 1. 当前状态
 
@@ -35,11 +35,11 @@ Phase-0（契约冻结 + 工程骨架）已完成，签收记录见 [`docs/contr
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W1-A1 | `app.sqlite3` 注册表 + `kb_list/kb_create/kb_open/kb_close` 命令贯通 | 进行中 | 代码已落：注册表 + 6 条 `kb_*` 命令 + 知识库管理页（列表/建库/打开/删除，`tsc + eslint` 通过）；待真实 Tauri 联调与 CI 编译 |
-| W1-A2 | `crates/storage` 的 `MetadataRepo` 端口与迁移 runner | 进行中 | 已落：两条链（账本 + checksum）、`AppRepo`、`MetadataRepo` 的 kb_meta/file_*/chunk_*/tx；sync/history/merge 待 W2/W3 |
-| W1-A3 | `crates/settings` 应用级/库级设置读写 | 进行中 | 已落：默认值、patch 校验、app/kb 读写、导入导出、`requires_rebuild`；`set_llm_secret` 待 W3 |
+| W1-A1 | `app.sqlite3` 注册表 + `kb_list/kb_create/kb_open/kb_close` 命令贯通 | 完成 | 注册表 + 6 条 `kb_*` 命令 + 知识库管理页；CI 编译通过，单测覆盖“注册→重启后仍在→open 返回 KnowledgeBase” |
+| W1-A2 | `crates/storage` 的 `MetadataRepo` 端口与迁移 runner | 完成 | 两条链（账本 + checksum）、`AppRepo`、`MetadataRepo` 的 kb_meta/file_*/chunk_*/tx；单测覆盖 file/chunk/hash 往返与 `kb_meta_incr_index_version`（sync/history/merge 属 W2/W3） |
+| W1-A3 | `crates/settings` 应用级/库级设置读写 | 完成 | 默认值、patch 校验、app/kb 读写、导入导出、`requires_rebuild`；`set_llm_secret` 属 W3（本阶段不在范围） |
 | W1-A4 | `KnowledgeBaseService::create` 编排 | 进行中 | 已落：后台复制 → 建库 → 注册 → `kb://op-done`（立即返回句柄）；解析/索引编排待 C/B 接入 |
-| W1-A5 | Tauri 壳接线：错误映射、事件通道、`app_info` | 进行中 | 已落：`services` 装配、13 条命令注册、`kb://changed`/`kb://op-done` 通道；`AppError` 1:1 透出 |
+| W1-A5 | Tauri 壳接线：错误映射、事件通道、`app_info` | 完成 | `services` 装配、13 条命令注册、`kb://changed`/`kb://op-done` 通道；CI 编译通过（事件订阅在 D 的 W1-D3） |
 
 ### B — 检索与索引
 
@@ -69,7 +69,7 @@ Phase-0（契约冻结 + 工程骨架）已完成，签收记录见 [`docs/contr
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W1-X1 | CI `python` 作业（sidecar 单测 + fixtures 自检） | 进行中 | 作业已加入 `.github/workflows/ci.yml`（unittest + `check_fixtures.py`）；待首跑 |
+| W1-X1 | CI `python` 作业（sidecar 单测 + fixtures 自检） | 完成 | 作业已加入 `.github/workflows/ci.yml`（unittest + `check_fixtures.py`），CI 首跑通过 |
 | W1-X2 | `0.1.2` 契约增量（遗留项，按需先 DEC/PR） | 未开始 | 不阻塞 W1；见 `DEC-20261205-29` 与 `contracts/CHANGELOG.md` |
 
 **W1 联调顺序**：A1/A2 → C1/C2 → B2/B3 → A4 → D2；B1 与 A1 并行；D1/D3 跟随 A5。
@@ -87,10 +87,10 @@ Phase-0（契约冻结 + 工程骨架）已完成，签收记录见 [`docs/contr
 ## 5. 阻塞与待决
 
 - **本机 Rust 编译受限**：沙箱阻止 `cargo → rustc` 的子进程；且 `rusqlite`(bundled) 在本机 MSVC 上因 `cl.exe` 的 D8050（无法执行 `c1.dll`）失败。结论：本机可跑 `rustfmt`、五个校验脚本、UI 的 `tsc/eslint`；Rust 编译与测试**以 CI 为准**（CI Ubuntu 无 MSVC 问题）。
-- **CI 首跑修复**（见 `CI测试记录12-6.md`）：① `cargo fmt` 全量重排（`rustfmt` 逐文件执行后 `--check` 通过）；② `check-boundaries` 的 `.emit(` 规则误报 `EventSink::emit`，已改为只禁 Tauri emit（`app.emit`/`app_handle.emit`/`tauri::Emitter`），见 DEC-20261031-27 后续；③ `python` 作业 63 项测试通过；④ `libsqlite3-sys` 失败属**本机环境**，非代码/CI 问题。
 - **E2E 未实跑**：本机无 Chromium；W5 前由 D 安装并跑通。
 - **MetadataRepo 未实现方法**：`sync_task_*`、`history_*`、`journal_append`、`merge_op_put`、`rebuild_state_put` 在 W1 返回 `INTERNAL`，随 W2/W3 的调用方一起落地。
-- **knowledge-base 未接入的段落**：解析/分块/嵌入/索引编排（待 C/B）、`locks/kb.lock` 文件锁（待 `fs` 的 flock 能力）、`exclude_globs`、`keep_export=true`、`set_llm_secret`（W3）。
+- **W1-A4 待协作**：`create` 已做到“复制 → 建库 → 注册 → 事件”；接解析/分块/嵌入/索引需要 C 的 `DocumentParser`/`Chunker`/`Embedder` 与 B 的 `IndexService` 先落地，再补 `partial_failed` 汇总与 `stats` 回写。
+- **A 侧其余缺口（非 W1）**：`locks/kb.lock` 文件锁（待 `fs` 的 flock 能力）、`exclude_globs`、`keep_export=true`、`set_llm_secret`（W3）。
 - **契约缺口（0.1.2 候选）**：`FileNode` 缺 `is_dir`，`file_children` 暂按 `rel_path` 排序，见 `DEC-20261206-31`。
 - **Phase-1 依赖许可**：qdrant-client / tantivy / ort / notify / reqwest / zip / keyring 等引入前，按 BAN-20 写 DEC 并登记 `LICENSES/`；MinerU 保持独立进程 + JSON-RPC（AGPL 边界不变）。
 - **`0.1.2` 契约增量**：`0.1.0` 冻结时的遗留项已登记在 `DEC-20261205-29`（`0.1.1` 只做方法语义）；W1 内需要时先改契约再实现，不另行在 STATUS 展开。
@@ -101,7 +101,7 @@ Phase-0（契约冻结 + 工程骨架）已完成，签收记录见 [`docs/contr
 
 **更新规则**：
 
-1. 只写未完成/进行中；完成的条目删除，不在此保留历史。
+1. 同一阶段内保留 `完成` 状态（便于对照进度）；**阶段收尾时**把本阶段完成项汇总后删除，替换为下一阶段任务，保证同一阶段看板分工一致。
 2. 每条任务一行，写“做什么 + 完成判据”，不转载契约或评审编号。
 3. 影响他人的取舍写 `decisions.md`，本文件只留一句“见 DEC-xxx”。
 4. 阻塞写清“缺什么、谁解、下一步”；新增根文件/目录同步更新 `docs/project-structure.md`（`AGENTS.md` §4.3）。

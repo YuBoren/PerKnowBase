@@ -233,3 +233,65 @@ impl AppRepo for SqliteAppRepo {
         Ok(deleted)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn repo() -> SqliteAppRepo {
+        SqliteAppRepo::open(Path::new(":memory:")).expect("open in-memory app db")
+    }
+
+    fn summary(kb_id: &str, root_dir: &str) -> KbSummary {
+        KbSummary {
+            kb_id: kb_id.to_owned(),
+            name: "演示库".to_owned(),
+            root_dir: root_dir.to_owned(),
+            status: KbStatus::Ready,
+            last_opened_at: None,
+            stats: KbStats::default(),
+            app_version: "0.1.0".to_owned(),
+            schema_version: 1,
+            in_flight_op: None,
+        }
+    }
+
+    #[test]
+    fn registry_roundtrip_and_touch() {
+        let repo = repo();
+        assert!(repo.registry_get("kb-1").expect("read").is_none());
+
+        repo.registry_put(&summary("kb-1", "/kbs/kb-1"))
+            .expect("put");
+        let loaded = repo.registry_get("kb-1").expect("read").expect("exists");
+        assert_eq!(loaded.name, "演示库");
+        assert_eq!(loaded.status, KbStatus::Ready);
+        assert!(loaded.last_opened_at.is_none());
+
+        repo.registry_touch_opened("kb-1").expect("touch opened");
+        let touched = repo.registry_get("kb-1").expect("read").expect("exists");
+        assert!(touched.last_opened_at.is_some());
+
+        repo.registry_set_status("kb-1", KbStatus::Busy)
+            .expect("set status");
+        let busy = repo.registry_get("kb-1").expect("read").expect("exists");
+        assert_eq!(busy.status, KbStatus::Busy);
+
+        assert_eq!(repo.registry_list().expect("list").len(), 1);
+        assert_eq!(repo.registry_delete("kb-1").expect("delete"), 1);
+        assert!(repo.registry_get("kb-1").expect("read").is_none());
+    }
+
+    #[test]
+    fn updating_missing_registry_row_reports_not_found() {
+        let repo = repo();
+        let error = repo
+            .registry_set_status("missing", KbStatus::Ready)
+            .expect_err("missing row must fail");
+        assert_eq!(error.code, ErrorCode::KbNotFound);
+        let error = repo
+            .registry_touch_opened("missing")
+            .expect_err("missing row must fail");
+        assert_eq!(error.code, ErrorCode::KbNotFound);
+    }
+}
