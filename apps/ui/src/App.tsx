@@ -1,13 +1,16 @@
 import { RouterProvider } from "react-router-dom";
 
-import { router } from "./app/router";
 import { AppProviders } from "./app/providers";
+import { router } from "./app/router";
+import { VersionGate } from "./app/VersionGate";
 
-/** 应用根：只负责 provider 与路由，不放业务。 */
+/** 应用根：先过契约版本闸门，再挂 provider 与路由。 */
 export function App() {
   return (
     <AppProviders>
-      <RouterProvider router={router} />
+      <VersionGate>
+        <RouterProvider router={router} />
+      </VersionGate>
     </AppProviders>
   );
 }
