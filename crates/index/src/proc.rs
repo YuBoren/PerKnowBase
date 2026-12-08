@@ -22,8 +22,10 @@ const PORT_LAST: u16 = 6342;
 /// 就绪探针：200ms 间隔，最长 30s（首次启动含目录初始化）。
 const READY_INTERVAL: Duration = Duration::from_millis(200);
 const READY_TIMEOUT: Duration = Duration::from_secs(30);
-/// 关闭：等 10s 落盘，超时才强杀。
+/// 关闭：等 10s 落盘，超时才强杀（最终兜底）。
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
+/// Windows 上「先礼后兵」的窗口：`taskkill` 不带 `/F` 通常无效，1.5s 后直接强杀。
+const SHUTDOWN_POLITE_WINDOW: Duration = Duration::from_millis(1500);
 
 /// 运行期信息，写入 `<base>/runtime.json`（唯一运行期端口来源）。
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -87,7 +89,18 @@ impl QdrantProcess {
                 return Some(run.port);
             }
         }
-        self.external.lock().ok().and_then(|guard| *guard)
+        let external = self.external.lock().ok().and_then(|guard| *guard);
+        match external {
+            Some(port) if probe(port, "/healthz", Duration::from_millis(1500)) => Some(port),
+            Some(_) => {
+                // 复用的实例已退出：清掉缓存端口，下次 ensure_started 走完整启动流程。
+                if let Ok(mut guard) = self.external.lock() {
+                    *guard = None;
+                }
+                None
+            }
+            None => None,
+        }
     }
 
     /// 若未启动则启动，返回端口。
@@ -150,7 +163,10 @@ impl QdrantProcess {
         }
 
         let port = pick_port()?;
-        let config = self.base.join("config.yaml");
+        let config_dir = self.base.join("config");
+        std::fs::create_dir_all(&config_dir)
+            .map_err(|error| perknow_core::io_error("cannot prepare qdrant config dir", &error))?;
+        let config = config_dir.join("config.yaml");
         write_config(&config, &storage, port)?;
 
         let mut command = Command::new(&binary);
@@ -219,12 +235,35 @@ impl QdrantProcess {
         };
         let pid = running.child.id();
 
-        // Windows 下对控制台进程 taskkill 不带 /F 通常无效；先试，超时再强杀。
-        let _ = Command::new("taskkill")
-            .args(["/PID", &pid.to_string()])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        if cfg!(windows) {
+            // Windows 下对无控制台的进程 `taskkill`（不带 /F）基本无效：实测 Qdrant 忽略它。
+            // 所以「先礼后兵」的等待窗口压到 1.5s：超过就 /F 强杀——Qdrant 自带 WAL，
+            // 强杀不会破坏 storage（契约 §3.1.1 期望的「SIGTERM 等 10s」在 Windows 没有对应机制）。
+            let _ = Command::new("taskkill")
+                .args(["/PID", &pid.to_string()])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            let polite_deadline = Instant::now() + SHUTDOWN_POLITE_WINDOW;
+            while Instant::now() < polite_deadline {
+                match running.child.try_wait() {
+                    Ok(Some(_)) => break,
+                    Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+                    Err(_) => break,
+                }
+            }
+            if matches!(running.child.try_wait(), Ok(None)) {
+                let _ = Command::new("taskkill")
+                    .args(["/PID", &pid.to_string(), "/F"])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+        } else {
+            // Unix 上没有 SIGTERM 的直接句柄接口（不引 libc），直接 SIGKILL；
+            // 落盘安全由 Qdrant 的 WAL 承担。
+            let _ = running.child.kill();
+        }
         let deadline = Instant::now() + SHUTDOWN_GRACE;
         loop {
             match running.child.try_wait() {
@@ -238,6 +277,9 @@ impl QdrantProcess {
                 Err(_) => break,
             }
         }
+        // 先释放 File 句柄再删文件：Windows 的删除要求没有未关闭的句柄，
+        // 否则 remove_file 静默失败，下一次启动会误判为「残留锁」而白等 5s。
+        drop(running);
         let _ = std::fs::remove_file(self.base.join("runtime.json"));
         let _ = std::fs::remove_file(self.base.join("lock"));
     }
@@ -313,7 +355,8 @@ fn write_config(path: &Path, storage: &Path, port: u16) -> AppResult<()> {
          \x20 on_disk_payload: true\n\
          service:\n\
          \x20 host: 127.0.0.1\n\
-         \x20 http_port: {port}\n"
+         \x20 http_port: {port}\n\
+         \x20 grpc_port: null\n"
     );
     std::fs::write(path, body)
         .map_err(|error| perknow_core::io_error("cannot write qdrant config", &error))

@@ -21,6 +21,14 @@ Qdrant/Tantivy 适配、Qdrant 进程生命周期与端口回退、快照、BM25
 | `proc.rs` | Qdrant 进程：端口 6333→6342→系统分配、`create_new` 排他锁 + `runtime.json` 探活与残留接管、`/readyz` 200ms×30s、`/healthz`、优雅关闭（`taskkill` 不带 `/F` → 超时强杀） |
 | `service.rs` | `IndexService`（W1 只写 Tantivy；`search_vector`/`snapshot`/`restore` 明确返回错误）+ `Bm25Searcher` 富命中端口 |
 
+**W1 的行为边界（都是刻意的，不要当 bug 改回去）**：
+
+- **读路径不建索引**：`search`/`doc_count` 对未建索引的库返回 `INDEX_UNAVAILABLE`，不会凭空造目录、也不会返回「0 命中」。
+- **带向量的批次显式拒收**：`upsert` 里 `IndexItem.vector` 非空 → `INDEX_UNAVAILABLE`，不静默丢弃（契约 §3.7「不得只写一半报成功」）。
+- **`IndexStore::new` 不含 Qdrant**（W1）；W2 用 `with_qdrant` 并显式调 `ensure_qdrant()`。
+- **`kb_id` 走 `validate_kb_id`**：只允许 `[0-9a-z_-]`，挡住 `..`/绝对路径（`PathBuf::join` 会把整段路径替换掉）。
+- **每批新建 writer + 全量 commit**：调用方须按 ≥100 条/批调用；逐条调用在 10 万块规模下会慢到不可用（W2 再换常驻 writer）。
+
 ## 契约指针
 
 - `contracts/data-model.md` §3（§3.1.1 进程契约）

@@ -20,7 +20,10 @@
 | 降级规则 | `Hybrid` 在 W1 降级为 BM25（`retrieval.degraded=true` + `VECTOR_CHANNEL_UNAVAILABLE`）；`VectorOnly` 返回 `INDEX_UNAVAILABLE`，不静默替换 |
 | 预览 | 按 `preview_chars`（80..=2000）截断，尽量从首个命中词开始；`include_preview=false` 返回空串（契约要求不得为 null） |
 | 高亮 | 预览内查询串（含空白分词）的字节半开区间，最多 32 段，落在字符边界 |
-| 校验 | 查询 1..=500 字符、`top_k` 1..=50、`scope=global`、`mode` 与命令不一致 → `SEARCH_INVALID_REQUEST`；取消 → `SEARCH_CANCELLED` |
+| 校验 | 查询 1..=500 字符、`top_k` 1..=50、`scope=global`、`mode` 与命令不一致、hybrid 权重和≠1(±1e-3)、`rrf_k` 越界 → `SEARCH_INVALID_REQUEST`；取消 → `SEARCH_CANCELLED` |
+| `filters` | W1 做**内存后过滤**（`file_types`/`rel_path_prefix`/`chunk_types`）；`mtime_after` 无索引字段，返回 `FILTER_MTIME_UNSUPPORTED` 警告，不静默忽略（§4.4.2 F6） |
+| `rank` | 过滤后重新编号，保证 0-based 连续 |
+| `kb_id` 未注册 | `KB_NOT_FOUND`（不再拿 `index_version=0` 糊过去） |
 
 ## 契约指针
 

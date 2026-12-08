@@ -35,8 +35,18 @@ pub struct IndexStore {
 }
 
 impl IndexStore {
-    /// 生产装配：`app_data` 是 `<app_data>`，索引落 `<app_data>/tantivy`，Qdrant 落 `<app_data>/qdrant`。
+    /// W1 生产装配：索引落 `<app_data>/tantivy`，**不含 Qdrant**（向量通道在 W2 才启用）。
+    ///
+    /// 这样 `ensure_collection` 的语义是诚实的：W1 它只建 Tantivy，不会假装向量库就绪。
     pub fn new(app_data: &Path) -> Self {
+        Self {
+            tantivy: TantivyIndex::new(app_data.join("tantivy")),
+            qdrant: None,
+        }
+    }
+
+    /// W2 装配：同时接管 `<app_data>/qdrant` 的进程生命周期。
+    pub fn with_qdrant(app_data: &Path) -> Self {
         Self {
             tantivy: TantivyIndex::new(app_data.join("tantivy")),
             qdrant: Some(QdrantProcess::new(app_data)),
@@ -60,6 +70,16 @@ impl IndexStore {
     pub fn qdrant(&self) -> Option<&QdrantProcess> {
         self.qdrant.as_ref()
     }
+
+    /// 启动 Qdrant 并返回端口（W2 装配后由 `apps/desktop` 在启动期调用）。
+    ///
+    /// W1 不调用：`IndexStore::new` 根本没配 Qdrant，避免「进程管理代码从未被生产路径使用」。
+    pub fn ensure_qdrant(&self) -> AppResult<Option<u16>> {
+        match self.qdrant.as_ref() {
+            Some(process) => process.ensure_started().map(Some),
+            None => Ok(None),
+        }
+    }
 }
 
 impl Bm25Searcher for IndexStore {
@@ -71,15 +91,30 @@ impl Bm25Searcher for IndexStore {
 #[async_trait]
 impl IndexService for IndexStore {
     async fn ensure_collection(&self, kb_id: &str, _cfg: &VectorCfg) -> AppResult<()> {
-        // W1：只准备 Tantivy；Qdrant collection 在 W2 的向量通道里创建。
-        self.tantivy.ensure(kb_id)
+        self.tantivy.ensure(kb_id)?;
+        if self.qdrant.is_some() {
+            // 显式失败而不是「假装建好」：配了 Qdrant 就意味着调用方期待向量库就绪，
+            // 而 collection 创建（含 dim/model 校验）属 W2，见 data-model.md §3.1。
+            return Err(perknow_contracts::AppError::new(
+                ErrorCode::IndexUnavailable,
+                "qdrant collection creation lands in W2; use IndexStore::new (BM25 only) in W1",
+            ));
+        }
+        Ok(())
     }
 
     async fn upsert(&self, kb_id: &str, items: &[IndexItem]) -> AppResult<()> {
         if items.is_empty() {
             return Ok(());
         }
-        // 双写顺序的第一段（Qdrant）在 W2 接入；W1 只有 Tantivy，因此不会出现「写一半」。
+        // W1 没有向量通道：带向量的批次必须**显式拒收**，不能静默丢弃后报成功
+        // （契约 §3.7：任一失败不得只写一半报成功）。
+        if items.iter().any(|item| !item.vector.is_empty()) {
+            return Err(perknow_contracts::AppError::new(
+                ErrorCode::IndexUnavailable,
+                "vector payload requires the W2 index channel; W1 only stores BM25",
+            ));
+        }
         self.tantivy.upsert(kb_id, items)?;
         Ok(())
     }

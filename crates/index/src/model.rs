@@ -41,7 +41,10 @@ const F_FILE_TYPE: &str = "file_type";
 const F_SOURCE_LOCATION: &str = "source_location";
 const F_SEQ: &str = "seq";
 
-/// `content` 使用的分词器名；注册失败时降级为 `default`（契约要求写 `warnings`）。
+/// `content` 使用的分词器名。
+///
+/// 注意：`tantivy-jieba` 是**硬依赖**，W1 没有「缺依赖降级 default + ngram」的分支
+/// （契约 §3.2 的降级要求属可选路径）；这条偏离已记在 `DEC-20261208-32`。
 pub const JIEBA_TOKENIZER: &str = "jieba";
 
 fn string_field(indexed: bool) -> TextOptions {
@@ -162,4 +165,26 @@ pub(crate) fn encode<T: Serialize>(value: &T) -> AppResult<String> {
 /// STORED 字符串 → 枚举/结构；无法解析返回 `None`（视为脏文档，由调用方跳过并计数）。
 pub(crate) fn decode<T: DeserializeOwned>(raw: &str) -> Option<T> {
     serde_json::from_str(raw).ok()
+}
+
+/// 校验 `kb_id`：契约 §4 规定它是 UUIDv7（小写带连字符），这里按「路径安全 + 字符集」双重限制。
+///
+/// 不能只信调用方：`PathBuf::join` 遇到 `..` 或绝对路径会逃出索引根目录，
+/// 一个 `kb_id = "../../../escape"` 就能在任意可写位置造出索引文件。
+pub fn validate_kb_id(kb_id: &str) -> AppResult<()> {
+    let bad = kb_id.is_empty()
+        || kb_id.len() > 64
+        || kb_id == "."
+        || kb_id == ".."
+        || kb_id.starts_with('.')
+        || kb_id
+            .chars()
+            .any(|c| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+    if bad {
+        return Err(AppError::new(
+            ErrorCode::SearchInvalidRequest,
+            "invalid kb_id: expected UUID-like [0-9a-z-]",
+        ));
+    }
+    Ok(())
 }

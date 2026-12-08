@@ -125,6 +125,13 @@
 - [ ] A：`LICENSES/THIRD-PARTY.md` §3 把 `tantivy`/`tantivy-jieba` 的「待确认」改为已确认并补许可证列（Apache-2.0 / MIT）
 - [ ] A：根 `Cargo.toml` 的 `rust-version` 由 `1.82` 提到 `1.86`（或确认 CI 只用 stable）
 - [ ] CI：`rust` 作业首次编译会新增约 1–2 分钟（tantivy 依赖树），非回归
+- [ ] A：`contracts/data-model.md` §2.16 登记新增的跨模块端口 `Bm25Searcher`/`Bm25Hit`（index → search，0.1.2 MINOR）。它们是同一份索引数据的高信息量视图，不改 `IndexService` 语义；未登记即属未登记接口。
+
+**已知偏离（需 A 在 0.1.2 裁决）**：
+1. 契约 §3.2 要求 `jieba` 缺依赖时「降级 `default` + ngram fallback 并在 `warnings` 标注」。W1 把 `tantivy-jieba` 当**硬依赖**，该分支不存在（「缺依赖」是构建期概念，运行期无法判定）。
+2. W1 的 `ensure_collection` 只建 Tantivy；配了 Qdrant 的装配（`IndexStore::with_qdrant`）显式返回 `INDEX_UNAVAILABLE`，collection 创建留到 W2。
+
+**流程提醒**：本条仍为 `Proposed`。按 `AGENTS.md` §5.2「`Accepted` 后才能合并契约/代码」，代码只能停在本地分支，**A 确认转 `Accepted` 之前不得合入 `master`**。
 
 **回滚**：删掉三项依赖与 `crates/index` 的 tantivy 实现即可（`crates/search` 只依赖 `perknow-index` 的端口，不受影响）；契约无字段变化，无需升 MAJOR。
 

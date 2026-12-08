@@ -45,9 +45,9 @@ Phase-0（契约冻结 + 工程骨架）已完成，签收记录见 [`docs/contr
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W1-B1 | Qdrant 进程管理（collection 生命周期随 W2 向量通道） | 完成 | 进程启动/端口回退/`runtime.json`/健康/关闭可跑（真进程已验证）；collection 创建待 W2 |
+| W1-B1 | Qdrant 进程管理（collection 生命周期随 W2 向量通道） | 完成 | 启动/端口回退/`runtime.json`/单次健康探针/关闭已用真进程验证；**§3.1.1 的 10s 巡检 + 三振重启退避 + 30 分钟空闲回收未实现（W5 集成）** |
 | W1-B2 | Tantivy 索引骨架（建库/写入/删除/查询） | 完成 | 8 字段 schema + jieba；写入/删除/移动/召回/幂等均已跑通 |
-| W1-B3 | 最小检索：BM25 → `SearchResult` | 进行中 | 服务层已通（预览/排名/`index_version`/降级都有用例）；待 A 提供 `MetadataRepo` 注入点并把 `search_minimal` 从 `Pending` 接上 |
+| W1-B3 | 最小检索：BM25 → `SearchResult` | 进行中 | 服务层已通（预览/排名/`index_version`/降级/`filters` 后过滤均有用例）；`mtime_after` 无索引字段，返回 `FILTER_MTIME_UNSUPPORTED` 警告；待 A 接通 `search_minimal` |
 
 ### C — 数据管线与同步
 
