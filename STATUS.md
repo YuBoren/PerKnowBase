@@ -45,9 +45,9 @@ Phase-0（契约冻结 + 工程骨架）已完成，签收记录见 [`docs/contr
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W1-B1 | Qdrant 进程管理与 collection 生命周期 | 未开始 | 启动/端口回退/健康/关闭可跑；端口经 `runtime.json` |
-| W1-B2 | Tantivy 索引骨架（建库/写入/删除/查询） | 未开始 | 空索引可建；`chunk.content` 可写入并召回 |
-| W1-B3 | 最小检索：BM25 → `SearchResult` | 未开始 | 给定查询返回带 `rel_path/source_location` 的命中 |
+| W1-B1 | Qdrant 进程管理（collection 生命周期随 W2 向量通道） | 完成 | 进程启动/端口回退/`runtime.json`/健康/关闭可跑（真进程已验证）；collection 创建待 W2 |
+| W1-B2 | Tantivy 索引骨架（建库/写入/删除/查询） | 完成 | 8 字段 schema + jieba；写入/删除/移动/召回/幂等均已跑通 |
+| W1-B3 | 最小检索：BM25 → `SearchResult` | 进行中 | 服务层已通（预览/排名/`index_version`/降级都有用例）；待 A 提供 `MetadataRepo` 注入点并把 `search_minimal` 从 `Pending` 接上 |
 
 ### C — 数据管线与同步
 
@@ -91,6 +91,8 @@ Phase-0（契约冻结 + 工程骨架）已完成，签收记录见 [`docs/contr
 - **MetadataRepo 未实现方法**：`sync_task_*`、`history_*`、`journal_append`、`merge_op_put`、`rebuild_state_put` 在 W1 返回 `INTERNAL`，随 W2/W3 的调用方一起落地。
 - **W1-A4 待协作**：`create` 已做到“复制 → 建库 → 注册 → 事件”；接解析/分块/嵌入/索引需要 C 的 `DocumentParser`/`Chunker`/`Embedder` 与 B 的 `IndexService` 先落地，再补 `partial_failed` 汇总与 `stats` 回写。
 - **A 侧其余缺口（非 W1）**：`locks/kb.lock` 文件锁（待 `fs` 的 flock 能力）、`exclude_globs`、`keep_export=true`、`set_llm_secret`（W3）。
+- **B 侧待 A 补齐（阻塞 W1-B3 接线）**：① `MetadataRepo` 缺按 `file_id` 反查文件节点的端口（`SearchHit` 需要 `rel_path`/`file_type`；W1 暂由索引命中回带，命令层联调前仍建议补）；② `KbServiceImpl` 的已打开库 `repo` 未对外暴露，检索拿不到 `MetadataRepo` 实例；③ `commands/table.rs` 的 `search_minimal` 仍是 `Pending`，需在 `Services` 加 `search` 并注册。
+- **B 侧已提 DEC**：`DEC-20261208-32`（tantivy/jieba 依赖与 MSRV 1.86），待 A 确认并把根 `Cargo.toml` 的 `rust-version` 从 1.82 提到 1.86（否则 1.82 工具链无法构建）。
 - **契约缺口（0.1.2 候选）**：`FileNode` 缺 `is_dir`，`file_children` 暂按 `rel_path` 排序，见 `DEC-20261206-31`。
 - **Phase-1 依赖许可**：qdrant-client / tantivy / ort / notify / reqwest / zip / keyring 等引入前，按 BAN-20 写 DEC 并登记 `LICENSES/`；MinerU 保持独立进程 + JSON-RPC（AGPL 边界不变）。
 - **`0.1.2` 契约增量**：`0.1.0` 冻结时的遗留项已登记在 `DEC-20261205-29`（`0.1.1` 只做方法语义）；W1 内需要时先改契约再实现，不另行在 STATUS 展开。

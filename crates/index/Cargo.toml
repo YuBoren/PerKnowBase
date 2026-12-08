@@ -8,9 +8,16 @@ description = "Qdrant/Tantivy 适配、Qdrant 进程生命周期与端口回退�
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-rust-version.workspace = true
+rust-version = "1.86" # tantivy 0.26 要求；workspace 的 1.82 已不满足
 repository.workspace = true
 
 [dependencies]
 perknow-contracts = { workspace = true }
 perknow-core = { workspace = true }
+async-trait = { workspace = true }
+serde = { workspace = true }
+# `SourceLocation`/`FileKind` 以 JSON 串存进 Tantivy STORED 字段（data-model.md §3.2）
+serde_json = { workspace = true }
+# 版本组合见 DEC-20261208-32：tantivy 0.26.x 的 tokenizer-api 与 tantivy-jieba 0.21 对齐
+tantivy = "0.26"
+tantivy-jieba = "0.21"

@@ -70,6 +70,7 @@
 
 | 编号 | 标题 | 状态 | 影响 | 契约版本 |
 |---|---|---|---|---|
+| DEC-20261208-32 | 索引/检索引入 `tantivy` 0.26.2 + `tantivy-jieba` 0.21.0（BAN-20） | Proposed | B、A、C | 0.1.2 |
 | DEC-20261206-31 | `FileNode` 缺 `is_dir`：`file_children` 排序暂按 `rel_path` | Proposed | C、D、A、B | 0.1.2 |
 | DEC-20261206-30 | 接口契约补方法级行为语义（0.1.1） | Accepted | 全员 | 0.1.1 |
 | DEC-20261205-29 | A 对 0.1.0 评审意见的裁决与冻结 | Accepted | 全员 | 0.1.0 |
@@ -105,6 +106,29 @@
 ---
 
 ## 4. 决策详情（最新在上）
+
+### DEC-20261208-32 索引/检索引入 `tantivy` 0.26.2 + `tantivy-jieba` 0.21.0（BAN-20）
+
+- 日期：2026-12-08　决策者：B　状态：Proposed　契约版本：**target 0.1.2（MINOR，仅依赖与 MSRV）**
+- 影响：B（`crates/index` 依赖与实现）、A（`LICENSES/THIRD-PARTY.md` 状态、workspace `rust-version`）、CI（编译时间）　通知：@A @C @D　确认：B 已提出，待 A 确认（依赖登记与 MSRV 归 A）　关联：BAN-20、`contracts/data-model.md` §3.2、`LICENSES/THIRD-PARTY.md` §3、W1-B2
+
+**决策**：
+① 在 `crates/index` 引入 `tantivy = "0.26"`（实际解析到 **0.26.2**）与 `tantivy-jieba = "0.21"`（**0.21.0**），并补 `serde_json`（已在本树中，用于把 `SourceLocation`/`FileKind` 写成 STORED 字符串）。
+② **版本必须成对锁**：`tantivy-jieba 0.21.0` 依赖 `tantivy-tokenizer-api ^0.7`，而 `tantivy 0.26.x` 正是依赖该版本；`tantivy 0.27.0` 已换 API，与之组合编译不过。故不取最新版。
+③ `qdrant-client` **W1 不引入**：`ensure_started`/`/readyz`/`/healthz` 用 60 行原生 `TcpStream` HTTP 探针实现，避免为一个探针拉 tonic/protobuf 依赖树；W2 落地向量通道时再按 BAN-20 单独提 DEC。
+④ `crates/index` 的 `rust-version` 显式提高到 **1.86**（tantivy 0.26.2 的下限）；workspace 的 `1.82` 已不满足，建议 A 同步把根 `Cargo.toml` 的 `rust-version` 提到 `1.86`，否则 1.82 工具链无法构建本仓库。
+
+**理由**：`data-model.md` §3.2 明确要求 `content` 用 `jieba` 分词且「缺依赖降级 default + ngram fallback」，所以 `tantivy-jieba` 是契约级依赖，不是可选项；版本错配的代价是整条 W1 出口判据（BM25 极简检索）不可用，故把组合写死在 DEC 与 `Cargo.toml` 注释里。
+
+**影响**：
+- [x] `crates/index/Cargo.toml`：`tantivy`、`tantivy-jieba`、`serde_json`、`async-trait`、`serde`，`rust-version = 1.86`
+- [ ] A：`LICENSES/THIRD-PARTY.md` §3 把 `tantivy`/`tantivy-jieba` 的「待确认」改为已确认并补许可证列（Apache-2.0 / MIT）
+- [ ] A：根 `Cargo.toml` 的 `rust-version` 由 `1.82` 提到 `1.86`（或确认 CI 只用 stable）
+- [ ] CI：`rust` 作业首次编译会新增约 1–2 分钟（tantivy 依赖树），非回归
+
+**回滚**：删掉三项依赖与 `crates/index` 的 tantivy 实现即可（`crates/search` 只依赖 `perknow-index` 的端口，不受影响）；契约无字段变化，无需升 MAJOR。
+
+---
 
 ### DEC-20261206-31 `FileNode` 缺 `is_dir`：`file_children` 排序暂按 `rel_path`
 

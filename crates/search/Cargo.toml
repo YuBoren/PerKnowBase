@@ -14,3 +14,11 @@ repository.workspace = true
 [dependencies]
 perknow-contracts = { workspace = true }
 perknow-core = { workspace = true }
+perknow-storage = { workspace = true }
+perknow-index = { workspace = true }
+async-trait = { workspace = true }
+
+[dev-dependencies]
+# 测试里构造 `KbSettings` 快照（KbMetaRow 需要它）；只在本机跑，不进仓库
+serde_json = { workspace = true }
+tokio = { workspace = true }

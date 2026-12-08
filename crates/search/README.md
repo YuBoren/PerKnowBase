@@ -1,6 +1,6 @@
 # perknow-search（L3）
 
-> owner：B　|　状态：Phase-0 空壳（只有 `lib.rs` 文档注释，无实现）　|　契约：见下
+> owner：B　|　状态：W1 已落地极简模式（BM25 单路）；混合检索/RRF 在 W2，PromptBuilder/LLM 在 W3　|　契约：见下
 
 ## 职责
 
@@ -12,6 +12,16 @@
 - 禁止：`tauri`、`pipeline`（禁止解析）、`kb`、`fs`、`sync`
 - 依赖方向与禁令：`contracts/architecture-boundaries.md` §2/§3.2；违规由 `scripts/check-deps.ps1`、`scripts/check-boundaries.ps1` 拦截。
 
+## 已实现（W1）
+
+| 项 | 说明 |
+|---|---|
+| `SearchService::search` | 极简模式：BM25 → 取 `chunk.content` 补预览 → `SearchResult` |
+| 降级规则 | `Hybrid` 在 W1 降级为 BM25（`retrieval.degraded=true` + `VECTOR_CHANNEL_UNAVAILABLE`）；`VectorOnly` 返回 `INDEX_UNAVAILABLE`，不静默替换 |
+| 预览 | 按 `preview_chars`（80..=2000）截断，尽量从首个命中词开始；`include_preview=false` 返回空串（契约要求不得为 null） |
+| 高亮 | 预览内查询串（含空白分词）的字节半开区间，最多 32 段，落在字符边界 |
+| 校验 | 查询 1..=500 字符、`top_k` 1..=50、`scope=global`、`mode` 与命令不一致 → `SEARCH_INVALID_REQUEST`；取消 → `SEARCH_CANCELLED` |
+
 ## 契约指针
 
 - `contracts/interface-contracts.md` §3.8/§7.3
@@ -20,7 +30,13 @@
 
 ## 测试
 
-`cargo test -p perknow-search`（Phase-0 无测试；单测写在 `src/` 内的 `#[cfg(test)]`，集成用例放 `tests/integration`）。
+```bash
+cargo test -p perknow-search
+```
+
+`tests/search_it.rs` 跑真实闭环：`SqliteKbRepo`（元数据库）+ `IndexStore`（Tantivy）+ `SearchServiceImpl`，
+断言 `rel_path`/`source_location`/`preview`/`rank`/`index_version`/降级与非法请求。
+测试目录**不入库**（本机保留，见 `.git/info/exclude`）。
 
 ## 约定
 
