@@ -1,7 +1,9 @@
 """sidecar 入口：stdio 循环（契约：interface-contracts.md §6.1/§6.4）。
 
-stdout 只允许协议帧（BAN-10）；所有日志写 stderr。Phase-0 只跑协议，不解析文件。
-"""
+stdout 只允许协议帧（BAN-10）；所有日志写 stderr。
+
+模式：`native`（默认，真实解析 txt/md/json/code/ipynb 并写缓存）、`echo`（协议连通性）、
+`golden`（回放 tests/mocks/sidecar 的契约样例）。"""
 
 from __future__ import annotations
 
@@ -19,13 +21,13 @@ LOG = logging.getLogger("perknow_parsers")
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="perknow-parsers",
-        description="PerKnowBase 解析 sidecar（Phase-0：协议 echo / golden 回放，不做真实解析）",
+        description="PerKnowBase 解析 sidecar（native 解析 txt/md/json/code/ipynb；echo/golden 用于协议测试）",
     )
     parser.add_argument(
         "--mode",
-        choices=("echo", "golden"),
-        default="echo",
-        help="echo=按协议回固定骨架；golden=回放 tests/mocks/sidecar 的契约样例",
+        choices=("native", "echo", "golden"),
+        default="native",
+        help="native=真实解析并写缓存（默认）；echo=空块协议骨架；golden=回放契约样例",
     )
     parser.add_argument("--golden-dir", default=None, help="golden 模式下的样例目录（默认仓库 tests/mocks/sidecar）")
     parser.add_argument("--log-level", choices=models.LOG_LEVELS, default="info", help="stderr 日志级别")
@@ -50,7 +52,11 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         args.golden_dir = str(Path(__file__).resolve().parents[4] / "tests" / "mocks" / "sidecar")
     LOG.info("protocol_version=%s mode=%s", protocol.PROTOCOL_VERSION, args.mode)
-    server = SidecarServer(out=sys.stdout.buffer, golden_dir=args.golden_dir if args.mode == "golden" else None)
+    server = SidecarServer(
+        out=sys.stdout.buffer,
+        golden_dir=args.golden_dir if args.mode == "golden" else None,
+        mode=args.mode,
+    )
     try:
         return server.serve(sys.stdin.buffer)
     except KeyboardInterrupt:

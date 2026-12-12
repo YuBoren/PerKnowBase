@@ -57,7 +57,7 @@ PerKnowBase/
 | `crates/contracts` | `perknow-contracts` | L0 | A 主持 | 领域类型、枚举、错误码、`CONTRACT_VERSION`；`ts-rs` 导出 | `serde`, `ts-rs`, `uuid` |
 | `crates/core` | `perknow-core` | L1 | A | `FileId/KbId` 生成、时间/哈希、路径规范化与校验、`EventSink`、`CancelToken`、日志初始化 | `uuid`, `sha2`, `tracing` |
 | `crates/storage` | `perknow-storage` | L2 | A | SQLite 连接池、`MetadataRepo`/`AppRepo` 端口与实现、迁移执行、事务 | `rusqlite` 或 `sqlx`, `serde_json` |
-| `crates/pipeline` | `perknow-pipeline` | L2 | C | `DocumentParser`（native + sidecar 客户端）、`Chunker`、`Embedder`（ONNX）、解析缓存 | `ort`, `image` |
+| `crates/pipeline` | `perknow-pipeline` | L2 | C | `DocumentParser`（native sidecar 客户端）、`Chunker`、`Embedder`（Hashing / ONNX）、解析缓存 | `ort`（已引入，load-dynamic）、`image`（W4）、`serde_json`、`tokio` |
 | `crates/index` | `perknow-index` | L2 | B | Qdrant/Tantivy 适配、进程生命周期、快照、BM25 分词 | `qdrant-client`, `tantivy`, `tantivy-jieba` |
 | `crates/llm` | `perknow-llm` | L2 | B | OpenAI 兼容客户端、重试/超时/降级、Prompt 渲染工具 | `reqwest` |
 | `crates/kb` | `perknow-kb` | L3 | A | 建库/开关/删除/导入导出/融合/重构编排、`MergeJournal` | `zip` |
@@ -69,7 +69,7 @@ PerKnowBase/
 
 **Phase-0 现状（2026-10-31）**：上表 12 个 crate 目录 + `apps/desktop/src-tauri` 已建空壳（只有 `lib.rs` 文档注释与 `README.md`）；
 其中 `crates/contracts` 已落全部领域类型与版本常量，`crates/core` 已落 ID/时间/哈希/路径/取消/事件/错误工具。
-其余 10 个 crate 的实现按 owner 在 Phase-1 补齐；依赖方向由 `scripts/check-deps.ps1` 强制。
+其余 crate 的实现按 owner 在 Phase-1 补齐；依赖方向由 `scripts/check-deps.ps1` 强制。**2026-12-11 更新**：`crates/pipeline` 的 W1 实现（sidecar 解析客户端、确定性分块、嵌入数据通路）已落，见该 crate README。
 
 **每个 crate 的固定内部结构**（Phase-1 起）：
 

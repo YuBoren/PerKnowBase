@@ -70,6 +70,9 @@
 
 | 编号 | 标题 | 状态 | 影响 | 契约版本 |
 |---|---|---|---|---|
+| DEC-20261211-34 | 引入 `ort`（ONNX Runtime）与 W1 占位嵌入模型 | Accepted | C、A、CI | — |
+| DEC-20261211-33 | sidecar 0.1.2 小项（options 映射 / cancel 参数名 / 标准错误码 / format 取值） | Proposed | A、C、B | 0.1.2 |
+| DEC-20261211-32 | 管线端口签名与嵌入数据类型（Chunker kb_id、Embedder 产出向量） | Proposed | C、B、A | 0.1.2 |
 | DEC-20261206-31 | `FileNode` 缺 `is_dir`：`file_children` 排序暂按 `rel_path` | Proposed | C、D、A、B | 0.1.2 |
 | DEC-20261206-30 | 接口契约补方法级行为语义（0.1.1） | Accepted | 全员 | 0.1.1 |
 | DEC-20261205-29 | A 对 0.1.0 评审意见的裁决与冻结 | Accepted | 全员 | 0.1.0 |
@@ -106,10 +109,88 @@
 
 ## 4. 决策详情（最新在上）
 
+### DEC-20261211-34 引入 `ort`（ONNX Runtime）与 W1 占位嵌入模型
+
+- 日期：2026-12-11　决策者：C　状态：Accepted　契约版本：—（不改契约字段；`Embedder` 签名见 DEC-20261211-32）
+- 影响：C（`crates/pipeline` 的 `OnnxEmbedder`、`Cargo.toml`、模型资产）、A（`LICENSES/` 复核、W5 打包 ONNX Runtime 动态库）、CI（构建时长与 ORT 运行库）、B（`IndexItem.vector` 来源不变）　通知：@A @B @D　确认：**用户 2026-12-11 指示“自行选择并引入 ort”**（视为批准 BAN-20 引入），A 需在 W5 打包时复核运行库分发　关联：`LICENSES/THIRD-PARTY.md` §1/§4、DEC-20261211-32、W1-C3
+
+**决策**：
+① 依赖：`ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-17"] }`；**不用** `download-binaries`/`copy-dylibs`——构建期不联网下载 ONNX Runtime，CI 可复现；`api-17` 兼容 ONNX Runtime ≥1.17。
+② 运行期加载：`PERKNOW_ORT_DYLIB` → `ORT_DYLIB_PATH` → 可执行文件目录 → 当前目录 → `PATH`，按平台找 `onnxruntime.dll` / `libonnxruntime.so` / `libonnxruntime.dylib`；找不到 → `MODEL_NOT_READY`（**先探测再调 ort**，避免 ort 在缺库时 panic）；W5 由 A 把动态库随安装包分发并设置环境变量。
+③ 模型：W1 用自产占位小模型 `crates/pipeline/models/text-projection-64-768.onnx`（输入 64 维词法特征，输出 768 维投影；固定种子、脚本 `generate_text_projection.py` 可重建，≈190 KB），`model_id = hash-project-64-768-v1`；**不是语义模型**，仅用于跑通真实 ONNX 推理与测试；W2 换 embeddinggemma-2-768 时另写 DEC（体积/许可/分发）。
+④ MSRV：`crates/pipeline` 单独声明 `rust-version = "1.92"`（ort 要求），不改 workspace 的 1.82（其它 crate 仍可低版本构建）。
+⑤ 许可：`LICENSES/THIRD-PARTY.md` §1 增 `ort`/`ort-sys`/`libloading`，§4 增 ONNX Runtime 运行库与两个模型条目；`ort` 的 lock 级传递依赖在 §1 备注（MIT OR Apache-2.0）。
+
+**理由**：
+- 用户要求消除 W1-C3 的“无 ort”阻塞；本机无 cargo 网络（schannel 不可用）且注册表无 ort，故通过 Python 侧 HTTPS 取源、手工构建 rlib 完成类型检查，并用本地稀疏 registry 代理让 `cargo` 只做依赖解析、更新 `Cargo.lock`；
+- `load-dynamic` 把“运行库从哪来”变成部署问题（W5 打包）而非构建问题，避免 CI 每次下载 ~50 MB ONNX Runtime 造成红/慢；
+- 占位模型让 `chunk → 特征 → ONNX → 768 维向量 → EmbeddingRecord` 的整条数据通路可执行、可回归。
+
+**影响**：
+- [x] `crates/pipeline/Cargo.toml`、`Cargo.lock`（ort/ort-sys/libloading 及其 lock 级依赖）
+- [x] `crates/pipeline/src/onnx.rs`（`OnnxEmbedder`、运行库探测、`spawn_blocking` 推理、错误映射）
+- [x] `crates/pipeline/models/`（`text-projection-64-768.onnx` + 生成脚本 + 说明）
+- [x] `crates/pipeline/tests/onnx_interim.rs`（无运行库时打印 skip）
+- [ ] A：W5 打包 ONNX Runtime 动态库（版本 ≥1.17，许可 MIT）并设置 `ORT_DYLIB_PATH`/`PERKNOW_ORT_DYLIB`
+- [ ] CI：提供 ORT 运行库后，`onnx_interim` 用例从 skip 转为实跑（见 `STATUS.md` §5）
+- [ ] C：W2 换语义模型（embeddinggemma-2-768 或更小模型）前补 DEC（体积、许可、量化方案）
+
+**回滚**：删除 `ort` 依赖与 `src/onnx.rs`（`lib.rs` 的 `mod onnx` 一并删）、模型目录与测试即可；`HashingEmbedder` 保持可用，`Cargo.lock` 回退到不含 ort 的版本。
+
+---
+
+### DEC-20261211-33 sidecar 0.1.2 小项（options 映射 / cancel 参数名 / 标准错误码 / format 取值）
+
+- 日期：2026-12-11　决策者：C　状态：Proposed　契约版本：**target 0.1.2（PATCH/MINOR 混合）**
+- 影响：A（进程管理/重启语义、错误映射）、B（读 health/supported_formats 的时机）、C（sidecar 与 `crates/pipeline`）、D（无 UI 字段变化）　通知：@A @B @D　确认：C 提案，待 A/B 确认　关联：`docs/contract-review-0.1.0.md` §4.5.2 的 C-1/C-4/C-8/C-9、W1-C1、DEC-20261205-29 的 0.1.2 遗留
+
+**决策**：
+① §6.2 `parse_file.params.options` 与 §2.16 `ParseOptions` 的字段映射写进契约：线上 `mode`↔Rust `mineru_mode`、`keep_cache`↔`cache_enabled`；Rust 侧禁止直接序列化领域类型（C-1）。
+② §6.2 `cancel` 的参数建议改名 `target_id`，并明确“`params.id` 指被取消的 `parse_file` 请求 id，与信封 `id` 无关”；实现期两种都接受（C-4）。
+③ §6.3 表尾补一行：标准 JSON-RPC 码（-32600/-32601/-32602/-32603/-32700）→ app_code `INTERNAL`、`data.reason` 区分 `method_not_found`/`invalid_params`/`parse_error`/`internal_error`；-32700/-32600 由 Rust 处理为“重启 sidecar”（C-8）。
+④ `format` 取值固定为 `FileKind` 小写字面（与 §5.2 一致），扩展名→kind 的映射在 Rust 侧完成；`ParsedDocument.kind` 由 sidecar 原样回填（C-9）。
+⑤ 运行形态记录：W1 sidecar 单进程单飞（`max_parallel` 只上报，排队在 Rust 侧）；空闲回收与多 worker 归 W2；`mineru_version` 在 W4 前上报 `unavailable`，`supported_formats` 上报 native 能实际处理的 FileKind 列表。
+
+**理由**：①③④ 是“实现与文档字面不一致会导致静默错误”的字段级澄清（现已按提案实现，避免长期分叉）；② 是低成本的命名清晰化；⑤ 否则 `initialize` 的返回值会被读成“W1 已支持 PDF”。
+
+**影响**：
+- [x] `crates/pipeline` 按 ①②③④⑤ 实现（`sidecar.rs`/`parser.rs`、`kinds.rs`；`python/parsers/server.py` 同时接受 `id`/`target_id`）
+- [ ] A/B 确认后在 `0.1.2` 改 `contracts/interface-contracts.md` §6.2/§6.3 与 `CHANGELOG`
+- [ ] 通知 D：契约版本变化不影响前端字段，只需 `gen-types` 重跑（若 `contract_version` 升到 0.1.2）
+
+**回滚**：仅文档与兼容读法，删除本条第 ①②③④ 项即可；代码同时支持新旧名称，回滚不需要改实现。
+
+---
+### DEC-20261211-32 管线端口签名与嵌入数据类型（Chunker 增 kb_id、Embedder 产出向量）
+
+- 日期：2026-12-11　决策者：C　状态：Proposed　契约版本：**target 0.1.2（MINOR）**
+- 影响：C（`crates/pipeline`）、B（`crates/search` 用 `Embedder` 端口、`crates/index` 收 `IndexItem.vector`）、A（`crates/kb` 编排与 `sync` 装配）、D（无 UI 影响）　通知：@A @B @D　确认：C 提案，待 A/B 确认　关联：`interface-contracts.md` §3.5、`data-model.md` §2.5/§2.6/§2.16、W1-C2/W1-C3
+
+**决策**：
+① `Chunker::chunk` 增加首参 `kb_id: &str`：`ParsedDocument`（§2.4）不含 `kb_id`，而 `DocumentChunk.kb_id`（§2.5）必填；由编排层传入，避免 Chunker 反查元数据库。
+② `Embedder` 端口以 `embed_chunks(&[DocumentChunk]) -> Vec<EmbeddedChunk>` 取代 `embed_texts(&[String]) -> Vec<EmbeddingRecord>`；新增 `embed_query(&str) -> Vec<f32>`（检索侧查询向量）与 `embed_image_chunks(&[ImageRef])`（W4 视觉塔）。`EmbeddedChunk { record: EmbeddingRecord, vector: Vec<f32> }` 是 pipeline 内部类型，不落库、不上线。
+③ 若 A 希望把裸向量并入契约类型，可改为 `EmbeddingRecord` 增可选 `vector`（内部类型新增字段，MINOR）；C 按新契约在 0.1.2 调整，W2 联调前完成。
+
+**理由**：
+- `chunk(doc, opts)` 无法产出 `DocumentChunk.kb_id`，是实现级死路（W1-C2 开工即撞上）；
+- `embed_texts(&[String])` 既拿不到 `chunk_id`（`EmbeddingRecord.chunk_id` 必填），也拿不到裸向量（§2.6 明确“只存引用”），而 `IndexService::upsert` 的 `IndexItem.vector` 必须是裸向量——三处合起来无法同时满足；
+- 保持 `EmbeddingRecord` 字段不变、用 pipeline 内部 `EmbeddedChunk` 承载向量，是改动面最小且不破坏“库里不存向量”的口径。
+
+**影响**：
+- [x] `crates/pipeline/src/ports.rs`/`chunker.rs`/`embedding.rs` 按 ①② 实现（W1）
+- [ ] A/B 确认后改 `interface-contracts.md` §3.5 与 `data-model.md` §2.16（若选 ③ 再加 §2.6）
+- [ ] B：`search` 装配 `Arc<dyn Embedder>` 时使用 `embed_query`；`sync`（C）把 `embed_chunks` 的输出交给 `IndexService::upsert`
+
+**回滚**：若维持原签名，则 `Chunker` 无合法实现、`Embedder` 无法给索引供向量；只能等契约修订后再实现，等同阻塞 W1-C2/C3。
+
+**后续更新（2026-12-11）**：`OnnxEmbedder`（DEC-20261211-34）已按 `embed_chunks` + `embed_query` 实现并接入占位模型；`Chunker` 已产出带 `kb_id` 的块。待 A/B 确认后把 `interface-contracts.md` §3.5 与 `data-model.md` §2.16 同步到 0.1.2。
+
+---
+
 ### DEC-20261206-31 `FileNode` 缺 `is_dir`：`file_children` 排序暂按 `rel_path`
 
 - 日期：2026-12-06　决策者：A　状态：Proposed　契约版本：**target 0.1.2（MINOR）**
-- 影响：C（`fs` 写入文件树）、D（目录树 UI）、B/A（读取方）　通知：@C @D @A @B　确认：A 已提出，待 C/D 确认　关联：`contracts/interface-contracts.md` §3.3、`contracts/data-model.md` §2.2/§4.2、W1-A2
+- 影响：C（`fs` 写入文件树）、D（目录树 UI）、B/A（读取方）　通知：@C @D @A @B　确认：A 已提出，待 C/D 确认 → **C 2026-12-11 同意**（fs 写入时置 `is_dir`；目录树按 `is_dir` 分组，W2 落地）　关联：`contracts/interface-contracts.md` §3.3、`contracts/data-model.md` §2.2/§4.2、W1-A2
 
 **决策**：① 契约 §3.3 要求 `file_children` “目录在前、名称排序”，但 `FileNode` 与 `file_node` 表**没有目录标记**（`kind` 是 12 种文件类型，不含目录）；用 `ext IS NULL`/`content_hash IS NULL` 推断不可靠。② `0.1.2` 给 `FileNode` 增可选字段 `is_dir: bool`（默认 `false`）并给 `file_node` 增列（新增 migration）。③ 在此之前，`MetadataRepo::file_children` 按 `rel_path` 升序稳定排序返回；UI/调用方**不得**假设“目录在前”，需要分组时按自身数据判断。④ W1 不阻塞：`create` 阶段还不写 `file_node`，目录树由 `fs` 落地时统一写。
 

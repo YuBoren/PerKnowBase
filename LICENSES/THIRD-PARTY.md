@@ -20,6 +20,11 @@
 | rusqlite | 0.32 | MIT | SQLite 访问（唯一出口 `crates/storage`，bundled 编译） | A |
 | tauri | 2 | MIT OR Apache-2.0 | 桌面外壳与 IPC（仅 `apps/desktop`） | A |
 | tauri-build | 2 | MIT OR Apache-2.0 | 外壳构建脚本与资源生成 | A |
+| ort | =2.0.0-rc.15 | MIT OR Apache-2.0 | ONNX Runtime 绑定（`crates/pipeline` 的 `OnnxEmbedder`；`load-dynamic`，构建期不下载） | C（DEC-20261211-34） |
+| ort-sys | =2.0.0-rc.15（ort 直接锁定） | MIT OR Apache-2.0 | ort 的 FFI 层（传递依赖） | C |
+| libloading | 0.9.1 | ISC | ort `load-dynamic` 运行期加载 onnxruntime 动态库 | C |
+
+> **ort 的 lock 级传递依赖**（未直接使用，随特征解析出现）：`ndarray`、`num-complex`、`num-integer`、`matrixmultiply`、`rawpointer`、`autocfg`，许可均为 MIT OR Apache-2.0。引入记录见 DEC-20261211-34。
 
 ## 2. 前端（apps/ui，D；版本与 `pnpm-lock.yaml` 一致）
 
@@ -46,6 +51,7 @@
 
 > 版本取自 `pnpm-lock.yaml`（2026-12-05，PD-02 落地）；升级依赖须同步本表并写 DEC（BAN-20）。
 
+
 ## 3. Phase-1 计划引入（Rust，需在引入前确认许可并补 DEC）
 
 | 依赖 | 计划用途 | 引入者 | 许可（待确认） |
@@ -53,7 +59,6 @@
 | qdrant-client | Qdrant 访问（唯一出口 `crates/index`） | B | 待确认 |
 | tantivy | BM25 全文索引（`crates/index`） | B | 待确认 |
 | tantivy-jieba | 中文分词（DEC-20261026-13） | B | 待确认 |
-| ort | ONNX Runtime 绑定（`crates/pipeline`） | C | 待确认 |
 | notify | 文件监听（`crates/sync`） | C | 待确认 |
 | walkdir | 目录遍历（`crates/fs`） | C | 待确认 |
 | reqwest | LLM HTTP 客户端（`crates/llm`） | B | 待确认 |
@@ -67,7 +72,9 @@
 |---|---|---|---|
 | Qdrant | 随应用分发（版本由 B 定） | Apache-2.0 | 向量库进程 |
 | MinerU | 随 sidecar 分发（版本由 C 定） | AGPL-3.0 | PDF/Office 解析（独立进程、只经 JSON-RPC 调用） |
-| ONNX 嵌入模型 | 由 C 定 | 待确认 | 图片/文本向量化 |
+| ONNX Runtime（onnxruntime 动态库） | ≥1.17（由 ort 运行期加载；W5 打包） | MIT | 文本嵌入推理（`crates/pipeline`，DEC-20261211-34） |
+| ONNX 嵌入模型（W1 占位） | `hash-project-64-768-v1`（自产，见 `crates/pipeline/models/generate_text_projection.py`） | 本项目许可 | 仅用于跑通 ONNX 通路；W2 换语义模型 |
+| ONNX 嵌入模型（W2 目标） | 由 C 定（候选 embeddinggemma-2-768） | 待确认 | 图片/文本向量化 |
 
 > MinerU 为 AGPL：以**独立进程 + 进程间协议**方式使用，不链接进 Rust 二进制；如未来改为链接，
 > 必须重开 DEC 评估对本项目许可（MIT OR Apache-2.0）的影响。

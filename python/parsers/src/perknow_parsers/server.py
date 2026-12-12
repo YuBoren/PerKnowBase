@@ -1,16 +1,17 @@
 """方法分发、取消、并发计数与生命周期（契约：interface-contracts.md §6.2/§6.4）。
 
-Phase-0 范围（docs/project-structure.md §8 步骤 4）：
+模式（--mode）：
 
-- 方法集齐、帧格式正确、错误码映射正确、stdout 只有协议帧。
-- 不做真实解析：echo 模式返回空块 + FALLBACK 警告；golden 模式回放
-  tests/mocks/sidecar 下的契约样例，供 Rust/D 侧做协议级断言。
+- `native`（默认）：真实解析 txt/md/json/code/ipynb（native_parser），写解析缓存（cache）。
+- `echo`：不做解析，返回空块 + FALLBACK 警告（协议连通性测试）。
+- `golden`：回放 tests/mocks/sidecar 下的契约样例，供 Rust/D 侧做协议级断言。
 
-禁止（BAN-10）：写 kb.sqlite3、连 Qdrant、改 files/ 下原文件。本模块只读 cache_dir 之外的参数。
+禁止（BAN-10）：写 kb.sqlite3、连 Qdrant、改 files/ 下原文件；只写调用方给的 cache_dir。
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import time
@@ -18,16 +19,25 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, BinaryIO, Callable, Mapping
 
-from . import models, protocol
+from . import cache, models, native_parser, protocol
 from .protocol import JsonRpcCode, ProtocolError
 
 LOG = logging.getLogger("perknow_parsers.server")
 
-#: Phase-0 的占位版本号：真实 MinerU 版本在 Phase-1 由 mineru_adapter 报告。
+#: echo 模式的占位“解析器版本”（真实 MinerU 版本在 W4 由 mineru_adapter 报告）。
 ECHO_MINERU_VERSION = "echo-0"
 
-#: Phase-0 echo 模式声明自己是一个“什么都不解析”的解析器。
+#: W1 没有集成 MinerU；initialize/health 如实上报，不假装有 PDF/Office 解析能力。
+NATIVE_MINERU_VERSION = "unavailable"
+
+#: echo 模式声明自己是一个“什么都不解析”的解析器。
 ECHO_PARSER = models.ParserInfo(name="echo", version="0", mode="echo")
+
+#: initialize.supported_formats：W1 只报 native 能实际处理的 FileKind（C-9 取值集待定）。
+SUPPORTED_FORMATS: tuple[str, ...] = native_parser.NATIVE_KINDS
+
+#: 支持的运行模式。
+MODES: tuple[str, ...] = ("native", "echo", "golden")
 
 #: 方法名 -> handler 名（§6.2 的 5 个方法）。
 METHODS: tuple[str, ...] = ("initialize", "health", "parse_file", "cancel", "shutdown")
@@ -39,6 +49,27 @@ def _now_rfc3339() -> str:
     return stamp.replace("+00:00", "Z")
 
 
+def _decode_text(data: bytes) -> tuple[str, models.ParseWarning | None]:
+    """UTF-8（含 BOM）优先；失败退到 GB18030；再失败用有损 UTF-8 并给 FALLBACK 警告。"""
+    for encoding in ("utf-8-sig", "gb18030"):
+        try:
+            text = data.decode(encoding)
+            warning = None
+            if encoding != "utf-8-sig":
+                warning = models.ParseWarning(
+                    code="FALLBACK",
+                    message="file is not valid UTF-8; decoded as gb18030",
+                )
+            return text.replace("\r\n", "\n").replace("\r", "\n"), warning
+        except UnicodeDecodeError:
+            continue
+    warning = models.ParseWarning(
+        code="FALLBACK",
+        message="file is not valid UTF-8/GB18030; invalid bytes replaced",
+    )
+    return data.decode("utf-8", errors="replace").replace("\r\n", "\n"), warning
+
+
 class SidecarServer:
     """stdio 之上的方法分发器；对每一帧请求产出一帧响应。"""
 
@@ -47,9 +78,13 @@ class SidecarServer:
         *,
         out: BinaryIO,
         golden_dir: str | Path | None = None,
+        mode: str = "echo",
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
+        if mode not in MODES:
+            raise ValueError(f"mode must be one of {MODES}, got {mode!r}")
         self._out = out
+        self._mode = mode
         self._golden_dir = Path(golden_dir) if golden_dir else None
         self._clock = clock
         self._started_at = clock()
@@ -180,8 +215,8 @@ class SidecarServer:
             return replay
         return models.InitializeResult(
             protocol_version=protocol.PROTOCOL_VERSION,
-            mineru_version=ECHO_MINERU_VERSION,
-            supported_formats=models.SUPPORTED_FORMATS,
+            mineru_version=self._mineru_version(),
+            supported_formats=SUPPORTED_FORMATS,
             device="cpu",
         ).to_dict()
 
@@ -192,11 +227,14 @@ class SidecarServer:
         return models.HealthResult(
             ok=True,
             protocol_version=protocol.PROTOCOL_VERSION,
-            mineru_version=ECHO_MINERU_VERSION,
+            mineru_version=self._mineru_version(),
             inflight=len(self._inflight),
-            supported_formats=models.SUPPORTED_FORMATS,
+            supported_formats=SUPPORTED_FORMATS,
             uptime_ms=int((self._clock() - self._started_at) * 1000.0),
         ).to_dict()
+
+    def _mineru_version(self) -> str:
+        return ECHO_MINERU_VERSION if self._mode == "echo" else NATIVE_MINERU_VERSION
 
     def _parse_file(self, params: Mapping[str, Any]) -> Mapping[str, Any]:
         if not self._initialized:
@@ -206,12 +244,15 @@ class SidecarServer:
                 {"retryable": True, "reason": "not_initialized"},
             )
         parsed = models.ParseFileParams.from_wire(params)
-        if parsed.format not in models.SUPPORTED_FORMATS:
+        try:
+            native_parser.resolve_kind(parsed.format)
+        except native_parser.NativeParseError as exc:
+            code = JsonRpcCode.PARSE_UNSUPPORTED if exc.code == "PARSE_UNSUPPORTED" else JsonRpcCode.PARSE_FAILED
             raise ProtocolError(
-                JsonRpcCode.PARSE_UNSUPPORTED,
-                f"格式不在支持矩阵：{parsed.format}",
-                {"file_id": parsed.file_id, "reason": "format_not_supported", "format": parsed.format},
-            )
+                code,
+                str(exc),
+                {"file_id": parsed.file_id, "reason": exc.reason, "format": parsed.format},
+            ) from exc
 
         started = self._clock()
         self._inflight[parsed.file_id] = parsed.format
@@ -222,29 +263,106 @@ class SidecarServer:
                 # 让 mock 回放对任意请求可用：只替换与请求相关的定位字段。
                 result["file_id"] = parsed.file_id
                 result["rel_path"] = parsed.rel_path
-                if parsed.format in models.FILE_KINDS:
+                if parsed.format in native_parser.NATIVE_KINDS:
                     result["kind"] = parsed.format
                 return result
-            # Phase-0 echo：不解析真实文件，返回空块 + FALLBACK，保证下游不会误以为“解析成功”。
-            return models.ParsedDocument(
-                file_id=parsed.file_id,
-                rel_path=parsed.rel_path,
-                kind=parsed.format if parsed.format in models.FILE_KINDS else "other",
-                parser=ECHO_PARSER,
-                blocks=(),
-                warnings=(
-                    models.ParseWarning(
-                        code="FALLBACK",
-                        message="Phase-0 echo 骨架：未做真实解析（Python 解析器在 Phase-1 接入 MinerU）",
-                    ),
-                ),
-                page_count=None,
-                cache_path=None,
-                parsed_at=_now_rfc3339(),
-                elapsed_ms=int((self._clock() - started) * 1000.0),
-            ).to_dict()
+            if self._mode == "echo":
+                return self._parse_echo(parsed, started)
+            return self._parse_native(parsed, started)
         finally:
             self._inflight.pop(parsed.file_id, None)
+
+    def _parse_echo(self, parsed: models.ParseFileParams, started: float) -> Mapping[str, Any]:
+        """echo 模式：不解析真实文件，返回空块 + FALLBACK（明确表示“没解析”）。"""
+        return models.ParsedDocument(
+            file_id=parsed.file_id,
+            rel_path=parsed.rel_path,
+            kind=parsed.format if parsed.format in native_parser.NATIVE_KINDS else "other",
+            parser=ECHO_PARSER,
+            blocks=(),
+            warnings=(
+                models.ParseWarning(
+                    code="FALLBACK",
+                    message="echo 模式：未做真实解析（W1 仅 native 模式解析 txt/md/json/code/ipynb）",
+                ),
+            ),
+            page_count=None,
+            cache_path=None,
+            parsed_at=_now_rfc3339(),
+            elapsed_ms=int((self._clock() - started) * 1000.0),
+        ).to_dict()
+
+    def _parse_native(self, parsed: models.ParseFileParams, started: float) -> Mapping[str, Any]:
+        """native 模式：读文件 → 纯函数解析 → 写缓存（§6.4.7 只写 cache_dir）。"""
+        try:
+            native_parser.resolve_kind(parsed.format)
+        except native_parser.NativeParseError as exc:
+            code = JsonRpcCode.PARSE_UNSUPPORTED if exc.code == "PARSE_UNSUPPORTED" else JsonRpcCode.PARSE_FAILED
+            raise ProtocolError(
+                code,
+                str(exc),
+                {"file_id": parsed.file_id, "reason": exc.reason, "format": parsed.format},
+            ) from exc
+
+        path = Path(parsed.abs_path)
+        if not path.is_file():
+            raise ProtocolError(
+                JsonRpcCode.PATH_NOT_FOUND,
+                "file is missing at parse time",
+                {"file_id": parsed.file_id, "reason": "file_missing"},
+            )
+        try:
+            data = path.read_bytes()
+        except OSError as exc:
+            # 不把绝对路径/系统消息透出去（BAN-16）。
+            raise ProtocolError(
+                JsonRpcCode.PARSE_FAILED,
+                f"cannot read file: {exc.__class__.__name__}",
+                {"file_id": parsed.file_id, "reason": "io_error"},
+            ) from exc
+
+        text, encoding_warning = _decode_text(data)
+        try:
+            result = native_parser.parse_native(text, parsed.format)
+        except native_parser.NativeParseError as exc:
+            raise ProtocolError(
+                JsonRpcCode.PARSE_FAILED,
+                str(exc),
+                {"file_id": parsed.file_id, "reason": exc.reason},
+            ) from exc
+
+        warnings = list(result.warnings)
+        if encoding_warning is not None:
+            warnings.insert(0, encoding_warning)
+        document = models.ParsedDocument(
+            file_id=parsed.file_id,
+            rel_path=parsed.rel_path,
+            kind=result.kind,
+            parser=native_parser.NATIVE_PARSER_INFO,
+            blocks=result.blocks,
+            warnings=tuple(warnings),
+            page_count=result.page_count,
+            cache_path=None,
+            parsed_at=_now_rfc3339(),
+            elapsed_ms=int((self._clock() - started) * 1000.0),
+        )
+        if parsed.options.cache_enabled and parsed.cache_dir:
+            source_hash = hashlib.sha256(data).hexdigest()
+            document = cache.write(
+                document,
+                parsed.cache_dir,
+                source_hash=source_hash,
+                created_at=document.parsed_at,
+            )
+        LOG.debug(
+            "parse_file ok: file_id=%s kind=%s blocks=%d warnings=%d cached=%s",
+            document.file_id,
+            document.kind,
+            len(document.blocks),
+            len(document.warnings),
+            bool(document.cache_path),
+        )
+        return document.to_dict()
 
     def _cancel(self, params: Mapping[str, Any]) -> Mapping[str, Any]:
         # §6.2 的参数名是 id；target_id 作为兼容别名（评审项 C-4）。

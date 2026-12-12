@@ -12,7 +12,7 @@
 | 契约版本 | `0.1.1` 已冻结（2026-12-06；`0.1.0` 基线 + 方法语义）。后续变更走 `0.1.2`，流程见 `contracts/README.md` §2/§3 |
 | 分支 | `ybr`（开发分支；`master` 稳定） |
 | 当前里程碑 | W1：打通“建库 → 解析 → 索引 → 极简检索 → UI 展示” |
-| 更新日期 | 2026-12-06 |
+| 更新日期 | 2026-12-11（W1-C3 补 ort） |
 
 Phase-0（契约冻结 + 工程骨架）已完成，签收记录见 [`docs/contract-review-0.1.0.md`](docs/contract-review-0.1.0.md)、[`contracts/CHANGELOG.md`](contracts/CHANGELOG.md) 与 `DEC-20261205-29`；本文件不再重复列已完成项。
 
@@ -53,9 +53,9 @@ Phase-0（契约冻结 + 工程骨架）已完成，签收记录见 [`docs/contr
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W1-C1 | sidecar 联调：txt/md/ipynb `parse_file` | 未开始 | 真实文件可解析为 `ParsedDocument`；失败有错误码 |
-| W1-C2 | `Chunker`（确定性） | 未开始 | 同输入同输出；块带 `source_location` |
-| W1-C3 | `Embedder` 文本嵌入（ONNX） | 未开始 | 可批量产出 `EmbeddingRecord`（允许先用小模型） |
+| W1-C1 | sidecar 联调：txt/md/ipynb `parse_file` | 完成 | `python/parsers` native 模式（txt/md/json/code/ipynb）+ `crates/pipeline::SidecarParser`（spawn/initialize/health/cancel/shutdown、超时、重启、缓存命中）；集成测试 `crates/pipeline/tests/sidecar_roundtrip.rs`；Python 89 项单测 |
+| W1-C2 | `Chunker`（确定性） | 完成 | `RecursiveChunker`：同输入同输出（`chunk_id` 除外）、块带 `source_location` 与 `heading_path`、代码块按行；单测覆盖 max_chars/重叠/确定性 |
+| W1-C3 | `Embedder` 文本嵌入（ONNX） | 完成 | `ort` 已引入（DEC-20261211-34，load-dynamic）+`OnnxEmbedder`（`spawn_blocking` 批量推理、运行库探测、W1 占位模型 `hash-project-64-768-v1` → 768 维）；`HashingEmbedder` 保留为确定性占位；ONNX 用例在缺运行库时 skip（见 §5） |
 
 ### D — 前端
 
@@ -70,7 +70,7 @@ Phase-0（契约冻结 + 工程骨架）已完成，签收记录见 [`docs/contr
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
 | W1-X1 | CI `python` 作业（sidecar 单测 + fixtures 自检） | 完成 | 作业已加入 `.github/workflows/ci.yml`（unittest + `check_fixtures.py`），CI 首跑通过 |
-| W1-X2 | `0.1.2` 契约增量（遗留项，按需先 DEC/PR） | 未开始 | 不阻塞 W1；见 `DEC-20261205-29` 与 `contracts/CHANGELOG.md` |
+| W1-X2 | `0.1.2` 契约增量（遗留项，按需先 DEC/PR） | 进行中 | C 已提 `DEC-20261211-32`（端口签名/嵌入类型）与 `DEC-20261211-33`（sidecar options/cancel/标准错误码/format）；待 A/B 确认后改契约；不阻塞 W1 |
 
 **W1 联调顺序**：A1/A2 → C1/C2 → B2/B3 → A4 → D2；B1 与 A1 并行；D1/D3 跟随 A5。
 
@@ -89,10 +89,14 @@ Phase-0（契约冻结 + 工程骨架）已完成，签收记录见 [`docs/contr
 - **本机 Rust 编译受限**：沙箱阻止 `cargo → rustc` 的子进程；且 `rusqlite`(bundled) 在本机 MSVC 上因 `cl.exe` 的 D8050（无法执行 `c1.dll`）失败。结论：本机可跑 `rustfmt`、五个校验脚本、UI 的 `tsc/eslint`；Rust 编译与测试**以 CI 为准**（CI Ubuntu 无 MSVC 问题）。
 - **E2E 未实跑**：本机无 Chromium；W5 前由 D 安装并跑通。
 - **MetadataRepo 未实现方法**：`sync_task_*`、`history_*`、`journal_append`、`merge_op_put`、`rebuild_state_put` 在 W1 返回 `INTERNAL`，随 W2/W3 的调用方一起落地。
-- **W1-A4 待协作**：`create` 已做到“复制 → 建库 → 注册 → 事件”；接解析/分块/嵌入/索引需要 C 的 `DocumentParser`/`Chunker`/`Embedder` 与 B 的 `IndexService` 先落地，再补 `partial_failed` 汇总与 `stats` 回写。
+- **W1-A4 可接线（等 A）**：C 的 `SidecarParser`/`RecursiveChunker`/`HashingEmbedder|OnnxEmbedder` 已可用（`crates/pipeline` README 有装配示例）；A 可把 `create` 的“复制→建库→注册”接到解析/分块/嵌入，B 的 `IndexService` 落地后再接索引与 `partial_failed` 汇总。
 - **A 侧其余缺口（非 W1）**：`locks/kb.lock` 文件锁（待 `fs` 的 flock 能力）、`exclude_globs`、`keep_export=true`、`set_llm_secret`（W3）。
 - **契约缺口（0.1.2 候选）**：`FileNode` 缺 `is_dir`，`file_children` 暂按 `rel_path` 排序，见 `DEC-20261206-31`。
-- **Phase-1 依赖许可**：qdrant-client / tantivy / ort / notify / reqwest / zip / keyring 等引入前，按 BAN-20 写 DEC 并登记 `LICENSES/`；MinerU 保持独立进程 + JSON-RPC（AGPL 边界不变）。
+- **Phase-1 依赖许可**：`ort` 已按 DEC-20261211-34 引入（`LICENSES/` §1/§4 已登记）；qdrant-client / tantivy / notify / reqwest / zip / keyring / image 引入前仍按 BAN-20 写 DEC 并登记 `LICENSES/`；MinerU 保持独立进程 + JSON-RPC（AGPL 边界不变）。
+- **ONNX 运行库未进 CI**：`ort` 走 `load-dynamic`（构建期不下载），CI 未提供 `onnxruntime` 动态库，因此 `crates/pipeline/tests/onnx_interim.rs` 会打印 skip；需 A 在 `ci.yml` 增加一步（下载 ONNX Runtime ≥1.17 并设 `ORT_DYLIB_PATH`），或在 W5 打包后由本地/安装包验证。
+- **W2 语义模型待定**：W1 的 `hash-project-64-768-v1` 只是跑通推理通路的占位模型（非语义）；换 embeddinggemma-2-768（或更小模型）前需写 DEC（体积、许可、量化、分发），并按 BAN-20 更新 `LICENSES/`。
+- **0.1.2 待确认**：`DEC-20261211-32`（Chunker kb_id / Embedder 产出向量）、`DEC-20261211-33`（sidecar options 映射 / cancel 参数名 / 标准错误码 / format 取值）为 C 提案；确认前契约文本保持 0.1.1，代码按提案实现并兼容旧名称。
+- **本机 Rust 无法链接**：除沙箱阻止 `cargo→rustc` 外，`link.exe` 与 `rust-lld` 也被拒（os error 5）；W1 的 Rust 验证用 `rustc --emit=metadata` + `clippy-driver -D warnings`（lib 与 tests 均通过），**测试以 CI 为准**。
 - **`0.1.2` 契约增量**：`0.1.0` 冻结时的遗留项已登记在 `DEC-20261205-29`（`0.1.1` 只做方法语义）；W1 内需要时先改契约再实现，不另行在 STATUS 展开。
 
 ## 6. 交接约定

@@ -24,7 +24,7 @@
 
 | 样例 | 覆盖 |
 |---|---|
-| `initialize.request/response.json` | 协议协商：protocol_version/app_version/cache_root/log_level/max_parallel → protocol_version/mineru_version/supported_formats/device |
+| `initialize.request/response.json` | 协议协商：protocol_version/app_version/cache_root/log_level/max_parallel → protocol_version/mineru_version/supported_formats/device。**W1 取值**：`mineru_version=unavailable`、`supported_formats` 只列 native 能处理的 FileKind（`text/markdown/json/notebook/code`） |
 | `health.request/response.json` | 探活：ok/uptime_ms/inflight + §2.16 ParserHealth 字段 |
 | `parse_file.request/response.json` | 解析请求与 ParsedDocument（TITLE/TEXT/CODE 三种块、行号定位、空 warnings） |
 | `cancel.request/response.json` | 取消：params.id 指向被取消的 parse_file 请求 → `{cancelled}` |
@@ -51,5 +51,6 @@ PYTHONPATH=python/parsers/src python -m perknow_parsers --mode golden
 1. **改样例 = 改契约**：先改 `contracts/*.md`（走 PR + DEC），再改这里的样例，最后改 `python/parsers/tests/test_golden.py`；三者不同步视为未完成。
 2. **禁止本机绝对路径/用户名**（BAN-19）：样例里的 `abs_path`/`cache_root` 用 `/app_data/PerKnowBase/...` 这类占位 POSIX 路径。
 3. **禁止正文与密钥**（BAN-16）：样例正文用无意义的短句；`cache_path` 允许出现（内部字段），但不得出现用户目录。
-4. **版本号不是承诺**：`mineru_version` 等取值是示例值，真实值由 initialize 返回。
+4. **版本号不是承诺**：`mineru_version` 等取值是示例值，真实值由 initialize 返回（W4 前为 `unavailable`）。
+5. **`format` 取值**：样例按 FileKind 字面（`markdown`/`notebook`…）；扩展名兼容读法见 DEC-20261211-33。
 5. 新增方法/错误码 → 同步 `models.METHODS`、`protocol.APP_CODE_BY_JSONRPC` 与本文档 §3 表。

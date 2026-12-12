@@ -1,1 +1,1 @@
-{"jsonrpc":"2.0","id":"0199a1f0-dddd-7c3a-9d2e-000000000005","result":{"protocol_version":"1.0","mineru_version":"4.2.0","supported_formats":["txt","log","md","markdown","pdf","docx","html","htm","csv","xlsx","json","ipynb","code","jpg","jpeg","png"],"device":"cpu"}}
+{"jsonrpc":"2.0","id":"0199a1f0-dddd-7c3a-9d2e-000000000005","result":{"protocol_version":"1.0","mineru_version":"unavailable","supported_formats":["text","markdown","json","notebook","code"],"device":"cpu"}}

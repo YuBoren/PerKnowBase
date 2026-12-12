@@ -54,7 +54,7 @@ class LifecycleTest(unittest.TestCase):
         self.assertEqual(raw.count(b"\n"), 4)
         self.assertEqual(responses[0]["result"]["protocol_version"], protocol.PROTOCOL_VERSION)
         self.assertEqual(responses[0]["result"]["mineru_version"], ECHO_MINERU_VERSION)
-        self.assertIn("md", responses[0]["result"]["supported_formats"])
+        self.assertIn("markdown", responses[0]["result"]["supported_formats"])
         self.assertTrue(responses[0]["result"]["supported_formats"])
         health = responses[1]["result"]
         self.assertTrue(health["ok"])

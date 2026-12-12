@@ -11,7 +11,7 @@
 |---|---|---|---|---|---|---|---|
 | FR-01 | 知识库创建与副本隔离 | F-01 | A | C | `CreateKbRequest`、`KnowledgeBase`、`files/` 布局 | `scenarios/kb-create` | 待实现 |
 | FR-02 | 知识依据浏览/增删/打开/定位 | F-02 | C | A、D | `FileNode`、`fs_*`、`FileSystemService` | `scenarios/fs-browse`（样例数据：[fixtures](../tests/integration/fixtures/README.md)） | 待实现 |
-| FR-03 | 多格式解析、分块、索引（含 xlsx） | F-12 | C | B | `ParsedDocument`、`Chunker`、`FileKind` 矩阵 | `scenarios/parse-matrix`（样例与期望：[fixtures](../tests/integration/fixtures/README.md)） | 待实现 |
+| FR-03 | 多格式解析、分块、索引（含 xlsx） | F-12 | C | B | `ParsedDocument`、`Chunker`、`FileKind` 矩阵 | `scenarios/parse-matrix`（样例与期望：[fixtures](../tests/integration/fixtures/README.md)）+ `crates/pipeline/tests/sidecar_roundtrip.rs`（W1：txt/md/ipynb） | 待实现 |
 | FR-04 | 图片语义解析与以文搜图 | F-11 | C | B | `EmbeddingRecord`、`image` 块、`SourceLocation.image` | `scenarios/image-search`（样例：[fixtures](../tests/integration/fixtures/README.md)） | 待实现 |
 | FR-05 | 极简模式 | F-03 | B | D | `SearchRequest/Result/Hit`、`SourceLocation` | `scenarios/search-minimal` | 待实现 |
 | FR-06 | 总结模式（含降级） | F-04 | B | D | `SummaryResponse`、`Citation`、`degraded` | `scenarios/search-summary` | 待实现 |
