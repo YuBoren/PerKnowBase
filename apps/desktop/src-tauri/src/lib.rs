@@ -33,6 +33,12 @@ fn ensure_app_dirs(root: &std::path::Path) -> std::io::Result<()> {
             std::io::Error::new(error.kind(), format!("create {}: {error}", path.display()))
         })?;
     }
+    // 目录可能已存在但当前进程无写权限（例如受限终端/沙箱）；用探针文件验证真实可写性。
+    let probe = root.join(".write-probe");
+    std::fs::write(&probe, b"probe").map_err(|error| {
+        std::io::Error::new(error.kind(), format!("write {}: {error}", probe.display()))
+    })?;
+    let _ = std::fs::remove_file(&probe);
     Ok(())
 }
 

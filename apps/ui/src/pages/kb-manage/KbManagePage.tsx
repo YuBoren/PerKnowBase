@@ -4,7 +4,8 @@ import { useCallback, useEffect, useState } from "react";
 import { EmptyState } from "../../components/EmptyState";
 import { PageHeader } from "../../components/PageHeader";
 import { commands } from "../../lib/tauri-api";
-import type { AppError, KbSummary } from "../../lib/tauri-api";
+import type { AppError, KbOpDoneEvent, KbSummary } from "../../lib/tauri-api";
+import { useKbOpDone } from "../../features/kb-events/use-kb-op-done";
 import { useAppStore } from "../../lib/store/app-store";
 import { t } from "../../locales/zh-CN";
 
@@ -79,6 +80,26 @@ export function KbManagePage() {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  const handleOpDone = useCallback(
+    (event: KbOpDoneEvent) => {
+      if (event.status === "failed") {
+        setError(event.error);
+        setNotice(null);
+        return;
+      }
+      if (event.status === "partial_failed") {
+        setNotice("建库完成，但部分文件解析/索引失败；列表已刷新，可稍后重试该目录。");
+        void refresh();
+        return;
+      }
+      if (event.status === "succeeded") {
+        void refresh();
+      }
+    },
+    [refresh],
+  );
+  useKbOpDone(handleOpDone);
 
   async function handleCreate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
