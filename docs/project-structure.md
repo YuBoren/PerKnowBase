@@ -185,6 +185,8 @@ apps/desktop/
 
 规则：`commands/*.rs` 每个函数 ≤ 20 行；不允许出现循环、hash、解析、prompt 拼接；新增命令必须同步 `contracts/interface-contracts.md` §4 与生成 client。
 
+本地运行：先 `pnpm --dir apps/ui build`，再 `cargo run -p perknow-desktop`。若执行环境禁止写 `%APPDATA%`，debug 构建会把应用数据退回 `<cwd>/.tmp/appdata` 并打印 warning；也可显式设 `PERKNOW_APP_DATA`。WebView2 用户数据固定在 `<app_data>/webview2`，与 AppData 解耦。
+
 ### 4.2 `apps/ui`（React 19 + TS，D 主）
 
 **Phase-0 现状（2026-12-05，PD-02）**：壳已建立——Vite 6 + React 19 + hash 路由（启动/管理/浏览/检索/历史/设置）+ zustand 切片（按 tab 隔离，≤5）+ 共享组件 + 11 项 vitest 单测；`tauri.conf.json` 的 `frontendDist` 已指向 `../../ui/dist`，`placeholder-dist` 已删除。`lib/tauri-api` 的生成物随 PD-03 产出（见 DEC-20261205-28）。

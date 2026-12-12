@@ -20,6 +20,63 @@ use std::sync::Arc;
 use perknow_core::EventSink;
 use tauri::Manager;
 
+/// 创建应用数据目录及其子目录（幂等）。
+fn ensure_app_dirs(root: &std::path::Path) -> std::io::Result<()> {
+    for path in [
+        root.to_path_buf(),
+        root.join("kbs"),
+        root.join("logs"),
+        root.join("tmp"),
+    ] {
+        std::fs::create_dir_all(&path).map_err(|error| {
+            std::io::Error::new(error.kind(), format!("create {}: {error}", path.display()))
+        })?;
+    }
+    Ok(())
+}
+
+/// 解析默认 AppData；dev 下若当前执行环境禁止写 AppData，退回仓库/当前目录的 `.tmp/appdata`。
+fn resolve_default_app_data<R: tauri::Runtime>(
+    app: &tauri::App<R>,
+) -> Result<std::path::PathBuf, String> {
+    let default = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("cannot resolve app data directory: {error}"))?;
+    match ensure_app_dirs(&default) {
+        Ok(()) => Ok(default),
+        Err(error) => {
+            #[cfg(debug_assertions)]
+            {
+                let fallback = std::env::current_dir()
+                    .map_err(|cwd| format!("cannot resolve current directory: {cwd}"))?
+                    .join(".tmp")
+                    .join("appdata");
+                ensure_app_dirs(&fallback).map_err(|fallback_error| {
+                    format!(
+                        "cannot prepare app data {} ({error}); fallback {} also failed: {fallback_error}",
+                        default.display(),
+                        fallback.display()
+                    )
+                })?;
+                eprintln!(
+                    "warning: cannot write app data {} ({error}); using dev fallback {}",
+                    default.display(),
+                    fallback.display()
+                );
+                Ok(fallback)
+            }
+            #[cfg(not(debug_assertions))]
+            {
+                Err(format!(
+                    "cannot prepare app data {}: {error}",
+                    default.display()
+                ))
+            }
+        }
+    }
+}
+
 /// 启动 Tauri 应用（被 `main.rs` 调用）。
 pub fn run() {
     tauri::Builder::default()
@@ -28,12 +85,33 @@ pub fn run() {
             // 事件出口只在这里构造一次：其他层拿 `Arc<dyn EventSink>`（BAN-05）。
             let sink: Arc<dyn EventSink> =
                 Arc::new(events::TauriEventSink::new(app.handle().clone()));
-            let app_data = app
-                .path()
-                .app_data_dir()
-                .map_err(|error| format!("cannot resolve app data directory: {error}"))?;
-            let services = services::Services::new(sink, app_data)?;
+            let app_data = match std::env::var_os("PERKNOW_APP_DATA") {
+                Some(path) => {
+                    let path = std::path::PathBuf::from(path);
+                    ensure_app_dirs(&path).map_err(|error| {
+                        format!(
+                            "cannot prepare PERKNOW_APP_DATA {}: {error}",
+                            path.display()
+                        )
+                    })?;
+                    path
+                }
+                None => resolve_default_app_data(app)?,
+            };
+            let services = services::Services::new(sink, app_data.clone())?;
             app.manage(services);
+            let window_config = app
+                .config()
+                .app
+                .windows
+                .first()
+                .cloned()
+                .ok_or("missing main window config")?;
+            tauri::WebviewWindowBuilder::from_config(app.handle(), &window_config)
+                .map_err(|error| format!("cannot build window builder: {error}"))?
+                .data_directory(app_data.join("webview2"))
+                .build()
+                .map_err(|error| format!("cannot build main window: {error}"))?;
             Ok(())
         })
         // 命令注册的唯一位置：新增命令必须先改 contracts/interface-contracts.md §4

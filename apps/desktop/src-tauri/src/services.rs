@@ -35,10 +35,20 @@ impl AppPaths {
 
     /// 创建启动期需要的目录（幂等）。
     pub fn ensure_dirs(&self) -> std::io::Result<()> {
-        std::fs::create_dir_all(&self.app_data)?;
-        std::fs::create_dir_all(&self.storage_root)?;
-        std::fs::create_dir_all(self.app_data.join("logs"))?;
-        std::fs::create_dir_all(self.app_data.join("tmp"))?;
+        let dirs = [
+            self.app_data.clone(),
+            self.storage_root.clone(),
+            self.app_data.join("logs"),
+            self.app_data.join("tmp"),
+        ];
+        for dir in dirs {
+            std::fs::create_dir_all(&dir).map_err(|error| {
+                std::io::Error::new(
+                    error.kind(),
+                    format!("create directory {}: {error}", dir.display()),
+                )
+            })?;
+        }
         Ok(())
     }
 
