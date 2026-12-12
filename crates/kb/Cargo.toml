@@ -16,5 +16,8 @@ perknow-contracts = { workspace = true }
 perknow-core = { workspace = true }
 perknow-storage = { workspace = true }
 perknow-settings = { workspace = true }
+perknow-pipeline = { workspace = true }
+perknow-index = { workspace = true }
 async-trait = { workspace = true }
 serde_json = { workspace = true }
+tokio = { workspace = true }

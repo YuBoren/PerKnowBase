@@ -1,6 +1,6 @@
 # 接口契约（interface-contracts）
 
-> 版本：`contract_version = 0.1.1`　|　状态：**已补充方法语义（2026-12-06）**　|　owner：A（sidecar 段 C，检索/索引段 B）
+> 版本：`contract_version = 0.1.2`　|　状态：**已冻结（2026-12-12，W1 收尾）**　|　owner：A（sidecar 段 C，检索/索引段 B）
 > 本文件规定：模块间 Rust 接口、前端↔后端命令与事件、Rust↔Python sidecar 协议、错误码与关键时序。
 > 字段级定义在 `data-model.md`；分层与禁令在 `architecture-boundaries.md`。**本文件与 `data-model.md` 冲突时，以 `data-model.md` 的字段定义为准，并立即提 PR 修正本文件。**
 
@@ -164,7 +164,7 @@ pub trait MetadataRepo: Send + Sync {
     fn file_get(&self, kb_id: &str, rel_path: &str) -> Result<Option<FileNode>>;
     /// 删除文件/目录（FK 级联 `file_hash`/`chunk`）；返回删除的 `file_node` 行数；不存在返回 0。
     fn file_delete(&self, kb_id: &str, paths: &[String]) -> Result<usize>;
-    /// 只返回**直接子节点**（不递归）；目录在前、名称排序；`offset/limit` 作用于子节点。
+    /// 只返回**直接子节点**（不递归）；W1 按 `rel_path` 稳定排序，0.1.3 补 `FileNode.is_dir` 后改目录优先；`offset/limit` 作用于子节点。
     fn file_children(&self, kb_id: &str, rel_dir: &str, offset: u32, limit: u32) -> Result<Vec<FileNode>>;
     // 哈希
     /// 读文件级哈希；不存在返回 `None`。
@@ -246,16 +246,19 @@ pub trait DocumentParser: Send + Sync {
     async fn health(&self) -> Result<ParserHealth>;
 }
 pub trait Chunker: Send + Sync {
-    /// 纯函数、确定性：同一 `ParsedDocument + ChunkOptions` 必须产出完全一致的块（含 `source_location`）。
+    /// 纯函数、确定性：同一 `kb_id + ParsedDocument + ChunkOptions` 必须产出完全一致的块（含 `source_location`）；`chunk_id` 除外。
     /// 不读写磁盘/数据库；参数由调用方保证合法（无效输入视为实现缺陷，不引入新的错误码）。
-    fn chunk(&self, doc: &ParsedDocument, opts: &ChunkOptions) -> Result<Vec<DocumentChunk>>;
+    fn chunk(&self, kb_id: &str, doc: &ParsedDocument, opts: &ChunkOptions) -> Result<Vec<DocumentChunk>>;
 }
 #[async_trait]
 pub trait Embedder: Send + Sync {
-    /// 批量嵌入文本：输出与输入**等长、同序**；不写库；模型未就绪 → `MODEL_NOT_READY`，推理失败 → `EMBED_FAILED`。
-    async fn embed_texts(&self, texts: &[String]) -> Result<Vec<EmbeddingRecord>>;
-    /// 批量嵌入图片：输出与输入**等长、同序**；错误语义同 `embed_texts`。
-    async fn embed_images(&self, images: &[ImageRef]) -> Result<Vec<EmbeddingRecord>>;
+    /// 批量嵌入块：输出与输入**等长、同序**；`EmbeddedChunk { record, vector }` 同时给出记录与裸向量（`IndexItem.vector` 需要）。
+    /// 不写库；模型未就绪 → `MODEL_NOT_READY`，推理失败 → `EMBED_FAILED`。
+    async fn embed_chunks(&self, chunks: &[DocumentChunk]) -> Result<Vec<EmbeddedChunk>>;
+    /// 批量嵌入图片：输出与输入**等长、同序**；错误语义同 `embed_chunks`（W4 起由视觉塔支持）。
+    async fn embed_image_chunks(&self, images: &[ImageRef]) -> Result<Vec<EmbeddedChunk>>;
+    /// 查询文本向量（检索侧使用）；与 `embed_chunks` 使用同一模型与维度。
+    async fn embed_query(&self, text: &str) -> Result<Vec<f32>>;
     /// 当前模型维度（常量，不随请求变化）。
     fn dim(&self) -> u32;
     /// 当前模型标识（常量，与 `EmbeddingRecord.model_id` 一致）。
@@ -263,7 +266,8 @@ pub trait Embedder: Send + Sync {
 }
 ```
 
-- `Chunker` 必须**确定性**：同一 `ParsedDocument + ChunkOptions` 产出完全一致（用于 `content_hash` 去重与增量）。
+- `Chunker` 必须**确定性**：同一 `kb_id + ParsedDocument + ChunkOptions` 的块内容/定位/顺序完全一致（`chunk_id` 每次新生成，身份由 `content_hash` 保证）。
+- `Embedder` 的 `EmbeddedChunk` 是 **Rust 内部类型**（`data-model.md` §2.16）：`EmbeddingRecord` 保持契约字段不变，裸向量只用于 `IndexItem`，不落元数据库。
 - `ParsedDocument` 的 `cache_path` 必须命中解析缓存布局；命中缓存时不重新调 sidecar。
 
 ### 3.6 同步（C）
@@ -316,6 +320,7 @@ pub trait IndexService: Send + Sync {
 ```
 
 - 双写顺序：先 Qdrant upsert，再 Tantivy commit；任一失败标记 `index_status=stale` 并返回 `INDEX_UNAVAILABLE`（可重试），**不得**只写一半后报告成功。
+- **W1 临时边界**：`ensure_collection` 只建 Tantivy、`upsert` 只收 `vector=[]`，`search_vector`/`snapshot`/`restore` 返回 `INDEX_UNAVAILABLE`；Qdrant collection 与向量通道在 W2 按本条补齐（DEC-20261208-32）。
 - `search_vector`/`search_bm25` 只返回 `ScoredChunk{chunk_id, score, retriever}`，**不返回预览文本**；预览由 `MetadataRepo.chunk_get` 补齐（避免两套文本源）。
 
 ### 3.8 检索与 AI（B）
@@ -479,9 +484,12 @@ pub trait CommandRouter: Send + Sync {
 |---|---|---|
 | `initialize` | Rust→sidecar（请求） | `{protocol_version:"1.0", app_version, cache_root, log_level, max_parallel}`；返回 `{protocol_version, mineru_version, supported_formats[], device}`；版本不兼容返回 `-32001`（`app_code=PARSER_UNAVAILABLE`，**不可重试**，见 §6.3） |
 | `health` | Rust→sidecar | `{}` → `ParserHealth`（`data-model.md` §2.16：`ok/protocol_version/mineru_version/inflight/supported_formats[]` + 可选 `uptime_ms`；**没有 `visited`**） |
-| `parse_file` | Rust→sidecar | `{file_id, kb_id, rel_path, abs_path, format, cache_dir, options:{mode:"flash\|basic\|standard\|advanced", page_range?, keep_cache:true, ocr:false}}` → `ParsedDocument`（见 `data-model.md` §2.4）；`rel_path` 由 Rust 校验后传入，`abs_path` 必须位于 `files/` 副本根或待导入源目录内 |
-| `cancel` | Rust→sidecar | `{id:"<被取消的 parse_file id>"}` → `{cancelled:true}`；被取消请求返回 `-32002 CANCELLED` |
+| `parse_file` | Rust→sidecar | `{file_id, kb_id, rel_path, abs_path, format, cache_dir, options:{mode:"flash\|basic\|standard\|advanced", page_range?, keep_cache:true, ocr:false}}` → `ParsedDocument`（见 `data-model.md` §2.4）；`options.mode` ↔ Rust `ParseOptions.mineru_mode`、`options.keep_cache` ↔ `cache_enabled`（**领域类型不得直接序列化**）；`rel_path` 由 Rust 校验后传入，`abs_path` 必须位于 `files/` 副本根或待导入源目录内 |
+| `cancel` | Rust→sidecar | `{target_id:"<被取消的 parse_file 请求 id>"}` → `{cancelled:true}`；`target_id` 与信封 `id` 无关；被取消请求返回 `-32002 CANCELLED`（实现同时兼容旧名 `id`） |
 | `shutdown` | Rust→sidecar | `{}` → `{ok:true}` 后进程退出 |
+
+- `format` 固定为 `FileKind` 小写字面（`text|markdown|pdf|docx|html|csv|xlsx|json|notebook|code|image|other`）；扩展名→kind 的映射在 Rust 侧完成，`ParsedDocument.kind` 由 sidecar 原样回填。
+- W1 运行形态：sidecar 单进程单飞（`max_parallel` 只上报，排队在 Rust 侧）；`mineru_version` 在 W4 前上报 `unavailable`，`supported_formats` 只上报 native 能实际处理的 kind。
 
 ### 6.3 错误映射
 
@@ -498,6 +506,7 @@ pub trait CommandRouter: Send + Sync {
 | -32011 | `PARSE_UNSUPPORTED` | 格式不支持 |
 | -32012 | `PATH_NOT_FOUND` | 文件在调用时已被删除 |
 | -32099 | `INTERNAL` | sidecar 内部异常 |
+| -32600 / -32601 / -32602 / -32603 / -32700 | `INTERNAL` | 标准 JSON-RPC 错误；`data.reason` 分别标 `invalid_request`/`method_not_found`/`invalid_params`/`internal_error`/`parse_error`；-32700/-32600 由 Rust 重启 sidecar |
 
 ### 6.4 生命周期（A 实现进程管理，C 提供可执行入口）
 

@@ -1,0 +1,344 @@
+//! `SearchService` / `Retriever` 实现（W1：BM25 单路 + 降级规则）。
+//!
+//! 数据来源的分工（避免两套文本源，BAN-07）：
+//! - 命中集合与排序：`perknow-index` 的 BM25 结果（含 `rel_path`/`file_type`/`source_location`）；
+//! - 预览与块类型：元数据库 `chunk.content`（唯一正文来源）；
+//! - `index_version`：`kb_meta.index_version`，供前端发现陈旧。
+//!
+//! W1 未实现：向量通道（W2）、RRF 融合（W2）、PromptBuilder / LLM（W3）、历史写入（W2）。
+//! `filters` 在 W1 做**内存后过滤**（`file_types`/`rel_path_prefix`/`chunk_types`）；
+//! `mtime_after` 无索引字段可下推，返回 `FILTER_MTIME_UNSUPPORTED` 警告而不是静默忽略（见 F6）。
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use async_trait::async_trait;
+use perknow_contracts::{
+    AppError, AppResult, ErrorCode, HybridSpec, RetrievalStats, RetrieverScores, SearchFilters,
+    SearchHit, SearchMode, SearchOptions, SearchRequest, SearchResult, SearchScope, SearchWarning,
+    SummaryResponse,
+};
+use perknow_core::CancelToken;
+use perknow_index::Bm25Searcher;
+use perknow_storage::MetadataRepo;
+
+use crate::ports::{Retriever, SearchService};
+
+/// 查询串长度上限（`data-model.md` §2.7）。
+const MAX_QUERY_CHARS: usize = 500;
+/// `top_k` 允许范围（`data-model.md` §2.7）。
+const MAX_TOP_K: u32 = 50;
+/// 预览下限/上限（`contracts/schemas/app-settings.schema.json` 的 `display.preview_chars`）。
+const MIN_PREVIEW_CHARS: u32 = 80;
+const MAX_PREVIEW_CHARS: u32 = 2000;
+/// 单条命中最多返回的高亮区间数，防止预览里同词高频时把数组撑爆。
+const MAX_HIGHLIGHTS: usize = 32;
+/// RRF 权重和容差（`data-model.md` §2.7）。
+const WEIGHT_TOLERANCE: f32 = 1e-3;
+
+/// 检索服务实现。
+pub struct SearchServiceImpl<R: MetadataRepo> {
+    repo: Arc<R>,
+    index: Arc<dyn Bm25Searcher>,
+}
+
+impl<R: MetadataRepo> SearchServiceImpl<R> {
+    /// 构造：仓库用于预览与 `index_version`，索引用于 BM25。
+    pub fn new(repo: Arc<R>, index: Arc<dyn Bm25Searcher>) -> Self {
+        Self { repo, index }
+    }
+
+    /// 校验请求（`SEARCH_INVALID_REQUEST`），与命令层保持同一套约束。
+    fn validate(&self, req: &SearchRequest) -> AppResult<()> {
+        let query = req.query.trim();
+        if query.is_empty() || query.chars().count() > MAX_QUERY_CHARS {
+            return Err(invalid("query must be 1..=500 chars after trimming"));
+        }
+        if req.top_k == 0 || req.top_k > MAX_TOP_K {
+            return Err(invalid("top_k must be 1..=50"));
+        }
+        if matches!(req.scope, SearchScope::Global) {
+            return Err(invalid("global search is reserved for a later version"));
+        }
+        if let HybridSpec::Hybrid { weights, rrf_k } = &req.hybrid {
+            let sum = weights.bm25 + weights.vector;
+            if weights.bm25 < 0.0 || weights.vector < 0.0 || (sum - 1.0).abs() > WEIGHT_TOLERANCE {
+                return Err(invalid("hybrid weights must be >= 0 and sum to 1"));
+            }
+            if !(10..=200).contains(rrf_k) {
+                return Err(invalid("rrf_k must be within 10..=200"));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl<R: MetadataRepo> Retriever for SearchServiceImpl<R> {
+    fn retrieve(&self, req: &SearchRequest) -> AppResult<SearchResult> {
+        let started = Instant::now();
+        self.validate(req)?;
+
+        let mut warnings = Vec::new();
+        let mut degraded = false;
+
+        match &req.hybrid {
+            HybridSpec::Bm25Only => {}
+            HybridSpec::Hybrid { .. } => {
+                // W1 没有向量通道：按契约「向量不可用走单路」降级，而不是报错。
+                degraded = true;
+                warnings.push(SearchWarning {
+                    code: "VECTOR_CHANNEL_UNAVAILABLE".to_owned(),
+                    message: "vector retrieval is not enabled yet; this result is BM25 only"
+                        .to_owned(),
+                });
+            }
+            HybridSpec::VectorOnly => {
+                // 明确只要向量：不能偷偷返回 BM25，否则调用方会误判语义。
+                return Err(AppError::new(
+                    ErrorCode::IndexUnavailable,
+                    "vector retrieval is not enabled yet (W2)",
+                ));
+            }
+        }
+
+        // 过滤器：`mtime_after` 在 payload/Tantivy schema 里都没有字段（F6），
+        // 只能事后回查，W1 不做——但必须告诉调用方「这条没生效」，不能静默。
+        if req
+            .filters
+            .as_ref()
+            .map(|f| f.mtime_after.is_some())
+            .unwrap_or(false)
+        {
+            warnings.push(SearchWarning {
+                code: "FILTER_MTIME_UNSUPPORTED".to_owned(),
+                message:
+                    "mtime_after is not supported by the index yet; results are unfiltered by mtime"
+                        .to_owned(),
+            });
+        }
+
+        let hits = self
+            .index
+            .search_bm25_hits(&req.kb_id, req.query.trim(), req.top_k)?;
+        let candidates = hits.len() as u32;
+
+        let mut search_hits = Vec::with_capacity(hits.len());
+        for hit in hits {
+            // 索引可能比元数据库新/旧：拿不到块的命中直接跳过，避免返回空预览的假命中。
+            let Some(chunk) = self.repo.chunk_get(&req.kb_id, &hit.chunk_id)? else {
+                continue;
+            };
+            let (preview, preview_truncated) =
+                build_preview(&chunk.content, &req.options, &req.query);
+            let candidate = SearchHit {
+                chunk_id: hit.chunk_id,
+                file_id: hit.file_id,
+                rel_path: hit.rel_path,
+                file_type: hit.file_type,
+                // 定位符以元数据库为权威（索引里的可能是旧值）。
+                source_location: chunk.source_location,
+                highlight_ranges: highlight_ranges(&preview, &req.query),
+                preview,
+                preview_truncated,
+                score: hit.score,
+                // rank 在过滤之后再定，保证 0-based 连续（契约 §2.7）。
+                rank: 0,
+                retriever_scores: RetrieverScores {
+                    bm25: Some(hit.score),
+                    vector: None,
+                },
+                chunk_type: chunk.chunk_type,
+            };
+            if !passes_filters(&candidate, req.filters.as_ref()) {
+                continue;
+            }
+            let mut candidate = candidate;
+            candidate.rank = search_hits.len() as u32;
+            search_hits.push(candidate);
+        }
+
+        let meta = self.repo.kb_meta_get(&req.kb_id)?;
+        let Some(meta) = meta else {
+            // 契约 §1：`kb_id` 未注册 → `KB_NOT_FOUND`；不能拿 0 当「未知」糊过去。
+            return Err(AppError::new(
+                ErrorCode::KbNotFound,
+                "knowledge base is not registered",
+            ));
+        };
+
+        Ok(SearchResult {
+            request_id: req.request_id.clone(),
+            kb_id: req.kb_id.clone(),
+            mode: req.mode,
+            query: req.query.clone(),
+            retrieval: RetrievalStats {
+                bm25_candidates: candidates,
+                vector_candidates: 0,
+                fused: search_hits.len() as u32,
+                degraded,
+            },
+            hits: search_hits,
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            index_version: meta.index_version,
+            warnings,
+        })
+    }
+}
+
+#[async_trait]
+impl<R: MetadataRepo> SearchService for SearchServiceImpl<R> {
+    async fn search(&self, req: SearchRequest, cancel: CancelToken) -> AppResult<SearchResult> {
+        if cancel.is_cancelled() {
+            return Err(cancelled());
+        }
+        if !matches!(req.mode, SearchMode::Minimal) {
+            return Err(invalid("search_minimal requires mode=minimal"));
+        }
+        let result = self.retrieve(&req)?;
+        if cancel.is_cancelled() {
+            return Err(cancelled());
+        }
+        // 历史写入属 W2（HistoryService 尚未落地），此处不阻塞返回。
+        Ok(result)
+    }
+
+    async fn summarize(
+        &self,
+        _req: SearchRequest,
+        _cancel: CancelToken,
+    ) -> AppResult<SummaryResponse> {
+        Err(perknow_core::not_implemented("summarize (W3)"))
+    }
+
+    async fn build_prompt(
+        &self,
+        _req: SearchRequest,
+    ) -> AppResult<perknow_contracts::PromptPackage> {
+        Err(perknow_core::not_implemented("build_prompt (W3)"))
+    }
+
+    async fn cancel(&self, _request_id: &str) -> AppResult<()> {
+        // W1 检索是同步短任务，取消通过 `CancelToken` 在阶段边界生效；命令层幂等返回 Ok。
+        Ok(())
+    }
+}
+
+fn invalid(message: &'static str) -> AppError {
+    AppError::new(ErrorCode::SearchInvalidRequest, message)
+}
+
+/// 契约要求检索取消返回 `SEARCH_CANCELLED`（不是通用的 `CANCELLED`）。
+fn cancelled() -> AppError {
+    AppError::new(ErrorCode::SearchCancelled, "search cancelled")
+}
+
+/// W1 的过滤器只做能做的三件事；`mtime_after` 由调用方收到警告（见 §4.4.2 F6）。
+fn passes_filters(hit: &SearchHit, filters: Option<&SearchFilters>) -> bool {
+    let Some(filters) = filters else {
+        return true;
+    };
+    if !filters.file_types.is_empty() && !filters.file_types.contains(&hit.file_type) {
+        return false;
+    }
+    if !filters.chunk_types.is_empty() && !filters.chunk_types.contains(&hit.chunk_type) {
+        return false;
+    }
+    if let Some(prefix) = filters.rel_path_prefix.as_deref() {
+        if !hit.rel_path.starts_with(prefix) {
+            return false;
+        }
+    }
+    true
+}
+
+/// 预览：按 `preview_chars` 截断（字符边界安全），返回 `(预览, 是否截断)`。
+fn build_preview(content: &str, options: &SearchOptions, query: &str) -> (String, bool) {
+    if !options.include_preview {
+        // 契约要求：`include_preview=false` 时是空串，不得为 null。
+        return (String::new(), false);
+    }
+    let limit = options
+        .preview_chars
+        .clamp(MIN_PREVIEW_CHARS, MAX_PREVIEW_CHARS) as usize;
+    let total_chars = content.chars().count();
+    if total_chars <= limit {
+        return (content.to_owned(), false);
+    }
+
+    // 截断点尽量落在首个命中词上，让预览从命中处开始，而不是永远展示块首。
+    let offset = content
+        .find(query.trim())
+        .map(|byte_index| content[..byte_index].chars().count())
+        .filter(|char_index| *char_index > 0 && *char_index + limit <= total_chars)
+        .unwrap_or(0);
+    let preview: String = content.chars().skip(offset).take(limit).collect();
+    (preview, true)
+}
+
+/// 高亮区间：预览里查询串（及其空白分隔的词）出现的字节半开区间，最多 `MAX_HIGHLIGHTS` 个。
+///
+/// 只在 `preview` 上按**原串字节边界**扫描，不做整串 `to_lowercase()`：
+/// 小写化会让 `K`(U+212A)/`ẞ`(U+1E9E) 变短，拿小写串的偏移去切原串会 panic。
+fn highlight_ranges(preview: &str, query: &str) -> Vec<(u32, u32)> {
+    if preview.is_empty() {
+        return Vec::new();
+    }
+    let mut needles: Vec<String> = Vec::new();
+    let whole = query.trim().to_owned();
+    if !whole.is_empty() {
+        needles.push(whole);
+    }
+    for term in query.split_whitespace() {
+        if term.chars().count() > 1 && !needles.iter().any(|existing| existing == term) {
+            needles.push(term.to_owned());
+        }
+    }
+
+    let mut ranges: Vec<(u32, u32)> = Vec::new();
+    for needle in needles {
+        for (start, end) in find_all_ascii_case_insensitive(preview, &needle) {
+            if ranges.len() >= MAX_HIGHLIGHTS {
+                break;
+            }
+            ranges.push((start as u32, end as u32));
+        }
+    }
+    ranges.sort_unstable();
+    ranges.dedup();
+    ranges.truncate(MAX_HIGHLIGHTS);
+    ranges
+}
+
+/// 在 `haystack` 上找 `needle` 的所有出现；ASCII 忽略大小写，其余按字节精确匹配。
+///
+/// 返回的偏移一定同时是 `haystack` 的字符边界（候选切片本身就是按边界取得的）。
+fn find_all_ascii_case_insensitive(haystack: &str, needle: &str) -> Vec<(usize, usize)> {
+    let mut found = Vec::new();
+    if needle.is_empty() {
+        return found;
+    }
+    let needle_chars: Vec<char> = needle.chars().collect();
+    let needle_bytes = needle.len();
+    if needle_bytes > haystack.len() {
+        return found;
+    }
+
+    for (start, _) in haystack.char_indices() {
+        let end = start + needle_bytes;
+        if end > haystack.len() || !haystack.is_char_boundary(end) {
+            continue;
+        }
+        let candidate = &haystack[start..end];
+        if candidate.chars().count() != needle_chars.len() {
+            continue;
+        }
+        if candidate
+            .chars()
+            .zip(needle_chars.iter())
+            .all(|(left, right)| left.eq_ignore_ascii_case(right))
+        {
+            found.push((start, end));
+        }
+    }
+    found
+}

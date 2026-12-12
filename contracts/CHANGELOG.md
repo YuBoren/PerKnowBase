@@ -3,12 +3,20 @@
 > 记录 `contract_version` 变化；每次变更只在顶部新增一条（版本、日期、级别、影响面、DEC），不在此重述字段。
 > 版本号须与 `README.md` 顶部、`crates/contracts/src/version.rs`、生成的 `lib/tauri-api/version.ts` 一致。
 
+## [0.1.2] - 2026-12-12 - MINOR（W1 收尾：管线/索引端口与 sidecar 字段对齐）
+
+- `interface-contracts.md` §3.5：`Chunker::chunk` 增 `kb_id`；`Embedder` 改为 `embed_chunks`/`embed_image_chunks`/`embed_query`，返回 `EmbeddedChunk{record, vector}`（DEC-20261211-32）。
+- `interface-contracts.md` §6.2/§6.3：明确 `options.mode/keep_cache` 映射、`cancel.target_id`、标准 JSON-RPC 错误码与 `format` 小写字面（DEC-20261211-33）。
+- `data-model.md` §2.16：登记 `EmbeddedChunk`、`Bm25Searcher`/`Bm25Hit`；Tantivy `content` 的 jieba 在 W1 为硬依赖（降级分支 W2）。
+- `interface-contracts.md` §3.7：写明 W1 仅 Tantivy/BM25、Qdrant 与向量通道 W2（DEC-20261208-32）。
+- **无 DTO、表结构、命令、事件变化**；`contract_version` 0.1.1 → 0.1.2，TS 仅重生成 `version.ts`。
+
 ## [0.1.1] - 2026-12-06 - MINOR（方法级行为语义补充）
 
 - `interface-contracts.md`：新增 §3.0 共通语义，并为 `KnowledgeBaseService`、`SettingsService`、`MetadataRepo`、`FileSystemService`、`DocumentParser`/`Chunker`/`Embedder`、`SyncService`、`IndexService`、`SearchService`/`Retriever`/`PromptBuilder`/`LlmGateway`/`HistoryService` 的每个方法补注释（前置、行为、错误、并发/幂等、返回值）。
 - **无签名、DTO、表结构、命令或事件变化**；目的仅是消除“同一方法各自解释”的空间（DEC-20261206-30）。
 - 同步：`README.md` 状态、`crates/contracts/src/version.rs`、生成 `lib/tauri-api/version.ts` 均为 `0.1.1`。
-- **不含** 0.1.0 冻结时留待的契约增量（历史遗留项顺延到 `0.1.2`）。
+- **不含** 0.1.0 冻结时留待的契约增量（按主题顺延到 `0.1.2`/`0.1.3`）。
 
 ## [0.1.0] - 2026-12-05 - **已冻结**
 

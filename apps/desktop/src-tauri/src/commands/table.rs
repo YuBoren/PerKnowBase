@@ -59,7 +59,7 @@ pub const COMMANDS: [CommandSpec; 39] = [
     spec("fs_open", Owner::C, Status::Pending),
     spec("fs_reveal", Owner::C, Status::Pending),
     spec("fs_refresh", Owner::C, Status::Pending),
-    spec("search_minimal", Owner::B, Status::Pending),
+    spec("search_minimal", Owner::B, Status::Implemented),
     spec("search_summary", Owner::B, Status::Pending),
     spec("search_test", Owner::B, Status::Pending),
     spec("search_cancel", Owner::B, Status::Pending),

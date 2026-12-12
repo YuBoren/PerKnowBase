@@ -7,7 +7,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use perknow_core::EventSink;
+use perknow_index::{IndexService, IndexStore};
 use perknow_kb::KbServiceImpl;
+use perknow_pipeline::{
+    Chunker, DocumentParser, ParserConfig, RecursiveChunker, SidecarConfig, SidecarParser,
+};
 use perknow_settings::SettingsServiceImpl;
 use perknow_storage::{AppRepo, SqliteAppRepo};
 
@@ -44,12 +48,28 @@ impl AppPaths {
     }
 }
 
+/// W1 sidecar 配置：优先环境变量；开发态回退到仓库内 `python/parsers/src`。
+fn sidecar_config(paths: &AppPaths) -> SidecarConfig {
+    let python_path = std::env::var_os("PERKNOW_PARSERS_PYTHONPATH")
+        .map(PathBuf::from)
+        .or_else(|| {
+            let path =
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../python/parsers/src");
+            path.is_dir().then_some(path)
+        });
+    let mut config = SidecarConfig::development(python_path);
+    config.cache_root = Some(paths.app_data.join("tmp"));
+    config
+}
+
 /// 命令层共享的服务集合（由 `setup` 创建并 `manage` 进 Tauri）。
 pub struct Services {
     /// 知识库服务。
     pub kb: Arc<KbServiceImpl>,
     /// 设置服务。
     pub settings: Arc<SettingsServiceImpl>,
+    /// 索引/检索（W1：BM25；W2 加 Qdrant）。
+    pub index: Arc<IndexStore>,
     /// 路径。
     pub paths: AppPaths,
 }
@@ -71,15 +91,26 @@ impl Services {
             paths.storage_root.clone(),
             event_sink.clone(),
         ));
-        let kb = Arc::new(KbServiceImpl::new(
-            repo,
-            settings.clone(),
-            event_sink,
+        let index = Arc::new(IndexStore::new(&paths.app_data));
+        let parser: Arc<dyn DocumentParser> = Arc::new(SidecarParser::new(ParserConfig::new(
+            sidecar_config(&paths),
             paths.storage_root.clone(),
-        ));
+        )));
+        let chunker: Arc<dyn Chunker> = Arc::new(RecursiveChunker);
+        let index_service: Arc<dyn IndexService> = index.clone();
+        let kb = Arc::new(
+            KbServiceImpl::new(
+                repo,
+                settings.clone(),
+                event_sink,
+                paths.storage_root.clone(),
+            )
+            .with_ingest(parser, chunker, index_service),
+        );
         Ok(Self {
             kb,
             settings,
+            index,
             paths,
         })
     }

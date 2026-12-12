@@ -5,7 +5,7 @@
 //! `scripts/validate-contracts.ps1` 校验前三处（生成物由 D 的 `scripts/gen-types` 校验）。
 
 /// 契约版本 `MAJOR.MINOR.PATCH`（与软件版本无关）。
-pub const CONTRACT_VERSION: &str = "0.1.1";
+pub const CONTRACT_VERSION: &str = "0.1.2";
 
 /// SQLite `schema_version`：`crates/storage/migrations/` 已执行脚本的最高版本。
 pub const SCHEMA_VERSION: u32 = 1;

@@ -1,0 +1,34 @@
+//! 检索服务端口（`contracts/interface-contracts.md` §3.8）。
+//!
+//! `SearchService` 是 UI 唯一入口；`Retriever` 是纯检索（不写历史、不发事件），
+//! 供 `SearchService` 与测试复用。改动签名必须走契约变更（0.1.x）。
+
+use async_trait::async_trait;
+use perknow_contracts::{AppResult, SearchRequest, SearchResult, SummaryResponse};
+use perknow_core::CancelToken;
+
+/// 检索服务：三模式的编排入口。
+#[async_trait]
+pub trait SearchService: Send + Sync {
+    /// 极简模式：混合检索 → 取预览 → `SearchResult`；不调 LLM。
+    /// 成功后异步写历史（失败不影响返回）；取消返回 `SEARCH_CANCELLED`。
+    async fn search(&self, req: SearchRequest, cancel: CancelToken) -> AppResult<SearchResult>;
+    /// 总结模式：检索 → PromptBuilder → LlmGateway → 校验引用 → `SummaryResponse`。
+    /// 未配置/调用失败时降级（`degraded=true` + 拼接上下文），错误进 `warnings`。
+    async fn summarize(
+        &self,
+        req: SearchRequest,
+        cancel: CancelToken,
+    ) -> AppResult<SummaryResponse>;
+    /// 测试模式：检索 → PromptBuilder → `PromptPackage`；**不调 LLM**。
+    async fn build_prompt(&self, req: SearchRequest)
+        -> AppResult<perknow_contracts::PromptPackage>;
+    /// 取消进行中的检索请求（幂等）；未知/已完成 id 返回 `Ok`。
+    async fn cancel(&self, request_id: &str) -> AppResult<()>;
+}
+
+/// 纯检索：BM25 + Vector + RRF，返回带 `index_version` 的结果；不写历史、不发事件。
+pub trait Retriever: Send + Sync {
+    /// 执行一次检索。
+    fn retrieve(&self, req: &SearchRequest) -> AppResult<SearchResult>;
+}

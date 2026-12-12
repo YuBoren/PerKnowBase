@@ -1,11 +1,11 @@
 //! `KnowledgeBaseService` 实现（`contracts/interface-contracts.md` §3.1）。
 //!
 //! Phase-1 / W1 范围：
-//! - 已实现：`list` / `create`（后台复制 → 建库 → 注册 → 事件）/ `open` / `close` / `switch` /
-//!   `delete`（后台删副本 + 注册表）。
+//! - 已实现：`list` / `create`（后台复制 → 建库 → 注册 → 解析/分块/BM25 索引 → 事件）/ `open` /
+//!   `close` / `switch` / `delete`（后台删副本 + 注册表）。
 //! - `create`/`delete` 是长任务（§1.3）：**立即返回 `OperationHandle`**，工作在线程里做，结束时发
-//!   `kb://op-done`（成功或失败）。完成前不写注册表，失败只留/清理 `.tmp`。
-//! - 解析/分块/嵌入/索引的编排由 C/B 在 W1 后半段接入（STATUS W1-A4）；`file_node` 由 `fs` 落地时填充。
+//!   `kb://op-done`（成功/部分失败/失败）。完成前不写注册表，失败只留/清理 `.tmp`。
+//! - `create` 的入库由 `ingest.rs` 编排；未装配解析器时退化为“复制/建库/注册”（测试与只读场景）。
 //! - 未实现：`import`/`export`（W2）、`merge`/`rebuild`（W3）、`exclude_globs`（随解析管线）。
 //! - 未做：`locks/kb.lock` 文件锁（需要 flock 能力，见 STATUS §5）。
 
@@ -22,8 +22,12 @@ use perknow_contracts::{
 use perknow_core::{
     io_error, new_kb_id, new_op_id, now_ms, now_rfc3339_ms, to_rfc3339_ms, EventSink,
 };
+use perknow_index::IndexService;
+use perknow_pipeline::{Chunker, DocumentParser};
 use perknow_settings::{default_kb_settings, SettingsService, APP_VERSION};
 use perknow_storage::{AppRepo, MetadataRepo, SqliteKbRepo};
+
+use crate::ingest::ingest_files;
 
 /// 知识库服务端口（`contracts/interface-contracts.md` §3.1）。
 #[async_trait]
@@ -54,9 +58,19 @@ pub trait KnowledgeBaseService: Send + Sync {
 
 struct OpenedKb {
     knowledge_base: KnowledgeBase,
-    /// 保持连接存活；W1 还没有调用方（检索/同步在 W2 接入），先作为“已打开”的能力持有。
-    #[allow(dead_code)]
-    repo: SqliteKbRepo,
+    /// 保持连接存活；检索（W1-B3）与同步（W2）通过 `current_repo` 共享同一连接。
+    repo: Arc<SqliteKbRepo>,
+}
+
+/// 建库后的解析/分块/索引依赖（W1-A4）；未装配时 `create` 只做复制/建库/注册。
+#[derive(Clone)]
+pub struct IngestDeps {
+    /// 文档解析器（C）。
+    pub parser: Arc<dyn DocumentParser>,
+    /// 分块器（C）。
+    pub chunker: Arc<dyn Chunker>,
+    /// 索引服务（B）。
+    pub index: Arc<dyn IndexService>,
 }
 
 /// 知识库服务实现。
@@ -66,6 +80,7 @@ pub struct KbServiceImpl {
     events: Arc<dyn EventSink>,
     storage_root: PathBuf,
     opened: Mutex<Option<OpenedKb>>,
+    ingest: Option<Arc<IngestDeps>>,
 }
 
 impl KbServiceImpl {
@@ -82,15 +97,39 @@ impl KbServiceImpl {
             events,
             storage_root,
             opened: Mutex::new(None),
+            ingest: None,
         }
     }
 
-    /// 当前打开的知识库（供 W2 起检索/同步编排读取）。
+    /// 装配解析/分块/索引（W1-A4）；不装配时 `create` 只复制/建库/注册。
+    pub fn with_ingest(
+        mut self,
+        parser: Arc<dyn DocumentParser>,
+        chunker: Arc<dyn Chunker>,
+        index: Arc<dyn IndexService>,
+    ) -> Self {
+        self.ingest = Some(Arc::new(IngestDeps {
+            parser,
+            chunker,
+            index,
+        }));
+        self
+    }
+
+    /// 当前打开的知识库（供检索/同步编排读取）。
     pub fn current(&self) -> Option<KnowledgeBase> {
         self.opened
             .lock()
             .ok()
             .and_then(|guard| guard.as_ref().map(|opened| opened.knowledge_base.clone()))
+    }
+
+    /// 当前打开库的元数据连接（只读/受控写；供 W1 检索命令复用）。
+    pub fn current_repo(&self) -> Option<Arc<SqliteKbRepo>> {
+        self.opened
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(|opened| Arc::clone(&opened.repo)))
     }
 
     fn take_opened(&self) -> Option<OpenedKb> {
@@ -138,7 +177,7 @@ impl KbServiceImpl {
         self.app.registry_touch_opened(kb_id)?;
         self.store_opened(OpenedKb {
             knowledge_base: knowledge_base.clone(),
-            repo,
+            repo: Arc::new(repo),
         });
         self.emit_kb_changed(kb_id, KbChangeKind::Meta);
         Ok(knowledge_base)
@@ -200,6 +239,7 @@ impl KnowledgeBaseService for KbServiceImpl {
         let app = self.app.clone();
         let events = self.events.clone();
         let storage_root = self.storage_root.clone();
+        let ingest = self.ingest.clone();
         let worker_name = name.clone();
         let worker_kb_id = kb_id.clone();
         let worker_op_id = op_id.clone();
@@ -215,15 +255,53 @@ impl KnowledgeBaseService for KbServiceImpl {
             );
             match outcome {
                 Ok((copied_files, copied_bytes)) => {
+                    let mut status = OpStatus::Succeeded;
+                    let mut result = serde_json::json!({
+                        "files": copied_files,
+                        "bytes": copied_bytes,
+                    });
+                    if let Some(ingest) = ingest.as_ref() {
+                        let root = storage_root.join(&worker_kb_id);
+                        let runtime = tokio::runtime::Builder::new_current_thread()
+                            .enable_all()
+                            .build();
+                        match runtime {
+                            Ok(runtime) => {
+                                let summary = runtime.block_on(ingest_files(
+                                    &worker_kb_id,
+                                    &root,
+                                    ingest.parser.as_ref(),
+                                    ingest.chunker.as_ref(),
+                                    ingest.index.as_ref(),
+                                ));
+                                match summary {
+                                    Ok(summary) => {
+                                        if summary.failed > 0 {
+                                            status = OpStatus::PartialFailed;
+                                        }
+                                        result["indexed"] = serde_json::json!(summary.indexed);
+                                        result["skipped"] = serde_json::json!(summary.skipped);
+                                        result["failed"] = serde_json::json!(summary.failed);
+                                    }
+                                    Err(error) => {
+                                        status = OpStatus::PartialFailed;
+                                        result["indexing_error"] = serde_json::json!(error.message);
+                                    }
+                                }
+                            }
+                            Err(error) => {
+                                status = OpStatus::PartialFailed;
+                                result["indexing_error"] =
+                                    serde_json::json!(format!("runtime: {error}"));
+                            }
+                        }
+                    }
                     events.emit(Event::kb_op_done(&KbOpDoneEvent {
                         op_id: worker_op_id,
                         kb_id: worker_kb_id.clone(),
                         kind: OpKind::KbCreate,
-                        status: OpStatus::Succeeded,
-                        result: Some(serde_json::json!({
-                            "files": copied_files,
-                            "bytes": copied_bytes,
-                        })),
+                        status,
+                        result: Some(result),
                         error: None,
                     }));
                     events.emit(Event::kb_changed(&KbChangedEvent {

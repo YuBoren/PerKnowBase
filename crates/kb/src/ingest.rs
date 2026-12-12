@@ -1,0 +1,396 @@
+//! W1 建库后的解析/分块/索引编排（`interface-contracts.md` §7.1 的前半段）。
+//!
+//! 范围：把 `<root>/files/` 下的文件写成 `file_node`，调用 C 的 `DocumentParser`/`Chunker`
+//! 产出块，再交 B 的 `IndexService` 建 BM25 索引。W1 只走文本通道（`vector=[]`）；
+//! 嵌入/向量通道、缓存复用、并发上限与取消点随 W2 的同步任务补齐。
+//!
+//! 失败口径：单个文件失败不中止整库；写 `file_node.error` 并计入 `failed`，其余文件继续。
+
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+use perknow_contracts::{
+    AppError, AppResult, ChunkOptions, ChunkStrategy, FileError, FileKind, FileNode, FileRef,
+    IndexItem, IndexStatus, MineruMode, ParseOptions, ParseStatus,
+};
+use perknow_core::{
+    io_error, new_file_id, now_ms, now_rfc3339_ms, sha256_file, to_rfc3339_ms, CancelToken,
+};
+use perknow_index::IndexService;
+use perknow_pipeline::{extension_of, kind_from_extension, Chunker, DocumentParser};
+use perknow_storage::{MetadataRepo, SqliteKbRepo};
+
+/// 一次建库入库的统计。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct IngestSummary {
+    /// 已写入索引的文件数。
+    pub indexed: u32,
+    /// 解析/分块/索引失败的文件数。
+    pub failed: u32,
+    /// 类型不支持、跳过的文件数。
+    pub skipped: u32,
+}
+
+/// 入库：写 `file_node` → 解析 → 分块 → BM25 索引。
+///
+/// `root` 是最终库目录（含 `files/` 与 `kb.sqlite3`）；调用方保证建库已完成注册。
+pub async fn ingest_files(
+    kb_id: &str,
+    root: &Path,
+    parser: &dyn DocumentParser,
+    chunker: &dyn Chunker,
+    index: &dyn IndexService,
+) -> AppResult<IngestSummary> {
+    let repo = SqliteKbRepo::open(kb_id, &root.join("kb.sqlite3"))?;
+    let settings = repo.settings_get()?;
+    let files_root = root.join("files");
+    let mut files = Vec::new();
+    collect_files(&files_root, &files_root, &mut files)?;
+
+    let mut summary = IngestSummary::default();
+    for (rel_path, abs_path) in files {
+        match ingest_one(
+            kb_id, &repo, parser, chunker, index, &settings, &rel_path, &abs_path,
+        )
+        .await
+        {
+            Ok(FileOutcome::Indexed) => summary.indexed += 1,
+            Ok(FileOutcome::Skipped) => summary.skipped += 1,
+            Ok(FileOutcome::Failed) => summary.failed += 1,
+            Err(error) => {
+                // 单文件的基础状态写入失败（如 SQLite 错）仍不中止整库，计失败并继续。
+                summary.failed += 1;
+                let _ = error;
+            }
+        }
+    }
+
+    if summary.indexed > 0 {
+        repo.kb_meta_incr_index_version(kb_id)?;
+    }
+    Ok(summary)
+}
+
+/// 单文件结果。
+enum FileOutcome {
+    Indexed,
+    Skipped,
+    Failed,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn ingest_one(
+    kb_id: &str,
+    repo: &SqliteKbRepo,
+    parser: &dyn DocumentParser,
+    chunker: &dyn Chunker,
+    index: &dyn IndexService,
+    settings: &perknow_contracts::KbSettings,
+    rel_path: &str,
+    abs_path: &Path,
+) -> AppResult<FileOutcome> {
+    let metadata =
+        std::fs::metadata(abs_path).map_err(|error| io_error("read file metadata", &error))?;
+    let ext = extension_of(rel_path);
+    let kind = ext
+        .as_deref()
+        .and_then(kind_from_extension)
+        .unwrap_or(FileKind::Other);
+    let content_hash = sha256_file(abs_path).map_err(|error| io_error("hash file", &error))?;
+    let file_id = new_file_id();
+    let now = now_rfc3339_ms();
+    let mut node = FileNode {
+        file_id: file_id.clone(),
+        kb_id: kb_id.to_owned(),
+        parent_id: None,
+        rel_path: rel_path.to_owned(),
+        name: rel_path.rsplit('/').next().unwrap_or(rel_path).to_owned(),
+        kind,
+        ext: ext.clone(),
+        size: metadata.len(),
+        mtime: mtime_rfc3339(&metadata),
+        content_hash: Some(content_hash.clone()),
+        parse_status: ParseStatus::Pending,
+        index_status: IndexStatus::Pending,
+        error: None,
+        metadata: None,
+        created_at: now.clone(),
+        updated_at: now.clone(),
+    };
+    repo.file_upsert(std::slice::from_ref(&node))?;
+
+    if !parser.supports(kind, ext.as_deref().unwrap_or("")) {
+        node.parse_status = ParseStatus::Unsupported;
+        node.index_status = IndexStatus::Pending;
+        node.updated_at = now_rfc3339_ms();
+        repo.file_upsert(std::slice::from_ref(&node))?;
+        return Ok(FileOutcome::Skipped);
+    }
+
+    let file = FileRef {
+        kb_id: kb_id.to_owned(),
+        file_id: file_id.clone(),
+        rel_path: rel_path.to_owned(),
+        abs_path: abs_path.to_string_lossy().to_string(),
+        kind,
+        size: metadata.len(),
+        content_hash: Some(content_hash),
+    };
+    let document = match parser
+        .parse(file, parse_options(settings), CancelToken::new())
+        .await
+    {
+        Ok(document) => document,
+        Err(error) => {
+            mark_failed(repo, &mut node, error)?;
+            return Ok(FileOutcome::Failed);
+        }
+    };
+
+    let chunks = match chunker.chunk(kb_id, &document, &chunk_options(settings)) {
+        Ok(chunks) => chunks,
+        Err(error) => {
+            mark_failed(repo, &mut node, error)?;
+            return Ok(FileOutcome::Failed);
+        }
+    };
+    if let Err(error) = repo.chunk_replace_file(kb_id, &file_id, &chunks) {
+        mark_failed(repo, &mut node, error)?;
+        return Ok(FileOutcome::Failed);
+    }
+
+    let items: Vec<IndexItem> = chunks
+        .iter()
+        .map(|chunk| IndexItem {
+            chunk_id: chunk.chunk_id.clone(),
+            kb_id: kb_id.to_owned(),
+            file_id: file_id.clone(),
+            rel_path: rel_path.to_owned(),
+            file_type: kind,
+            chunk_type: chunk.chunk_type,
+            content: chunk.content.clone(),
+            content_hash: chunk.content_hash.clone(),
+            model_id: settings.embedding.model_id.clone(),
+            seq: chunk.seq,
+            source_location: chunk.source_location.clone(),
+            vector: Vec::new(),
+        })
+        .collect();
+    if let Err(error) = index.upsert(kb_id, &items).await {
+        mark_failed(repo, &mut node, error)?;
+        return Ok(FileOutcome::Failed);
+    }
+
+    node.parse_status = ParseStatus::Parsed;
+    node.index_status = IndexStatus::Indexed;
+    node.error = None;
+    node.updated_at = now_rfc3339_ms();
+    repo.file_upsert(std::slice::from_ref(&node))?;
+    Ok(FileOutcome::Indexed)
+}
+
+fn mark_failed(repo: &SqliteKbRepo, node: &mut FileNode, error: AppError) -> AppResult<()> {
+    node.parse_status = ParseStatus::Failed;
+    node.index_status = IndexStatus::Failed;
+    node.error = Some(FileError {
+        code: error.code.as_str().to_owned(),
+        message: error.message.clone(),
+    });
+    node.updated_at = now_rfc3339_ms();
+    repo.file_upsert(std::slice::from_ref(node))?;
+    Ok(())
+}
+
+fn parse_options(settings: &perknow_contracts::KbSettings) -> ParseOptions {
+    ParseOptions {
+        mineru_mode: match settings.parse.mineru_mode {
+            MineruMode::Flash => "flash",
+            MineruMode::Basic => "basic",
+            MineruMode::Standard => "standard",
+            MineruMode::Advanced => "advanced",
+        }
+        .to_owned(),
+        cache_enabled: settings.parse.cache_enabled,
+        ocr: false,
+        page_range: None,
+    }
+}
+
+fn chunk_options(settings: &perknow_contracts::KbSettings) -> ChunkOptions {
+    ChunkOptions {
+        strategy: match settings.chunk.strategy {
+            ChunkStrategy::Recursive => "recursive",
+            ChunkStrategy::Semantic => "semantic",
+            ChunkStrategy::ParentChild => "parent_child",
+            ChunkStrategy::Ast => "ast",
+        }
+        .to_owned(),
+        max_chars: settings.chunk.max_chars,
+        overlap_chars: settings.chunk.overlap_chars,
+        code_aware: settings.chunk.code_aware,
+    }
+}
+
+fn mtime_rfc3339(metadata: &std::fs::Metadata) -> String {
+    let millis = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or_else(now_ms);
+    to_rfc3339_ms(millis)
+}
+
+fn collect_files(root: &Path, base: &Path, out: &mut Vec<(String, PathBuf)>) -> AppResult<()> {
+    let entries =
+        std::fs::read_dir(root).map_err(|error| io_error("read files directory", &error))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| io_error("read files entry", &error))?;
+        let file_type = entry
+            .file_type()
+            .map_err(|error| io_error("inspect files entry", &error))?;
+        let path = entry.path();
+        if file_type.is_dir() {
+            collect_files(&path, base, out)?;
+        } else if file_type.is_file() {
+            let relative = path
+                .strip_prefix(base)
+                .map_err(|_| perknow_core::internal_error("files path escaped root"))?;
+            let rel_path = relative.to_string_lossy().replace('\\', "/");
+            out.push((rel_path, path));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+    use perknow_contracts::{
+        Block, BlockType, KbMetaRow, KbStatus, ParsedDocument, ParserHealth, ParserInfo,
+        SourceLocation, CONTRACT_VERSION,
+    };
+    use perknow_index::{Bm25Searcher, IndexStore};
+    use perknow_pipeline::RecursiveChunker;
+    use perknow_settings::{default_app_settings, default_kb_settings, APP_VERSION};
+
+    struct FakeParser;
+
+    #[async_trait]
+    impl DocumentParser for FakeParser {
+        async fn parse(
+            &self,
+            file: FileRef,
+            _opts: ParseOptions,
+            _cancel: CancelToken,
+        ) -> AppResult<ParsedDocument> {
+            Ok(ParsedDocument {
+                file_id: file.file_id,
+                rel_path: file.rel_path,
+                kind: file.kind,
+                parser: ParserInfo {
+                    name: "fake".to_owned(),
+                    version: "1".to_owned(),
+                    mode: "raw".to_owned(),
+                },
+                blocks: vec![Block {
+                    block_id: "b0".to_owned(),
+                    order: 0,
+                    block_type: BlockType::Text,
+                    text: Some("hello world".to_owned()),
+                    source_location: SourceLocation::Text {
+                        line_start: 1,
+                        line_end: 1,
+                        col_start: 0,
+                        col_end: 0,
+                    },
+                    level: None,
+                    table: None,
+                    image: None,
+                    metadata: None,
+                }],
+                warnings: Vec::new(),
+                page_count: None,
+                cache_path: None,
+                parsed_at: perknow_core::now_rfc3339_ms(),
+                elapsed_ms: 0,
+            })
+        }
+
+        fn supports(&self, kind: FileKind, _ext: &str) -> bool {
+            kind == FileKind::Markdown
+        }
+
+        async fn health(&self) -> AppResult<ParserHealth> {
+            Err(AppError::new(
+                perknow_contracts::ErrorCode::ParserUnavailable,
+                "fake parser is not a process",
+            ))
+        }
+    }
+
+    fn temp_root() -> PathBuf {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tmp")
+            .join(format!("ingest-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("files")).expect("create test root");
+        root
+    }
+
+    #[tokio::test]
+    async fn files_are_parsed_chunked_and_indexed() {
+        let root = temp_root();
+        let kb_id = "kb-test";
+        let settings = default_kb_settings(&default_app_settings(&root));
+        let repo = SqliteKbRepo::open(kb_id, &root.join("kb.sqlite3")).expect("open repo");
+        repo.meta_put(&KbMetaRow {
+            kb_id: kb_id.to_owned(),
+            name: "test".to_owned(),
+            root_dir: root.to_string_lossy().to_string(),
+            status: KbStatus::Ready,
+            created_at: now_ms(),
+            updated_at: now_ms(),
+            schema_version: 1,
+            contract_version: CONTRACT_VERSION.to_owned(),
+            app_version: APP_VERSION.to_owned(),
+            index_version: 0,
+            vector_model: settings.embedding.model_id.clone(),
+            vector_dim: settings.embedding.dim,
+            settings_snapshot: settings.clone(),
+            stats_files: 0,
+            stats_chunks: 0,
+            stats_vectors: 0,
+            stats_failed: 0,
+        })
+        .expect("put meta");
+        repo.settings_put(&settings).expect("put settings");
+        std::fs::write(root.join("files/note.md"), "# hello\n\nworld\n").expect("write file");
+
+        let index = IndexStore::bm25_only(root.join("tantivy"));
+        let parser = FakeParser;
+        let chunker = RecursiveChunker;
+        let summary = ingest_files(kb_id, &root, &parser, &chunker, &index)
+            .await
+            .expect("ingest");
+        assert_eq!(summary.indexed, 1);
+        assert_eq!(summary.failed, 0);
+        let node = repo
+            .file_get(kb_id, "note.md")
+            .expect("read file node")
+            .expect("file node exists");
+        assert_eq!(node.parse_status, ParseStatus::Parsed);
+        assert_eq!(node.index_status, IndexStatus::Indexed);
+        assert_eq!(
+            repo.chunk_ids_by_file(kb_id, &node.file_id).unwrap().len(),
+            1
+        );
+        let hits = index.search_bm25_hits(kb_id, "hello", 10).expect("search");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].rel_path, "note.md");
+
+        drop(repo);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

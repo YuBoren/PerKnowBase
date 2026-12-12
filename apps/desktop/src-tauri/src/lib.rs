@@ -46,6 +46,7 @@ pub fn run() {
             commands::kb::kb_close,
             commands::kb::kb_switch,
             commands::kb::kb_delete,
+            commands::search::search_minimal,
             commands::settings::settings_get_app,
             commands::settings::settings_update_app,
             commands::settings::settings_get_kb,

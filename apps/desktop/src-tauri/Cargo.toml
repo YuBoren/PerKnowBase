@@ -20,7 +20,10 @@ tauri-build = { workspace = true }
 [dependencies]
 perknow-contracts = { workspace = true }
 perknow-core = { workspace = true }
+perknow-index = { workspace = true }
 perknow-kb = { workspace = true }
+perknow-pipeline = { workspace = true }
+perknow-search = { workspace = true }
 perknow-settings = { workspace = true }
 perknow-storage = { workspace = true }
 serde = { workspace = true }

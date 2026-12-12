@@ -67,9 +67,8 @@ PerKnowBase/
 | `crates/search` | `perknow-search` | L3 | B | `SearchService` 三模式编排、`Retriever`（BM25+向量+RRF）、`PromptBuilder` | — |
 | `crates/history` | `perknow-history` | L3 | B | 历史写入/查询/删除/裁剪、软引用快照 | — |
 
-**Phase-0 现状（2026-10-31）**：上表 12 个 crate 目录 + `apps/desktop/src-tauri` 已建空壳（只有 `lib.rs` 文档注释与 `README.md`）；
-其中 `crates/contracts` 已落全部领域类型与版本常量，`crates/core` 已落 ID/时间/哈希/路径/取消/事件/错误工具。
-其余 crate 的实现按 owner 在 Phase-1 补齐；依赖方向由 `scripts/check-deps.ps1` 强制。**2026-12-11 更新**：`crates/pipeline` 的 W1 实现（sidecar 解析客户端、确定性分块、嵌入数据通路）已落，见该 crate README。
+**Phase-1 / W1 现状（2026-12-12）**：12 个 crate + `apps/desktop/src-tauri` 均已进入实现；W1 的建库/解析/分块/BM25/极简检索链路已接通，
+`crates/kb` 新增 `ingest.rs`（建库后的入库编排），`apps/desktop` 新增 `commands/search.rs`。依赖方向由 `scripts/check-deps.ps1` 强制。
 
 **每个 crate 的固定内部结构**（Phase-1 起）：
 
@@ -81,6 +80,7 @@ crates/<name>/
    ├─ lib.rs              # 唯一公共导出面（pub use），禁止外部访问私有模块
    ├─ model.rs            # 本 crate 私有结构（可选）
    ├─ service.rs          # trait 实现（应用服务层）
+   ├─ ingest.rs           # 跨模块编排（可选；如 kb 建库入库）
    ├─ ports.rs            # trait 定义（需被上层消费时）
    └─ tests/              # 模块内单测（tests/ 或 #[cfg(test)]）
 ```

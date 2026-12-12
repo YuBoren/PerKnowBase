@@ -1,7 +1,7 @@
 # 决策日志（decisions.md）
 
 > **作用**：异步、版本化的上下文沉淀。会影响对方模块的决定，先写这里，再改契约，再改代码；聊天里的结论不算数。
-> **日志版本**：`v1.5`　|　**基线**：`contract_version = 0.1.1`　|　**最近更新**：2026-12-06
+> **日志版本**：`v1.6`　|　**基线**：`contract_version = 0.1.2`　|　**最近更新**：2026-12-12
 > **追加式**：条目只允许改 `状态` 与追加 `后续` 行，不删除、不改写既成事实。历史版本由 git 提供。
 > 阅读方式：先看 §3 索引，找与自己模块相关的 `Accepted` 条目，按“影响”执行。
 
@@ -70,10 +70,12 @@
 
 | 编号 | 标题 | 状态 | 影响 | 契约版本 |
 |---|---|---|---|---|
+| DEC-20261212-35 | W1 合并收尾：接受 C/B 端口与依赖、接通建库入库与 `search_minimal` | Accepted | 全员 | 0.1.2 |
 | DEC-20261211-34 | 引入 `ort`（ONNX Runtime）与 W1 占位嵌入模型 | Accepted | C、A、CI | — |
-| DEC-20261211-33 | sidecar 0.1.2 小项（options 映射 / cancel 参数名 / 标准错误码 / format 取值） | Proposed | A、C、B | 0.1.2 |
-| DEC-20261211-32 | 管线端口签名与嵌入数据类型（Chunker kb_id、Embedder 产出向量） | Proposed | C、B、A | 0.1.2 |
-| DEC-20261206-31 | `FileNode` 缺 `is_dir`：`file_children` 排序暂按 `rel_path` | Proposed | C、D、A、B | 0.1.2 |
+| DEC-20261211-33 | sidecar 0.1.2 小项（options 映射 / cancel 参数名 / 标准错误码 / format 取值） | Accepted | A、C、B | 0.1.2 |
+| DEC-20261211-32 | 管线端口签名与嵌入数据类型（Chunker kb_id、Embedder 产出向量） | Accepted | C、B、A | 0.1.2 |
+| DEC-20261208-32 | 索引/检索引入 `tantivy` 0.26.2 + `tantivy-jieba` 0.21.0（BAN-20） | Accepted | B、A、C | 0.1.2 |
+| DEC-20261206-31 | `FileNode` 缺 `is_dir`：`file_children` 排序暂按 `rel_path` | Proposed | C、D、A、B | 0.1.3 |
 | DEC-20261206-30 | 接口契约补方法级行为语义（0.1.1） | Accepted | 全员 | 0.1.1 |
 | DEC-20261205-29 | A 对 0.1.0 评审意见的裁决与冻结 | Accepted | 全员 | 0.1.0 |
 | DEC-20261205-28 | 前端依赖集合与命令 client 生成链（PD-02/PD-03） | Accepted | D、A、CI | 0.1.0 |
@@ -109,6 +111,31 @@
 
 ## 4. 决策详情（最新在上）
 
+### DEC-20261212-35 W1 合并收尾：接受 C/B 端口与依赖、接通建库入库与 `search_minimal`
+
+- 日期：2026-12-12　决策者：A　状态：Accepted　契约版本：**0.1.1 → 0.1.2（MINOR）**
+- 影响：全员（合并冲突、契约 0.1.2、W1 验收）　通知：@B @C @D　确认：用户要求解决合并冲突并收尾各角色任务　关联：DEC-20261208-32、DEC-20261211-32/33/34、`STATUS.md` W1/W2
+
+**决策**：
+① 合并 `dev-b` 到 `ybr`：`Cargo.lock` 用 `cargo generate-lockfile` 取两分支依赖并集；`decisions.md` 的 C/B 条目并存（C 的 12-11 条目在前，B 的 12-08 条目在后）。
+② 接受 C 的端口/嵌入方案（`Chunker` 带 `kb_id`；`Embedder` 产出 `EmbeddedChunk`）与 sidecar 字段映射；接受 B 的 `tantivy`/`tantivy-jieba` 依赖、`Bm25Searcher`/`Bm25Hit` 端口、W1 仅 BM25 的临时边界。
+③ A 侧补齐 W1 最后两段：`crates/kb/ingest.rs` 在 `create` 中写 `file_node` → 解析/分块 → BM25 索引；`apps/desktop` 装配 `SidecarParser`/`RecursiveChunker`/`IndexStore`，并接通 `search_minimal` 命令。
+④ 契约升到 `0.1.2`：§3.5 签名、§6.2/§6.3 字段与错误码、§2.16 内部端口、§3.7 W1 边界；不改 DTO/表/命令/事件。
+⑤ MSRV：保留 workspace `rust-version = 1.82`，CI 只使用 stable；`crates/index`/`crates/pipeline` 各自声明 1.86/1.92。
+
+**理由**：两分支分别引入 C 的 ort/端口与 B 的 tantivy/检索，lockfile 不能按行合并；契约文本若停在 0.1.1 会与已合入代码矛盾。A4/B3 不接通，W1 的“建库后能 BM25 检索”出口判据不成立。
+
+**影响**：
+- [x] `Cargo.lock`、`decisions.md` 冲突解决；`cargo generate-lockfile` 后 workspace 可解析
+- [x] `crates/kb`：`ingest.rs` + `with_ingest`；`create` 编排解析/分块/BM25；新增单测
+- [x] `apps/desktop`：装配 parser/chunker/index；`search_minimal` 注册并实现
+- [x] `contracts/*` 0.1.2、`CHANGELOG`、`version.rs`/`version.ts`、`LICENSES` 的 tantivy 条目
+- [ ] W2 起补向量通道、Qdrant collection、真实 sidecar/ONNX CI（见 STATUS W2）
+
+**回滚**：删除 `ingest` 装配与 `search_minimal` 注册即可退化为“复制/建库/注册”；契约 0.1.2 的文档改动可单独回退，不影响 0.1.0 DTO。
+
+---
+
 ### DEC-20261211-34 引入 `ort`（ONNX Runtime）与 W1 占位嵌入模型
 
 - 日期：2026-12-11　决策者：C　状态：Accepted　契约版本：—（不改契约字段；`Embedder` 签名见 DEC-20261211-32）
@@ -141,8 +168,8 @@
 
 ### DEC-20261211-33 sidecar 0.1.2 小项（options 映射 / cancel 参数名 / 标准错误码 / format 取值）
 
-- 日期：2026-12-11　决策者：C　状态：Proposed　契约版本：**target 0.1.2（PATCH/MINOR 混合）**
-- 影响：A（进程管理/重启语义、错误映射）、B（读 health/supported_formats 的时机）、C（sidecar 与 `crates/pipeline`）、D（无 UI 字段变化）　通知：@A @B @D　确认：C 提案，待 A/B 确认　关联：`docs/contract-review-0.1.0.md` §4.5.2 的 C-1/C-4/C-8/C-9、W1-C1、DEC-20261205-29 的 0.1.2 遗留
+- 日期：2026-12-11　决策者：C　状态：Accepted　契约版本：**target 0.1.2（PATCH/MINOR 混合）**
+- 影响：A（进程管理/重启语义、错误映射）、B（读 health/supported_formats 的时机）、C（sidecar 与 `crates/pipeline`）、D（无 UI 字段变化）　通知：@A @B @D　确认：C 提案，**A 2026-12-12 确认并同步契约 0.1.2**（B 无异议，无 UI 字段）　关联：`docs/contract-review-0.1.0.md` §4.5.2 的 C-1/C-4/C-8/C-9、W1-C1、DEC-20261205-29 的 0.1.2 遗留
 
 **决策**：
 ① §6.2 `parse_file.params.options` 与 §2.16 `ParseOptions` 的字段映射写进契约：线上 `mode`↔Rust `mineru_mode`、`keep_cache`↔`cache_enabled`；Rust 侧禁止直接序列化领域类型（C-1）。
@@ -155,16 +182,16 @@
 
 **影响**：
 - [x] `crates/pipeline` 按 ①②③④⑤ 实现（`sidecar.rs`/`parser.rs`、`kinds.rs`；`python/parsers/server.py` 同时接受 `id`/`target_id`）
-- [ ] A/B 确认后在 `0.1.2` 改 `contracts/interface-contracts.md` §6.2/§6.3 与 `CHANGELOG`
-- [ ] 通知 D：契约版本变化不影响前端字段，只需 `gen-types` 重跑（若 `contract_version` 升到 0.1.2）
+- [x] A/B 确认后在 `0.1.2` 改 `contracts/interface-contracts.md` §6.2/§6.3 与 `CHANGELOG`（2026-12-12 已同步）
+- [x] 通知 D：契约版本变化不影响前端字段，只需 `gen-types` 重跑（`contract_version` 升到 0.1.2）
 
 **回滚**：仅文档与兼容读法，删除本条第 ①②③④ 项即可；代码同时支持新旧名称，回滚不需要改实现。
 
 ---
 ### DEC-20261211-32 管线端口签名与嵌入数据类型（Chunker 增 kb_id、Embedder 产出向量）
 
-- 日期：2026-12-11　决策者：C　状态：Proposed　契约版本：**target 0.1.2（MINOR）**
-- 影响：C（`crates/pipeline`）、B（`crates/search` 用 `Embedder` 端口、`crates/index` 收 `IndexItem.vector`）、A（`crates/kb` 编排与 `sync` 装配）、D（无 UI 影响）　通知：@A @B @D　确认：C 提案，待 A/B 确认　关联：`interface-contracts.md` §3.5、`data-model.md` §2.5/§2.6/§2.16、W1-C2/W1-C3
+- 日期：2026-12-11　决策者：C　状态：Accepted　契约版本：**target 0.1.2（MINOR）**
+- 影响：C（`crates/pipeline`）、B（`crates/search` 用 `Embedder` 端口、`crates/index` 收 `IndexItem.vector`）、A（`crates/kb` 编排与 `sync` 装配）、D（无 UI 影响）　通知：@A @B @D　确认：C 提案，**A 2026-12-12 确认并同步契约 0.1.2**（采用内部 `EmbeddedChunk`，不改 `EmbeddingRecord`）　关联：`interface-contracts.md` §3.5、`data-model.md` §2.5/§2.6/§2.16、W1-C2/W1-C3
 
 **决策**：
 ① `Chunker::chunk` 增加首参 `kb_id: &str`：`ParsedDocument`（§2.4）不含 `kb_id`，而 `DocumentChunk.kb_id`（§2.5）必填；由编排层传入，避免 Chunker 反查元数据库。
@@ -178,18 +205,48 @@
 
 **影响**：
 - [x] `crates/pipeline/src/ports.rs`/`chunker.rs`/`embedding.rs` 按 ①② 实现（W1）
-- [ ] A/B 确认后改 `interface-contracts.md` §3.5 与 `data-model.md` §2.16（若选 ③ 再加 §2.6）
+- [x] A/B 确认后改 `interface-contracts.md` §3.5 与 `data-model.md` §2.16（选内部 `EmbeddedChunk`，`EmbeddingRecord` 不变）
 - [ ] B：`search` 装配 `Arc<dyn Embedder>` 时使用 `embed_query`；`sync`（C）把 `embed_chunks` 的输出交给 `IndexService::upsert`
 
 **回滚**：若维持原签名，则 `Chunker` 无合法实现、`Embedder` 无法给索引供向量；只能等契约修订后再实现，等同阻塞 W1-C2/C3。
 
-**后续更新（2026-12-11）**：`OnnxEmbedder`（DEC-20261211-34）已按 `embed_chunks` + `embed_query` 实现并接入占位模型；`Chunker` 已产出带 `kb_id` 的块。待 A/B 确认后把 `interface-contracts.md` §3.5 与 `data-model.md` §2.16 同步到 0.1.2。
+**后续更新（2026-12-12）**：契约 0.1.2 已按本条同步 §3.5/§2.16；W1 的 `OnnxEmbedder` 已按 `embed_chunks` + `embed_query` 实现并接入占位模型，`RecursiveChunker` 已产出带 `kb_id` 的块。
+
+---
+
+### DEC-20261208-32 索引/检索引入 `tantivy` 0.26.2 + `tantivy-jieba` 0.21.0（BAN-20）
+
+- 日期：2026-12-08　决策者：B　状态：Accepted　契约版本：**target 0.1.2（MINOR，仅依赖与 MSRV）**
+- 影响：B（`crates/index` 依赖与实现）、A（`LICENSES/THIRD-PARTY.md` 状态、workspace `rust-version`）、CI（编译时间）　通知：@A @C @D　确认：B 提出，**A 2026-12-12 接受**：依赖登记完成；MSRV 保留 workspace 1.82、以 CI stable 构建（1.82 工具链不受支持），index/pipeline 各自声明 1.86/1.92　关联：BAN-20、`contracts/data-model.md` §3.2、`LICENSES/THIRD-PARTY.md` §3、W1-B2
+
+**决策**：
+① 在 `crates/index` 引入 `tantivy = "0.26"`（实际解析到 **0.26.2**）与 `tantivy-jieba = "0.21"`（**0.21.0**），并补 `serde_json`（已在本树中，用于把 `SourceLocation`/`FileKind` 写成 STORED 字符串）。
+② **版本必须成对锁**：`tantivy-jieba 0.21.0` 依赖 `tantivy-tokenizer-api ^0.7`，而 `tantivy 0.26.x` 正是依赖该版本；`tantivy 0.27.0` 已换 API，与之组合编译不过。故不取最新版。
+③ `qdrant-client` **W1 不引入**：`ensure_started`/`/readyz`/`/healthz` 用 60 行原生 `TcpStream` HTTP 探针实现，避免为一个探针拉 tonic/protobuf 依赖树；W2 落地向量通道时再按 BAN-20 单独提 DEC。
+④ `crates/index` 的 `rust-version` 显式提高到 **1.86**（tantivy 0.26.2 的下限）；workspace 的 `1.82` 已不满足，建议 A 同步把根 `Cargo.toml` 的 `rust-version` 提到 `1.86`，否则 1.82 工具链无法构建本仓库。
+
+**理由**：`data-model.md` §3.2 明确要求 `content` 用 `jieba` 分词且「缺依赖降级 default + ngram fallback」，所以 `tantivy-jieba` 是契约级依赖，不是可选项；版本错配的代价是整条 W1 出口判据（BM25 极简检索）不可用，故把组合写死在 DEC 与 `Cargo.toml` 注释里。
+
+**影响**：
+- [x] `crates/index/Cargo.toml`：`tantivy`、`tantivy-jieba`、`serde_json`、`async-trait`、`serde`，`rust-version = 1.86`
+- [x] A：`LICENSES/THIRD-PARTY.md` §1 登记 `tantivy`/`tantivy-jieba` 许可（MIT）
+- [x] A：根 `Cargo.toml` 保留 `rust-version = 1.82`；确认 CI 只用 stable，index/pipeline 自行声明更高 MSRV
+- [ ] CI：`rust` 作业首次编译会新增约 1–2 分钟（tantivy 依赖树），非回归
+- [x] A：`contracts/data-model.md` §2.16 登记 `Bm25Searcher`/`Bm25Hit`（index → search，0.1.2 MINOR）
+
+**已知偏离（A 2026-12-12 裁决）**：
+1. 契约 §3.2 的 jieba 降级分支：W1 将 `tantivy-jieba` 作为**硬依赖**，降级分支 W2 补；`data-model.md` 已按此更新。
+2. W1 的 `ensure_collection` 只建 Tantivy、向量通道 W2；`interface-contracts.md` §3.7 已写明该临时边界。
+
+**流程**：A 已于 2026-12-12 转 `Accepted`；契约与代码可合入 `master`（W1 收尾）。
+
+**回滚**：删掉三项依赖与 `crates/index` 的 tantivy 实现即可（`crates/search` 只依赖 `perknow-index` 的端口，不受影响）；契约无字段变化，无需升 MAJOR。
 
 ---
 
 ### DEC-20261206-31 `FileNode` 缺 `is_dir`：`file_children` 排序暂按 `rel_path`
 
-- 日期：2026-12-06　决策者：A　状态：Proposed　契约版本：**target 0.1.2（MINOR）**
+- 日期：2026-12-06　决策者：A　状态：Proposed　契约版本：**target 0.1.3（MINOR，W2 落地）**
 - 影响：C（`fs` 写入文件树）、D（目录树 UI）、B/A（读取方）　通知：@C @D @A @B　确认：A 已提出，待 C/D 确认 → **C 2026-12-11 同意**（fs 写入时置 `is_dir`；目录树按 `is_dir` 分组，W2 落地）　关联：`contracts/interface-contracts.md` §3.3、`contracts/data-model.md` §2.2/§4.2、W1-A2
 
 **决策**：① 契约 §3.3 要求 `file_children` “目录在前、名称排序”，但 `FileNode` 与 `file_node` 表**没有目录标记**（`kind` 是 12 种文件类型，不含目录）；用 `ext IS NULL`/`content_hash IS NULL` 推断不可靠。② `0.1.2` 给 `FileNode` 增可选字段 `is_dir: bool`（默认 `false`）并给 `file_node` 增列（新增 migration）。③ 在此之前，`MetadataRepo::file_children` 按 `rel_path` 升序稳定排序返回；UI/调用方**不得**假设“目录在前”，需要分组时按自身数据判断。④ W1 不阻塞：`create` 阶段还不写 `file_node`，目录树由 `fs` 落地时统一写。
@@ -197,7 +254,7 @@
 **理由**：排序规则依赖一个契约里不存在的字段，先按稳定序返回能保证快照可复现（§3.0 规则 7），也不会让实现自创一套“目录判定”；补字段属于 MINOR（新增可选 + 新增列），成本低于改 `kind` 枚举（MAJOR）。
 
 **影响**：
-- [ ] `contracts/data-model.md` §2.2/§4.2 增 `is_dir`，`CHANGELOG` 记 0.1.2
+- [ ] `contracts/data-model.md` §2.2/§4.2 增 `is_dir`，`CHANGELOG` 记 0.1.3
 - [ ] `crates/contracts` `FileNode.is_dir`（默认 false；ts-rs 重新生成）
 - [ ] `crates/storage` 新增 migration `0002_file_is_dir.sql` + 查询/写入列
 - [ ] C：`fs` 写入时置 `is_dir`；D：目录树按 `is_dir` 分组

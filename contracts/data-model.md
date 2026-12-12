@@ -1,6 +1,6 @@
 # 数据模型契约（data-model）
 
-> 版本：`contract_version = 0.1.1`　|　owner：A（存储/表结构）、B（Qdrant payload、Tantivy schema）、C（解析缓存、ParsedDocument）
+> 版本：`contract_version = 0.1.2`　|　owner：A（存储/表结构）、B（Qdrant payload、Tantivy schema）、C（解析缓存、ParsedDocument）
 > 规定：磁盘布局、核心领域对象字段、枚举与状态机、SQLite 表结构、向量/全文索引结构、导出包、版本与迁移。
 > **字段命名、类型、必填性是硬约束**；实现偏离即视为契约违规。
 
@@ -395,7 +395,9 @@
 | `ParseOptions`（内部） | `{mineru_mode, cache_enabled: bool, ocr: bool=false(扩展), page_range?: {start,end}}` | C |
 | `ChunkOptions`（内部） | `{strategy, max_chars, overlap_chars, code_aware: bool}` | C |
 | `ImageRef`（内部） | `{kb_id, file_id, rel_path, abs_path}` | C |
-| `IndexItem`（内部） | `{chunk_id, kb_id, file_id, rel_path, file_type, chunk_type, content, content_hash, model_id, seq, source_location, vector: f32[]}` | B |
+| `IndexItem`（内部） | `{chunk_id, kb_id, file_id, rel_path, file_type, chunk_type, content, content_hash, model_id, seq, source_location, vector: f32[]}`；W1 BM25 允许 `vector=[]` | B |
+| `EmbeddedChunk`（内部） | `{record: EmbeddingRecord, vector: f32[]}`：嵌入端口输出，裸向量只供 `IndexItem`，不落库（DEC-20261211-32） | C |
+| `Bm25Searcher` / `Bm25Hit`（内部） | 检索侧读取 BM25 的高信息量端口：`hit={chunk_id, kb_id, file_id, rel_path, file_type, source_location, score}`，避免为预览反查文件（DEC-20261208-32） | B |
 | `VectorCfg`（内部） | `{collection, dim, distance:"cosine", on_disk: true}` | B |
 | `VectorQuery` / `Bm25Query`（内部） | `{query_or_vector, top_k, filters}`（前者为向量，后者为查询串） | B |
 | `ScoredChunk`（内部） | `{chunk_id, score, retriever}`（**不含预览文本**，见 `interface-contracts.md` §3.7） | B |
@@ -548,7 +550,7 @@
 |---|---|
 | 位置 | `<app_data>/tantivy/<kb_id>/`；每库一套 |
 | schema | 见下表；`kb_id` 保留（为【扩展】跨库合并预留） |
-| 分词 | `content` 使用 `jieba` 中文分词（缺依赖时降级 `default` + ngram fallback，需在 `warnings` 标注）；`rel_path` 用 `raw` |
+| 分词 | `content` 使用 `jieba` 中文分词；W1 为**硬依赖**（无 jieba 不启动索引），降级 `default`+ngram 分支 W2 补（DEC-20261208-32）；`rel_path` 用 `raw` |
 | BM25 | `k1=1.2, b=0.75` |
 | commit | 每批 upsert 后 `commit()`；`reader.reload()` 保证可见 |
 
@@ -638,6 +640,8 @@
 | `created_at` / `updated_at` | INTEGER | NOT NULL |
 
 唯一/索引：`UNIQUE(kb_id, rel_path)`；`INDEX(kb_id, parent_id)`；`INDEX(kb_id, kind)`；`INDEX(kb_id, content_hash)`；`INDEX(kb_id, parse_status)`；`INDEX(kb_id, index_status)`。
+
+> W1 的 `file_node` **没有** `is_dir` 列；`file_children` 按 `rel_path` 稳定排序。0.1.3 新增可选 `is_dir` + migration 后再实现“目录优先”（DEC-20261206-31）。
 
 **`file_hash`**（文件级哈希，独立表——立项报告 2.4）
 
