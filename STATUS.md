@@ -88,6 +88,7 @@ W1（建库 → 解析/分块 → BM25 → UI 极简检索）已完成：建库�
 - **ONNX Runtime 未进 CI**：`ort` 走 `load-dynamic`，CI 没有 `onnxruntime` 动态库，`onnx_interim` 目前 skip；W2-X1 补下载/缓存步骤。
 - **本机 MSVC 已修复**：dev profile 已关闭第三方依赖的调试信息（`[profile.dev.package."*"] debug = 0`），`cargo run -p perknow-desktop` 直接编译不再触发 cl D8050；CI 仍为最终闸门。
 - **AppData 不可写**：若执行环境限制写 `%APPDATA%`，debug 构建自动退回 `<cwd>/.tmp/appdata`；也可显式设 `PERKNOW_APP_DATA`。WebView2 数据目录固定在应用数据目录下，避免再落到 AppData。
+- **前端加载方式**：`cargo run` 直接加载 `apps/ui/dist`（`tauri.conf.json` 不配 `devUrl`）；改前端后先 `pnpm --dir apps/ui build`。
 - **sidecar round-trip 本机失败**：本机长临时路径下 `parse_file` 返回 `INTERNAL`（sidecar 直接调用同一参数可成功，疑似路径长度/权限）；CI Linux 需保持该集成测试为必过项。
 - **E2E 未实跑**：本机无 Chromium；W5 前由 D 安装并跑通。
 - **`0.1.3` 契约增量**：`FileNode.is_dir`、`file_children` 目录优先排序等属 W2 前置，见 `DEC-20261206-31`；未完成前按 `rel_path` 稳定排序。

@@ -27,6 +27,7 @@ fn ensure_app_dirs(root: &std::path::Path) -> std::io::Result<()> {
         root.join("kbs"),
         root.join("logs"),
         root.join("tmp"),
+        root.join("webview2"),
     ] {
         std::fs::create_dir_all(&path).map_err(|error| {
             std::io::Error::new(error.kind(), format!("create {}: {error}", path.display()))
@@ -79,6 +80,24 @@ fn resolve_default_app_data<R: tauri::Runtime>(
 
 /// 启动 Tauri 应用（被 `main.rs` 调用）。
 pub fn run() {
+    // WebView2 在 Tauri Builder 构造时就会读取该环境变量，必须在 setup 之前设置。
+    // dev 态统一放到工作区 `.tmp`，避免受限环境写 AppData 失败。
+    #[cfg(debug_assertions)]
+    if std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").is_none() {
+        let base = std::env::var_os("PERKNOW_APP_DATA")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                std::env::current_dir()
+                    .unwrap_or_default()
+                    .join(".tmp")
+                    .join("appdata")
+            });
+        let webview = base.join("webview2");
+        if std::fs::create_dir_all(&webview).is_ok() {
+            std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", webview);
+        }
+    }
+
     tauri::Builder::default()
         .manage(state::AppState::default())
         .setup(|app| {
@@ -109,7 +128,6 @@ pub fn run() {
                 .ok_or("missing main window config")?;
             tauri::WebviewWindowBuilder::from_config(app.handle(), &window_config)
                 .map_err(|error| format!("cannot build window builder: {error}"))?
-                .data_directory(app_data.join("webview2"))
                 .build()
                 .map_err(|error| format!("cannot build main window: {error}"))?;
             Ok(())

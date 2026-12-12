@@ -185,7 +185,7 @@ apps/desktop/
 
 规则：`commands/*.rs` 每个函数 ≤ 20 行；不允许出现循环、hash、解析、prompt 拼接；新增命令必须同步 `contracts/interface-contracts.md` §4 与生成 client。
 
-本地运行：先 `pnpm --dir apps/ui build`，再 `cargo run -p perknow-desktop`。若执行环境禁止写 `%APPDATA%`，debug 构建会把应用数据退回 `<cwd>/.tmp/appdata` 并打印 warning；也可显式设 `PERKNOW_APP_DATA`。WebView2 用户数据固定在 `<app_data>/webview2`，与 AppData 解耦。
+本地运行：先 `pnpm --dir apps/ui build`，再 `cargo run -p perknow-desktop`。`tauri.conf.json` 只配置 `frontendDist`（无 `devUrl`），因此 `cargo run` 直接加载 `apps/ui/dist`，不会去连 `localhost:1420`；改前端后需重新 build。若执行环境禁止写 `%APPDATA%`，debug 构建会把应用数据退回 `<cwd>/.tmp/appdata` 并打印 warning；也可显式设 `PERKNOW_APP_DATA`。WebView2 用户数据固定在 `<app_data>/webview2`，与 AppData 解耦。
 
 ### 4.2 `apps/ui`（React 19 + TS，D 主）
 
