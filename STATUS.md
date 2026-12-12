@@ -61,9 +61,9 @@ Phase-0（契约冻结 + 工程骨架）已完成，签收记录见 [`docs/contr
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W1-D1 | `app_info` 版本闸门 + 统一 `invoke` 封装（在现有 client 上接线） | 未开始 | 启动校验契约版本；命令统一经 `lib/tauri-api` |
-| W1-D2 | 搜索工作区接极简检索结果（单标签） | 未开始 | 输入查询 → 结果卡片 → 行/页跳转（替换空壳） |
-| W1-D3 | 状态栏与事件订阅接真实数据 | 未开始 | `sync://progress`、`index://status` 实时展示 |
+| W1-D1 | `app_info` 版本闸门 + 统一 `invoke` 封装（在现有 client 上接线） | 完成 | 启动经 `app/VersionGate` 比对 `contract_version`，不一致阻断；`lib/errors.toAppError` 统一错误规整；命令统一经 `lib/tauri-api` client |
+| W1-D2 | 搜索工作区接极简检索结果（单标签） | 完成 | 查询提交 → `search_minimal`（BM25 单路）→ `components/SearchHitCard` 结果卡片 → `features/search/use-open-at` 走 `fs_open` 行/页跳转；结果按 tab 隔离 |
+| W1-D3 | 状态栏与事件订阅接真实数据 | 完成 | `features/sync-status/use-sync-events` 订阅 `sync://progress`/`index://status` 写入 store，`StatusBar` 实时展示 |
 
 ### 跨角色
 

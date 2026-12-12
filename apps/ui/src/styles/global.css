@@ -325,3 +325,111 @@ body {
   gap: 8px;
   flex-shrink: 0;
 }
+
+.search-panel__form {
+  display: flex;
+  gap: 8px;
+}
+
+.search-panel__form .search-panel__input {
+  flex: 1;
+}
+
+.search-panel__submit {
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--accent);
+  padding: 8px 14px;
+  cursor: pointer;
+}
+
+.search-panel__submit:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.hit-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.hit-card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.hit-card__open {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: none;
+  background: none;
+  color: var(--text);
+  padding: 0;
+  cursor: pointer;
+  text-align: left;
+}
+
+.hit-card__path {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.hit-card__loc {
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 1px 8px;
+}
+
+.hit-card__warn {
+  margin: 0;
+  color: #b42318;
+  font-size: 12px;
+}
+
+.hit-card__preview {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.hit-card__meta {
+  display: flex;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.version-gate {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  text-align: center;
+}
+
+.version-gate__text {
+  margin: 0;
+  color: var(--muted);
+  max-width: 520px;
+  overflow-wrap: anywhere;
+}

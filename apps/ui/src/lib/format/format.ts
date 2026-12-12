@@ -1,3 +1,5 @@
+import type { SourceLocation } from "../tauri-api";
+
 /** 展示层格式化（BAN-22：后端只给原始值）。 */
 
 /** 毫秒 → `1.2s` / `850ms` / `3m 5s`。 */
@@ -42,4 +44,24 @@ export function formatTimestamp(value: string): string {
     `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ` +
     `${pad(date.getHours())}:${pad(date.getMinutes())}`
   );
+}
+
+/** 把跳转定位渲染成人读的短标签（如 `L42–48`、`P7`、`Sheet1`、`cell 5`）。 */
+export function formatSourceLocation(loc: SourceLocation): string {
+  switch (loc.kind) {
+    case "text":
+      return loc.line_start === loc.line_end ? `L${loc.line_start}` : `L${loc.line_start}–${loc.line_end}`;
+    case "pdf":
+      return `P${loc.page}`;
+    case "image":
+      return loc.file;
+    case "table":
+      return loc.row == null ? loc.sheet : `${loc.sheet} R${loc.row}`;
+    case "notebook":
+      return `${loc.cell_kind} #${loc.cell}`;
+    default: {
+      const exhaustive: never = loc;
+      return exhaustive;
+    }
+  }
 }

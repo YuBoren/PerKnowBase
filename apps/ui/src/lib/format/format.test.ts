@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { formatBytes, formatDuration, formatTimestamp } from "./format";
+import { formatBytes, formatDuration, formatSourceLocation, formatTimestamp } from "./format";
 
 describe("formatDuration", () => {
   it("renders sub-second durations in ms", () => {
@@ -34,5 +34,32 @@ describe("formatBytes", () => {
 describe("formatTimestamp", () => {
   it("returns the input for an invalid timestamp", () => {
     expect(formatTimestamp("not-a-date")).toBe("not-a-date");
+  });
+});
+
+describe("formatSourceLocation", () => {
+  it("renders text line ranges", () => {
+    expect(
+      formatSourceLocation({ kind: "text", line_start: 42, line_end: 48, col_start: 0, col_end: 0 }),
+    ).toBe("L42–48");
+    expect(
+      formatSourceLocation({ kind: "text", line_start: 7, line_end: 7, col_start: 0, col_end: 0 }),
+    ).toBe("L7");
+  });
+
+  it("renders a pdf page", () => {
+    expect(formatSourceLocation({ kind: "pdf", page: 3, bbox: null })).toBe("P3");
+  });
+
+  it("renders an image file", () => {
+    expect(formatSourceLocation({ kind: "image", file: "notes/a.png" })).toBe("notes/a.png");
+  });
+
+  it("renders a table sheet without row", () => {
+    expect(formatSourceLocation({ kind: "table", sheet: "Sheet1", row: null, col: null })).toBe("Sheet1");
+  });
+
+  it("renders a notebook cell", () => {
+    expect(formatSourceLocation({ kind: "notebook", cell: 5, cell_kind: "code" })).toBe("code #5");
   });
 });
