@@ -10,6 +10,7 @@ apps/ui/dist/
 .tmp/
 *.snapshot
 *.log
+apps/desktop/src-tauri/gen/
 # 数据库与密钥（绝不入库）
 *.sqlite3
 *.sqlite3-wal
