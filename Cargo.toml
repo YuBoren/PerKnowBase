@@ -59,3 +59,10 @@ perknow-fs = { path = "crates/fs" }
 perknow-sync = { path = "crates/sync" }
 perknow-search = { path = "crates/search" }
 perknow-history = { path = "crates/history" }
+
+# MSVC 本机兼容：原生依赖（libsqlite3-sys/zstd-sys）由 cc-rs 调 cl.exe 时，
+# `/Z7` 会在部分 VS 安装上触发 D8050（c1.dll 无法写入 debug records）。
+# 只关闭第三方依赖的调试信息，保留 workspace 自身 crate 的 debug=2。
+[profile.dev.package."*"]
+debug = 0
+
