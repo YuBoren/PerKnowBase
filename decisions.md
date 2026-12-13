@@ -1,7 +1,7 @@
 # 决策日志（decisions.md）
 
 > **作用**：异步、版本化的上下文沉淀。会影响对方模块的决定，先写这里，再改契约，再改代码；聊天里的结论不算数。
-> **日志版本**：`v1.6`　|　**基线**：`contract_version = 0.1.2`　|　**最近更新**：2026-12-12
+> **日志版本**：`v1.6`　|　**基线**：`contract_version = 0.1.2`　|　**最近更新**：2026-12-13
 > **追加式**：条目只允许改 `状态` 与追加 `后续` 行，不删除、不改写既成事实。历史版本由 git 提供。
 > 阅读方式：先看 §3 索引，找与自己模块相关的 `Accepted` 条目，按“影响”执行。
 
@@ -70,6 +70,9 @@
 
 | 编号 | 标题 | 状态 | 影响 | 契约版本 |
 |---|---|---|---|---|
+| DEC-20261213-38 | CI 新增 `onnx` 作业：下载并缓存 ONNX Runtime 1.17.3，实跑 `onnx_interim` | Accepted | A、C、CI | — |
+| DEC-20261213-37 | W2 导入导出骨架：先不打包索引快照，回导后重建 BM25 | Accepted | A、B、C | 0.1.2 |
+| DEC-20261213-36 | 引入 `zip` 2.4 作为知识库导入导出打包格式（BAN-20） | Accepted | A、B、C、CI | 0.1.2 |
 | DEC-20261212-35 | W1 合并收尾：接受 C/B 端口与依赖、接通建库入库与 `search_minimal` | Accepted | 全员 | 0.1.2 |
 | DEC-20261211-34 | 引入 `ort`（ONNX Runtime）与 W1 占位嵌入模型 | Accepted | C、A、CI | — |
 | DEC-20261211-33 | sidecar 0.1.2 小项（options 映射 / cancel 参数名 / 标准错误码 / format 取值） | Accepted | A、C、B | 0.1.2 |
@@ -111,6 +114,58 @@
 
 ## 4. 决策详情（最新在上）
 
+
+### DEC-20261213-38 CI 新增 `onnx` 作业：下载并缓存 ONNX Runtime 1.17.3，实跑 `onnx_interim`
+
+- 日期：2026-12-13　决策者：A　状态：Accepted　契约版本：—（CI 基础设施）
+- 影响：A（CI）、C（`crates/pipeline` 的 ONNX 通路）　通知：@B @C @D　确认：W2-X1 已列入看板，48h 内无异议视为同意　关联：DEC-20261211-34、STATUS W2-X1
+
+**决策**：新增独立作业 `onnx`（ubuntu-latest）：`actions/cache` 缓存 `.ort/`，首次下载 `onnxruntime-linux-x64-1.17.3.tgz`（与 `ort` 的 `api-17` 对齐），设 `ORT_DYLIB_PATH` 后跑 `cargo test -p perknow-pipeline --test onnx_interim`。运行库只在 CI 作业内出现，不入库、不参与打包。
+
+**理由**：
+- `ort` 走 `load-dynamic`，本机/默认 CI 没有运行库时该测试只会 skip，CI 无法发现 ONNX 通路回归。
+- 版本 1.17.3 与 `ort` 的 `api-17` 精确对齐，避免运行库 API 版本不匹配导致未定义行为。
+
+**影响**：
+- [x] A：`.github/workflows/ci.yml` 新作业；需在 GitHub 分支保护里把 `onnx` 加为 required check。
+- [ ] C：后续换语义模型（W2-B4）时同步升级运行库版本与本作业缓存 key。
+
+**回滚**：删除 `onnx` 作业并移除 required check 即可；不影响构建（运行库本身不参与编译）。
+
+### DEC-20261213-37 W2 导入导出骨架：先不打包索引快照，回导后重建 BM25
+
+- 日期：2026-12-13　决策者：A　状态：Accepted　契约版本：0.1.2（不新增字段，仅实现范围）
+- 影响：A（导出/导入实现）、B（索引快照接口已留 `snapshot/restore`）、C（同步触发重建）　通知：@B @C @D　确认：W2-A1 明确为“骨架”，48h 内无异议视为同意　关联：DEC-20261213-36、`data-model.md` §6、STATUS W2-A1
+
+**决策**：W2-A1 的导出包包含 `manifest.json`、`checksums.sha256`、`kb/kb.sqlite3` 与 `kb/files/**`（`include_cache=true` 时含 `kb/cache/**`），**暂不含** `kb/index/**`；`manifest.index.tantivy=false` 明确表示“无索引快照”。导入成功后由 `KnowledgeBaseService` 在后台对全部文件重建 BM25（有解析依赖时），并在 `kb://op-done` 结果里给出 `indexed`/`failed` 计数（与建库口径一致）。
+
+**理由**：
+- 索引目录由 `crates/index` 私有（Tantivy 路径与 Qdrant 快照生命周期），W2-B1 完成后才能给出稳定的“整库快照”入口；现在硬编码路径会造成跨 crate 依赖违规（BAN-04）。
+- 回导后重建索引可保证“导出可回导、可检索”，不把 W2 主线堵在 Qdrant 快照上。
+
+**影响**：
+- [x] A：`crates/kb` 导入成功后清空旧 file/chunk 行并调用 `ingest_files` 重建索引；`manifest.index.tantivy` 如实写 `false`。
+- [ ] B：W2-B1 提供 `IndexService::snapshot` 的 Tantivy+Qdrant 组合快照后，A 在 W3 把 `kb/index/**` 接入导出并写 `tantivy=true`。
+- [x] 文档：`data-model.md` §6 的布局允许“可选索引”，本 DEC 只解释当前阶段缺省值。
+
+**回滚**：删除索引重建步骤即可恢复“只导入不索引”；导出包格式不变（多出的 `kb/index/**` 是向后兼容的可选目录）。
+
+### DEC-20261213-36 引入 `zip` 2.4 作为知识库导入导出打包格式（BAN-20）
+
+- 日期：2026-12-13　决策者：A　状态：Accepted　契约版本：0.1.2（无契约字段变化）
+- 影响：A（`crates/kb`）、CI（构建时间）、许可清单　通知：@B @C @D　确认：A 自决（依赖与许可归属 A），48h 内无异议视为同意　关联：DEC-20261213-37、`LICENSES/THIRD-PARTY.md` §1、BAN-20
+
+**决策**：在 workspace 声明 `zip = { version = "2", default-features = false, features = ["deflate"] }`（当前解析 2.6.1），仅 `crates/kb` 使用；导出用 `ZipWriter`，导入用 `ZipArchive`，编码只用 Deflate。许可 MIT。
+
+**理由**：
+- 导入导出必须是单文件、可校验、跨平台；ZIP 是 `data-model.md` §6 已定布局。
+- 关闭默认特性（bzip2/zstd/aes/lzma/time）可显著缩短 CI 编译，且这些编码器不在契约内。
+
+**影响**：
+- [x] A：`Cargo.toml` + `crates/kb/Cargo.toml` 加依赖；`LICENSES/THIRD-PARTY.md` §1 登记。
+- [x] CI：随 `cargo test` 一起编译，不需要额外系统包。
+
+**回滚**：改用“目录 + 独立校验和”发布方式时删除本依赖；需同时改 `data-model.md` §6 与 `kb_export/kb_import` 语义。
 ### DEC-20261212-35 W1 合并收尾：接受 C/B 端口与依赖、接通建库入库与 `search_minimal`
 
 - 日期：2026-12-12　决策者：A　状态：Accepted　契约版本：**0.1.1 → 0.1.2（MINOR）**

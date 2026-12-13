@@ -81,6 +81,7 @@ crates/<name>/
    ├─ model.rs            # 本 crate 私有结构（可选）
    ├─ service.rs          # trait 实现（应用服务层）
    ├─ ingest.rs           # 跨模块编排（可选；如 kb 建库入库）
+   ├─ archive.rs          # 导入导出（ZIP + manifest/校验和；kb）
    ├─ ports.rs            # trait 定义（需被上层消费时）
    └─ tests/              # 模块内单测（tests/ 或 #[cfg(test)]）
 ```

@@ -12,6 +12,14 @@ pub struct KbIdPayload {
     pub kb_id: String,
 }
 
+/// 只带 `op_id` 的命令：`kb_cancel_op`。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KbOpIdPayload {
+    /// 操作 id。
+    pub op_id: String,
+}
+
 /// `kb_delete` 的入参：`keep_export` 默认 `false`（D-4）。
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]

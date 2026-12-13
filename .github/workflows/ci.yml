@@ -1,6 +1,6 @@
 # CI 闸门（contracts/architecture-boundaries.md §8.1；顺序见 AGENTS.md §8）
 #
-# 全部为 required checks（rust / contracts / guards / python / ui / gen-diff / integration-smoke）。
+# 全部为 required checks（rust / onnx / contracts / guards / python / ui / gen-diff / integration-smoke）。
 # Phase-0 阶段有些作业会因为对象尚未建立而暂时空转：
 #   - ui：apps/ui/package.json 尚未创建（D 的 PD-02）
 #   - gen-diff：scripts/gen-types.ps1 尚未创建（D 的 PD-03）
@@ -65,6 +65,32 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: cargo test
         run: cargo test --workspace
+
+  onnx:
+    name: onnx runtime
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # 只为 `onnx_interim` 集成测试准备运行库：`ort` 走 load-dynamic，构建期不需要二进制。
+      - name: cache onnxruntime
+        uses: actions/cache@v4
+        with:
+          path: .ort
+          key: onnxruntime-1.17.3-linux-x64
+      - name: download onnxruntime (1.17.3)
+        run: |
+          if [ ! -f .ort/lib/libonnxruntime.so ]; then
+            curl -fsSL -o /tmp/onnxruntime.tgz \
+              https://github.com/microsoft/onnxruntime/releases/download/v1.17.3/onnxruntime-linux-x64-1.17.3.tgz
+            mkdir -p .ort
+            tar -xzf /tmp/onnxruntime.tgz --strip-components=1 -C .ort
+          fi
+      - name: cargo test (onnx interim)
+        env:
+          ORT_DYLIB_PATH: ${{ github.workspace }}/.ort/lib/libonnxruntime.so
+        run: cargo test -p perknow-pipeline --test onnx_interim -- --nocapture
 
   contracts:
     name: contracts

@@ -1,6 +1,6 @@
 # perknow-kb（L3）
 
-> owner：A　|　状态：Phase-1 / W1 已实现（建库 → 解析/分块 → BM25 → 关闭/删除）　|　契约：见下
+> owner：A　|　状态：Phase-1 / W2 已实现（W1 建库/入库 + 导入导出骨架 + 取消/进度）　|　契约：见下
 
 ## 职责
 
@@ -16,21 +16,25 @@
 
 - `contracts/interface-contracts.md` §3.1/§7
 - `contracts/data-model.md` §2.11/§2.12/§6
-- 本 crate 依赖的外部库：`async-trait`、`serde_json`（W2 起按 DEC 引入 zip 等）
+- 本 crate 依赖的外部库：`async-trait`、`serde_json`、`zip`（DEC-20261213-36）、`sha2`
 
-## Phase-1 / W1 实现状态
+## Phase-1 实现状态（W1 + W2）
 
 | 方法 | 状态 |
 |---|---|
-| `list` | 已实现：注册表顺序；目录缺失时 `status=missing`（不写库） |
+| `list` | 已实现：注册表顺序；目录缺失时 `status=missing`（不写库）；在途任务填 `in_flight_op` |
 | `create` | 已实现“复制副本 → 建库（迁移 + `kb_meta` + `settings`）→ 原子 rename → 注册 → 解析/分块/BM25 索引”：**立即返回句柄**，工作在线程里，结束发 `kb://op-done`；失败清理 `.tmp` |
 | `open` | 已实现：校验 `KB_SCHEMA_TOO_NEW`/`KB_CORRUPTED`、更新 `last_opened_at`、发 `kb://changed(meta)` |
 | `close` / `switch` | 已实现：关闭幂等；切换失败恢复旧库 |
-| `delete` | 已实现：后台删目录 + 注册表，结束发 `kb://op-done`；`keep_export=true` 在 W2 |
-| `import`/`export`/`merge`/`rebuild` | 未实现（W2/W3，返回 `INTERNAL`） |
+| `delete` | 已实现：后台删目录 + 注册表，结束发 `kb://op-done`；`keep_export=true` 在 W3 |
+| `export` | 已实现（W2 骨架）：导出当前打开库 → `manifest.json` + `checksums.sha256` + `kb/kb.sqlite3` + `kb/files/**`（`include_cache` 可含缓存）；暂不打包索引（DEC-20261213-37） |
+| `import` | 已实现（W2 骨架）：§2.12 校验顺序 → 解压到 `.import-tmp` → 重写主键/root_dir → 注册 → 重建 BM25 |
+| `cancel` | 已实现：在途任务发 `kb://op-progress`，取消触发 `CANCELLED` 并清理半成品 |
+| `merge`/`rebuild` | 未实现（W3，返回 `INTERNAL`） |
 
-**W1 入库**：`ingest.rs` 写 `file_node` → 调 C 的 `DocumentParser`/`Chunker` → 交 B 的 `IndexService` 建 BM25；单文件失败写 `file_node.error` 并计入 `partial_failed`。向量通道/W2 同步另接。
-**未做**：`locks/kb.lock` 文件锁（需要 flock 能力，见 STATUS §5）；`exclude_globs`（随解析管线）；导入导出/融合/重构（W2/W3）。
+**入库**：`ingest.rs` 写 `file_node` → 调 C 的 `DocumentParser`/`Chunker` → 交 B 的 `IndexService` 建 BM25；单文件失败写 `file_node.error` 并计入 `partial_failed`。向量通道随 W2-B4 接入。
+**导入导出**：`archive.rs`；导出前对 WAL 做 `checkpoint(TRUNCATE)`，导入成功后清空旧 `file_node/chunk` 再重建索引。
+**未做**：`locks/kb.lock` 文件锁（需要 flock 能力，见 STATUS §5）；`exclude_globs`（随解析管线）；索引快照（W3，DEC-20261213-37）。
 
 ## 测试
 

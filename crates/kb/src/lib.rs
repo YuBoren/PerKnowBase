@@ -14,8 +14,10 @@
 #![deny(unsafe_code)]
 #![warn(rust_2018_idioms)]
 
+mod archive;
 mod ingest;
 mod service;
 
+pub use archive::{export_kb, import_kb, ExportOutcome, ImportedKb};
 pub use ingest::{ingest_files, IngestSummary};
 pub use service::{KbServiceImpl, KnowledgeBaseService};

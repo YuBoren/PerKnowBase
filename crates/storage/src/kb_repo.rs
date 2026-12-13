@@ -179,6 +179,111 @@ impl SqliteKbRepo {
         Ok(())
     }
 
+    /// 导入后重建索引前清空文件/块/哈希（保留设置、历史与元数据）。
+    pub fn reset_files(&self) -> AppResult<()> {
+        let mut guard = self.lock()?;
+        let tx = guard.transaction().map_err(error::db)?;
+        for sql in [
+            "DELETE FROM chunk WHERE kb_id = ?1",
+            "DELETE FROM file_node WHERE kb_id = ?1",
+            "DELETE FROM file_hash WHERE kb_id = ?1",
+        ] {
+            tx.execute(sql, params![self.kb_id]).map_err(error::db)?;
+        }
+        tx.execute(
+            "UPDATE kb_meta SET stats_files = 0, stats_chunks = 0, stats_vectors = 0, \
+                               stats_failed = 0, updated_at = ?2 WHERE kb_id = ?1",
+            params![self.kb_id, now_ms()],
+        )
+        .map_err(error::db)?;
+        tx.commit().map_err(error::db)?;
+        Ok(())
+    }
+
+    /// 按表内真实行数刷新 `kb_meta` 的统计（入库/导入/同步收尾调用）。
+    pub fn stats_refresh(&self) -> AppResult<()> {
+        let guard = self.lock()?;
+        guard
+            .execute(
+                "UPDATE kb_meta SET \
+                   stats_files = (SELECT COUNT(*) FROM file_node WHERE kb_id = ?1), \
+                   stats_chunks = (SELECT COUNT(*) FROM chunk WHERE kb_id = ?1), \
+                   stats_vectors = 0, \
+                   stats_failed = (SELECT COUNT(*) FROM file_node WHERE kb_id = ?1 \
+                                   AND (parse_status = 'failed' OR index_status = 'failed')), \
+                   updated_at = ?2 \
+                 WHERE kb_id = ?1",
+                params![self.kb_id, now_ms()],
+            )
+            .map_err(error::db)?;
+        Ok(())
+    }
+
+    /// 导出前把 WAL 合并回主库，保证打包到的 `kb.sqlite3` 是自包含的。
+    pub fn checkpoint_wal(&self) -> AppResult<()> {
+        let guard = self.lock()?;
+        guard
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+            .map_err(error::db)?;
+        Ok(())
+    }
+
+    /// 导入后把整个库的主键从旧 `kb_id` 改成新 `kb_id`（导出→导入视为“新库”）。
+    ///
+    /// 同时更新 `root_dir`/`name`/`status=ready`/`updated_at`；成功后本句柄改用新 id。
+    pub fn rekey(&mut self, new_kb_id: &str, root_dir: &str, name: &str) -> AppResult<()> {
+        let old_kb_id = self.kb_id.clone();
+        {
+            let mut guard = self.lock()?;
+            let tx = guard.transaction().map_err(error::db)?;
+            if old_kb_id != new_kb_id {
+                // 主键表：先改 `kb_meta` 再改 `settings`，其余表按 `kb_id` 批量改。
+                let updated = tx
+                    .execute(
+                        "UPDATE kb_meta SET kb_id = ?1 WHERE kb_id = ?2",
+                        params![new_kb_id, old_kb_id],
+                    )
+                    .map_err(error::db)?;
+                if updated == 0 {
+                    return Err(AppError::new(
+                        ErrorCode::KbCorrupted,
+                        "kb_meta row is missing (imported archive is not a knowledge base)",
+                    ));
+                }
+                tx.execute(
+                    "UPDATE settings SET kb_id = ?1 WHERE kb_id = ?2",
+                    params![new_kb_id, old_kb_id],
+                )
+                .map_err(error::db)?;
+                for sql in [
+                    "UPDATE file_node SET kb_id = ?1 WHERE kb_id = ?2",
+                    "UPDATE file_hash SET kb_id = ?1 WHERE kb_id = ?2",
+                    "UPDATE chunk SET kb_id = ?1 WHERE kb_id = ?2",
+                    "UPDATE sync_task SET kb_id = ?1 WHERE kb_id = ?2",
+                    "UPDATE history SET kb_id = ?1 WHERE kb_id = ?2",
+                    "UPDATE rebuild_state SET kb_id = ?1 WHERE kb_id = ?2",
+                    "UPDATE merge_op SET source_kb_id = CASE WHEN source_kb_id = ?2 THEN ?1 ELSE source_kb_id END,
+                                        target_kb_id = CASE WHEN target_kb_id = ?2 THEN ?1 ELSE target_kb_id END
+                     WHERE source_kb_id = ?2 OR target_kb_id = ?2",
+                    "UPDATE merge_journal SET kb_id_src = CASE WHEN kb_id_src = ?2 THEN ?1 ELSE kb_id_src END,
+                                             kb_id_dst = CASE WHEN kb_id_dst = ?2 THEN ?1 ELSE kb_id_dst END
+                     WHERE kb_id_src = ?2 OR kb_id_dst = ?2",
+                ] {
+                    tx.execute(sql, params![new_kb_id, old_kb_id])
+                        .map_err(error::db)?;
+                }
+            }
+            tx.execute(
+                "UPDATE kb_meta SET root_dir = ?1, name = ?2, status = 'ready', updated_at = ?3
+                 WHERE kb_id = ?4",
+                params![root_dir, name, now_ms(), new_kb_id],
+            )
+            .map_err(error::db)?;
+            tx.commit().map_err(error::db)?;
+        }
+        self.kb_id = new_kb_id.to_owned();
+        Ok(())
+    }
     fn lock(&self) -> AppResult<MutexGuard<'_, Connection>> {
         self.conn.lock().map_err(|_| error::poisoned())
     }

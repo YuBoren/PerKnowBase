@@ -1,6 +1,6 @@
 # perknow-storage（L2）
 
-> owner：A　|　状态：Phase-1 / W1 已实现（连接、迁移、注册表、元数据/块）　|　契约：见下
+> owner：A　|　状态：Phase-1 / W2 已实现（连接、迁移、注册表、元数据/块、导入导出辅助）　|　契约：见下
 
 ## 职责
 
@@ -26,7 +26,7 @@ SQLite 连接与 PRAGMA、迁移执行与账本、`MetadataRepo`/`AppRepo` 端�
 | `conn` | 打开/只读打开、`journal_mode=WAL`、`foreign_keys=ON`、`busy_timeout=5000`、单事务闭包 |
 | `migrations` | app / kb 两条链（脚本 `include_str!` 编译期嵌入）、账本 + checksum 校验、`SCHEMA_VERSION` 上限 |
 | `app_repo` | `app_settings` 单行读写、`kb_registry` 列表/读取/upsert/状态/最近打开/删除 |
-| `kb_repo` | `kb_meta` 读写与 `index_version` 自增、`file_node` upsert/get/delete/children、`file_hash`、`chunk` 替换/读取、库级 `settings` 读写、`tx` |
+| `kb_repo` | `kb_meta` 读写与 `index_version` 自增、`file_node` upsert/get/delete/children、`file_hash`、`chunk` 替换/读取、库级 `settings` 读写、`tx`；导入导出辅助：`checkpoint_wal`（WAL 打包）、`rekey`（导入换主键）、`reset_files`/`stats_refresh`（重建索引前后） |
 
 **尚未实现**（返回 `INTERNAL`，随调用方在 W2/W3 落地）：`sync_task_create/update`、`history_*`、
 `journal_append`、`merge_op_put`、`rebuild_state_put`。

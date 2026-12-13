@@ -41,6 +41,8 @@ async-trait = "0.1"
 tracing = "0.1"
 ts-rs = { version = "10.1", features = ["serde-json-impl"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
+# 导入导出打包（DEC-20261213-36）；只用 deflate，避免引入 bzip2/zstd/aes 等用不到的编码器。
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 # --- 应用外壳（只有 apps/desktop 可用，BAN-05）---
 tauri = { version = "2", features = [] }

@@ -9,24 +9,26 @@
 //! - 未实现：`import`/`export`（W2）、`merge`/`rebuild`（W3）、`exclude_globs`（随解析管线）。
 //! - 未做：`locks/kb.lock` 文件锁（需要 flock 能力，见 STATUS §5）。
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use perknow_contracts::{
     AppError, AppResult, AppSettings, CreateKbRequest, ErrorCode, Event, ExportRequest,
-    ImportKbRequest, KbChangeKind, KbChangedEvent, KbMetaRow, KbOpDoneEvent, KbSettings, KbStats,
-    KbStatus, KbSummary, KnowledgeBase, MergeRequest, MineruMode, OpKind, OpStatus,
-    OperationHandle, RebuildPlan, CONTRACT_VERSION, SCHEMA_VERSION,
+    ImportKbRequest, KbChangeKind, KbChangedEvent, KbMetaRow, KbOpDoneEvent, KbOpProgressEvent,
+    KbSettings, KbStats, KbStatus, KbSummary, KnowledgeBase, MergeRequest, MineruMode, OpKind,
+    OpStatus, OperationHandle, RebuildPlan, CONTRACT_VERSION, SCHEMA_VERSION,
 };
 use perknow_core::{
-    io_error, new_kb_id, new_op_id, now_ms, now_rfc3339_ms, to_rfc3339_ms, EventSink,
+    io_error, new_kb_id, new_op_id, now_ms, now_rfc3339_ms, to_rfc3339_ms, CancelToken, EventSink,
 };
 use perknow_index::IndexService;
 use perknow_pipeline::{Chunker, DocumentParser};
 use perknow_settings::{default_kb_settings, SettingsService, APP_VERSION};
 use perknow_storage::{AppRepo, MetadataRepo, SqliteKbRepo};
 
+use crate::archive::{export_kb, import_kb};
 use crate::ingest::ingest_files;
 
 /// 知识库服务端口（`contracts/interface-contracts.md` §3.1）。
@@ -73,6 +75,12 @@ pub struct IngestDeps {
     pub index: Arc<dyn IndexService>,
 }
 
+/// 在途操作（供 `kb_list.in_flight_op` 与 `kb_cancel_op` 使用）。
+struct OpEntry {
+    handle: OperationHandle,
+    cancel: CancelToken,
+}
+
 /// 知识库服务实现。
 pub struct KbServiceImpl {
     app: Arc<dyn AppRepo>,
@@ -81,6 +89,8 @@ pub struct KbServiceImpl {
     storage_root: PathBuf,
     opened: Mutex<Option<OpenedKb>>,
     ingest: Option<Arc<IngestDeps>>,
+    /// 在途长任务（create/import/export/delete）：只保存句柄与取消令牌。
+    ops: Arc<Mutex<HashMap<String, OpEntry>>>,
 }
 
 impl KbServiceImpl {
@@ -98,7 +108,31 @@ impl KbServiceImpl {
             storage_root,
             opened: Mutex::new(None),
             ingest: None,
+            ops: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    /// 登记在途操作，返回可共享的取消令牌。
+    fn begin_op(&self, handle: &OperationHandle) -> CancelToken {
+        let cancel = CancelToken::new();
+        if let Ok(mut ops) = self.ops.lock() {
+            ops.insert(
+                handle.op_id.clone(),
+                OpEntry {
+                    handle: handle.clone(),
+                    cancel: cancel.clone(),
+                },
+            );
+        }
+        cancel
+    }
+
+    /// 某个库是否有在途操作（导入/融合/重构等排他操作的 `KB_BUSY` 判据）。
+    fn has_op_for(&self, kb_id: &str) -> bool {
+        self.ops
+            .lock()
+            .map(|ops| ops.values().any(|entry| entry.handle.kb_id == kb_id))
+            .unwrap_or(false)
     }
 
     /// 装配解析/分块/索引（W1-A4）；不装配时 `create` 只复制/建库/注册。
@@ -193,6 +227,17 @@ impl KnowledgeBaseService for KbServiceImpl {
                 summary.status = KbStatus::Missing;
             }
         }
+        // 在途任务以内存表为准（§1.3：事件只是通知，`kb_list` 是权威进度来源）。
+        if let Ok(ops) = self.ops.lock() {
+            for summary in &mut summaries {
+                if let Some(entry) = ops
+                    .values()
+                    .find(|entry| entry.handle.kb_id == summary.kb_id)
+                {
+                    summary.in_flight_op = Some(entry.handle.clone());
+                }
+            }
+        }
         Ok(summaries)
     }
 
@@ -240,10 +285,24 @@ impl KnowledgeBaseService for KbServiceImpl {
         let events = self.events.clone();
         let storage_root = self.storage_root.clone();
         let ingest = self.ingest.clone();
+        let ops = self.ops.clone();
+        let cancel = self.begin_op(&handle);
         let worker_name = name.clone();
         let worker_kb_id = kb_id.clone();
-        let worker_op_id = op_id.clone();
+        let worker_handle = handle.clone();
+        let worker_cancel = cancel.clone();
         let _ = std::thread::spawn(move || {
+            let progress = |phase: &str, done: u32, total: u32| {
+                events.emit(Event::kb_op_progress(&KbOpProgressEvent {
+                    op_id: worker_handle.op_id.clone(),
+                    kb_id: worker_handle.kb_id.clone(),
+                    kind: OpKind::KbCreate,
+                    phase: phase.to_owned(),
+                    done,
+                    total,
+                    message: None,
+                }));
+            };
             let outcome = run_create(
                 &storage_root,
                 &app,
@@ -252,43 +311,53 @@ impl KnowledgeBaseService for KbServiceImpl {
                 &worker_name,
                 &source,
                 parse_mode.as_deref(),
+                &worker_cancel,
+                &progress,
             );
             match outcome {
                 Ok((copied_files, copied_bytes)) => {
+                    let root = storage_root.join(&worker_kb_id);
                     let mut status = OpStatus::Succeeded;
                     let mut result = serde_json::json!({
                         "files": copied_files,
                         "bytes": copied_bytes,
                     });
-                    if let Some(ingest) = ingest.as_ref() {
-                        let root = storage_root.join(&worker_kb_id);
+                    let mut cancelled = false;
+                    let ingest_progress = |done: u32, total: u32| {
+                        progress("indexing", done, total);
+                    };
+                    if let Some(deps) = ingest.as_ref() {
+                        progress("indexing", 0, 0);
                         let runtime = tokio::runtime::Builder::new_current_thread()
                             .enable_all()
                             .build();
                         match runtime {
-                            Ok(runtime) => {
-                                let summary = runtime.block_on(ingest_files(
-                                    &worker_kb_id,
-                                    &root,
-                                    ingest.parser.as_ref(),
-                                    ingest.chunker.as_ref(),
-                                    ingest.index.as_ref(),
-                                ));
-                                match summary {
-                                    Ok(summary) => {
-                                        if summary.failed > 0 {
-                                            status = OpStatus::PartialFailed;
-                                        }
-                                        result["indexed"] = serde_json::json!(summary.indexed);
-                                        result["skipped"] = serde_json::json!(summary.skipped);
-                                        result["failed"] = serde_json::json!(summary.failed);
-                                    }
-                                    Err(error) => {
+                            Ok(runtime) => match runtime.block_on(ingest_files(
+                                &worker_kb_id,
+                                &root,
+                                deps.parser.as_ref(),
+                                deps.chunker.as_ref(),
+                                deps.index.as_ref(),
+                                &worker_cancel,
+                                &ingest_progress,
+                            )) {
+                                Ok(summary) => {
+                                    if summary.failed > 0 {
                                         status = OpStatus::PartialFailed;
-                                        result["indexing_error"] = serde_json::json!(error.message);
                                     }
+                                    result["indexed"] = serde_json::json!(summary.indexed);
+                                    result["skipped"] = serde_json::json!(summary.skipped);
+                                    result["failed"] = serde_json::json!(summary.failed);
                                 }
-                            }
+                                Err(error) if error.code == ErrorCode::Cancelled => {
+                                    cancelled = true;
+                                    result["indexing_error"] = serde_json::json!(error.message);
+                                }
+                                Err(error) => {
+                                    status = OpStatus::PartialFailed;
+                                    result["indexing_error"] = serde_json::json!(error.message);
+                                }
+                            },
                             Err(error) => {
                                 status = OpStatus::PartialFailed;
                                 result["indexing_error"] =
@@ -296,29 +365,57 @@ impl KnowledgeBaseService for KbServiceImpl {
                             }
                         }
                     }
+                    if cancelled || worker_cancel.is_cancelled() {
+                        cleanup_cancelled(&app, &worker_kb_id, &root);
+                        events.emit(Event::kb_op_done(&KbOpDoneEvent {
+                            op_id: worker_handle.op_id.clone(),
+                            kb_id: worker_kb_id.clone(),
+                            kind: OpKind::KbCreate,
+                            status: OpStatus::Cancelled,
+                            result: Some(result),
+                            error: Some(AppError::cancelled()),
+                        }));
+                    } else {
+                        let _ = refresh_registry(&app, &worker_kb_id, &root);
+                        events.emit(Event::kb_op_done(&KbOpDoneEvent {
+                            op_id: worker_handle.op_id.clone(),
+                            kb_id: worker_kb_id.clone(),
+                            kind: OpKind::KbCreate,
+                            status,
+                            result: Some(result),
+                            error: None,
+                        }));
+                        events.emit(Event::kb_changed(&KbChangedEvent {
+                            kb_id: worker_kb_id.clone(),
+                            what: KbChangeKind::Files,
+                        }));
+                    }
+                }
+                Err(error) if error.code == ErrorCode::Cancelled => {
+                    let root = storage_root.join(&worker_kb_id);
+                    cleanup_cancelled(&app, &worker_kb_id, &root);
                     events.emit(Event::kb_op_done(&KbOpDoneEvent {
-                        op_id: worker_op_id,
+                        op_id: worker_handle.op_id.clone(),
                         kb_id: worker_kb_id.clone(),
                         kind: OpKind::KbCreate,
-                        status,
-                        result: Some(result),
-                        error: None,
-                    }));
-                    events.emit(Event::kb_changed(&KbChangedEvent {
-                        kb_id: worker_kb_id,
-                        what: KbChangeKind::Files,
+                        status: OpStatus::Cancelled,
+                        result: None,
+                        error: Some(error),
                     }));
                 }
                 Err(error) => {
                     events.emit(Event::kb_op_done(&KbOpDoneEvent {
-                        op_id: worker_op_id,
-                        kb_id: worker_kb_id,
+                        op_id: worker_handle.op_id.clone(),
+                        kb_id: worker_kb_id.clone(),
                         kind: OpKind::KbCreate,
                         status: OpStatus::Failed,
                         result: None,
                         error: Some(error),
                     }));
                 }
+            }
+            if let Ok(mut ops) = ops.lock() {
+                ops.remove(&worker_handle.op_id);
             }
         });
 
@@ -390,15 +487,32 @@ impl KnowledgeBaseService for KbServiceImpl {
 
         let app = self.app.clone();
         let events = self.events.clone();
+        let ops = self.ops.clone();
+        let cancel = self.begin_op(&handle);
+        let worker_handle = handle.clone();
         let worker_kb_id = kb_id.to_owned();
         let root_dir = PathBuf::from(&summary.root_dir);
         let _ = std::thread::spawn(move || {
+            if cancel.is_cancelled() {
+                events.emit(Event::kb_op_done(&KbOpDoneEvent {
+                    op_id: worker_handle.op_id.clone(),
+                    kb_id: worker_kb_id.clone(),
+                    kind: OpKind::KbDelete,
+                    status: OpStatus::Cancelled,
+                    result: None,
+                    error: Some(AppError::cancelled()),
+                }));
+                if let Ok(mut ops) = ops.lock() {
+                    ops.remove(&worker_handle.op_id);
+                }
+                return;
+            }
             let outcome = run_delete(&app, &worker_kb_id, &root_dir);
             match outcome {
                 Ok(()) => {
                     events.emit(Event::kb_op_done(&KbOpDoneEvent {
-                        op_id,
-                        kb_id: worker_kb_id,
+                        op_id: worker_handle.op_id.clone(),
+                        kb_id: worker_kb_id.clone(),
                         kind: OpKind::KbDelete,
                         status: OpStatus::Succeeded,
                         result: Some(serde_json::json!({})),
@@ -407,8 +521,8 @@ impl KnowledgeBaseService for KbServiceImpl {
                 }
                 Err(error) => {
                     events.emit(Event::kb_op_done(&KbOpDoneEvent {
-                        op_id,
-                        kb_id: worker_kb_id,
+                        op_id: worker_handle.op_id.clone(),
+                        kb_id: worker_kb_id.clone(),
                         kind: OpKind::KbDelete,
                         status: OpStatus::Failed,
                         result: None,
@@ -416,17 +530,290 @@ impl KnowledgeBaseService for KbServiceImpl {
                     }));
                 }
             }
+            if let Ok(mut ops) = ops.lock() {
+                ops.remove(&worker_handle.op_id);
+            }
         });
 
         Ok(handle)
     }
 
-    async fn import(&self, _request: ImportKbRequest) -> AppResult<OperationHandle> {
-        Err(pending("import", "W2"))
+    async fn import(&self, request: ImportKbRequest) -> AppResult<OperationHandle> {
+        let zip = PathBuf::from(request.zip_path.trim());
+        if !zip.is_file() {
+            return Err(AppError::new(
+                ErrorCode::PathNotFound,
+                "export zip does not exist",
+            ));
+        }
+        let storage_root = request
+            .target_storage_root
+            .as_deref()
+            .map(str::trim)
+            .filter(|root| !root.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.storage_root.clone());
+
+        let kb_id = new_kb_id();
+        let handle = OperationHandle {
+            op_id: new_op_id(),
+            kb_id: kb_id.clone(),
+            kind: OpKind::KbImport,
+            started_at: now_rfc3339_ms(),
+        };
+        let cancel = self.begin_op(&handle);
+        let worker_handle = handle.clone();
+        let worker_cancel = cancel.clone();
+        let worker_kb_id = kb_id.clone();
+        let worker_name = request.target_name.clone();
+        let app = self.app.clone();
+        let events = self.events.clone();
+        let ops = self.ops.clone();
+        let ingest = self.ingest.clone();
+
+        let _ = std::thread::spawn(move || {
+            let progress = |phase: &str, done: u32, total: u32| {
+                events.emit(Event::kb_op_progress(&KbOpProgressEvent {
+                    op_id: worker_handle.op_id.clone(),
+                    kb_id: worker_handle.kb_id.clone(),
+                    kind: OpKind::KbImport,
+                    phase: phase.to_owned(),
+                    done,
+                    total,
+                    message: None,
+                }));
+            };
+            let finish =
+                |status: OpStatus, result: Option<serde_json::Value>, error: Option<AppError>| {
+                    events.emit(Event::kb_op_done(&KbOpDoneEvent {
+                        op_id: worker_handle.op_id.clone(),
+                        kb_id: worker_kb_id.clone(),
+                        kind: OpKind::KbImport,
+                        status,
+                        result,
+                        error,
+                    }));
+                };
+
+            match import_kb(
+                &zip,
+                &storage_root,
+                &worker_kb_id,
+                worker_name.as_deref(),
+                &worker_cancel,
+                &progress,
+            ) {
+                Ok(imported) => {
+                    // 导入库清空旧 file/chunk 行后重建索引（DEC-20261213-37）。
+                    let prepared = (|| -> AppResult<KbMetaRow> {
+                        let repo = SqliteKbRepo::open(
+                            &imported.kb_id,
+                            &imported.root_dir.join("kb.sqlite3"),
+                        )?;
+                        repo.reset_files()?;
+                        repo.kb_meta_get(&imported.kb_id)?.ok_or_else(|| {
+                            AppError::new(ErrorCode::KbCorrupted, "imported kb_meta row is missing")
+                        })
+                    })();
+                    let meta = match prepared {
+                        Ok(meta) => meta,
+                        Err(error) => {
+                            let _ = std::fs::remove_dir_all(&imported.root_dir);
+                            finish(OpStatus::Failed, None, Some(error));
+                            if let Ok(mut ops) = ops.lock() {
+                                ops.remove(&worker_handle.op_id);
+                            }
+                            return;
+                        }
+                    };
+                    let summary = summary_from_meta(&meta, &imported.root_dir, imported.size_bytes);
+                    if let Err(error) = app.registry_put(&summary) {
+                        let _ = std::fs::remove_dir_all(&imported.root_dir);
+                        finish(OpStatus::Failed, None, Some(error));
+                        if let Ok(mut ops) = ops.lock() {
+                            ops.remove(&worker_handle.op_id);
+                        }
+                        return;
+                    }
+
+                    let mut status = OpStatus::Succeeded;
+                    let mut result = serde_json::json!({
+                        "files": imported.files,
+                        "bytes": imported.size_bytes,
+                    });
+                    let mut cancelled = false;
+                    let ingest_progress = |done: u32, total: u32| {
+                        progress("indexing", done, total);
+                    };
+                    if let Some(deps) = ingest.as_ref() {
+                        progress("indexing", 0, 0);
+                        match tokio::runtime::Builder::new_current_thread()
+                            .enable_all()
+                            .build()
+                        {
+                            Ok(runtime) => match runtime.block_on(ingest_files(
+                                &imported.kb_id,
+                                &imported.root_dir,
+                                deps.parser.as_ref(),
+                                deps.chunker.as_ref(),
+                                deps.index.as_ref(),
+                                &worker_cancel,
+                                &ingest_progress,
+                            )) {
+                                Ok(summary) => {
+                                    if summary.failed > 0 {
+                                        status = OpStatus::PartialFailed;
+                                    }
+                                    result["indexed"] = serde_json::json!(summary.indexed);
+                                    result["skipped"] = serde_json::json!(summary.skipped);
+                                    result["failed"] = serde_json::json!(summary.failed);
+                                }
+                                Err(error) if error.code == ErrorCode::Cancelled => {
+                                    cancelled = true;
+                                    result["indexing_error"] = serde_json::json!(error.message);
+                                }
+                                Err(error) => {
+                                    status = OpStatus::PartialFailed;
+                                    result["indexing_error"] = serde_json::json!(error.message);
+                                }
+                            },
+                            Err(error) => {
+                                status = OpStatus::PartialFailed;
+                                result["indexing_error"] =
+                                    serde_json::json!(format!("runtime: {error}"));
+                            }
+                        }
+                    }
+                    if cancelled || worker_cancel.is_cancelled() {
+                        cleanup_cancelled(&app, &imported.kb_id, &imported.root_dir);
+                        finish(
+                            OpStatus::Cancelled,
+                            Some(result),
+                            Some(AppError::cancelled()),
+                        );
+                    } else {
+                        let _ = refresh_registry(&app, &imported.kb_id, &imported.root_dir);
+                        finish(status, Some(result), None);
+                        events.emit(Event::kb_changed(&KbChangedEvent {
+                            kb_id: imported.kb_id.clone(),
+                            what: KbChangeKind::Files,
+                        }));
+                    }
+                }
+                Err(error) if error.code == ErrorCode::Cancelled => {
+                    finish(OpStatus::Cancelled, None, Some(error));
+                }
+                Err(error) => {
+                    finish(OpStatus::Failed, None, Some(error));
+                }
+            }
+            if let Ok(mut ops) = ops.lock() {
+                ops.remove(&worker_handle.op_id);
+            }
+        });
+
+        Ok(handle)
     }
 
-    async fn export(&self, _request: ExportRequest) -> AppResult<OperationHandle> {
-        Err(pending("export", "W2"))
+    async fn export(&self, request: ExportRequest) -> AppResult<OperationHandle> {
+        let kb = self.current().ok_or_else(|| {
+            AppError::new(
+                ErrorCode::KbNotFound,
+                "no knowledge base is open (kb_export exports the open knowledge base)",
+            )
+        })?;
+        if self.has_op_for(&kb.kb_id) {
+            return Err(AppError::new(
+                ErrorCode::KbBusy,
+                "knowledge base has an operation in flight",
+            ));
+        }
+        let handle = OperationHandle {
+            op_id: new_op_id(),
+            kb_id: kb.kb_id.clone(),
+            kind: OpKind::KbExport,
+            started_at: now_rfc3339_ms(),
+        };
+        let cancel = self.begin_op(&handle);
+        let worker_handle = handle.clone();
+        let worker_cancel = cancel.clone();
+        let root = PathBuf::from(&kb.root_dir);
+        let previous_status = kb.status;
+        let app = self.app.clone();
+        let events = self.events.clone();
+        let ops = self.ops.clone();
+
+        // 导出期间持“忙”：UI 显示进度，且该库的写操作会被 `KB_BUSY` 挡住（§6）。
+        app.registry_set_status(&worker_handle.kb_id, KbStatus::Busy)?;
+
+        let _ = std::thread::spawn(move || {
+            let progress = |phase: &str, done: u32, total: u32| {
+                events.emit(Event::kb_op_progress(&KbOpProgressEvent {
+                    op_id: worker_handle.op_id.clone(),
+                    kb_id: worker_handle.kb_id.clone(),
+                    kind: OpKind::KbExport,
+                    phase: phase.to_owned(),
+                    done,
+                    total,
+                    message: None,
+                }));
+            };
+            let outcome = (|| -> AppResult<crate::archive::ExportOutcome> {
+                let repo =
+                    SqliteKbRepo::open_existing(&worker_handle.kb_id, &root.join("kb.sqlite3"))?;
+                export_kb(
+                    &worker_handle.kb_id,
+                    &root,
+                    &repo,
+                    &request,
+                    &worker_cancel,
+                    &progress,
+                )
+            })();
+            let _ = app.registry_set_status(&worker_handle.kb_id, previous_status);
+            match outcome {
+                Ok(outcome) => {
+                    events.emit(Event::kb_op_done(&KbOpDoneEvent {
+                        op_id: worker_handle.op_id.clone(),
+                        kb_id: worker_handle.kb_id.clone(),
+                        kind: OpKind::KbExport,
+                        status: OpStatus::Succeeded,
+                        result: Some(serde_json::json!({
+                            "zip_path": request.zip_path,
+                            "files": outcome.files,
+                            "bytes": outcome.bytes,
+                            "chunks": outcome.chunks,
+                        })),
+                        error: None,
+                    }));
+                }
+                Err(error) if error.code == ErrorCode::Cancelled => {
+                    events.emit(Event::kb_op_done(&KbOpDoneEvent {
+                        op_id: worker_handle.op_id.clone(),
+                        kb_id: worker_handle.kb_id.clone(),
+                        kind: OpKind::KbExport,
+                        status: OpStatus::Cancelled,
+                        result: None,
+                        error: Some(error),
+                    }));
+                }
+                Err(error) => {
+                    events.emit(Event::kb_op_done(&KbOpDoneEvent {
+                        op_id: worker_handle.op_id.clone(),
+                        kb_id: worker_handle.kb_id.clone(),
+                        kind: OpKind::KbExport,
+                        status: OpStatus::Failed,
+                        result: None,
+                        error: Some(error),
+                    }));
+                }
+            }
+            if let Ok(mut ops) = ops.lock() {
+                ops.remove(&worker_handle.op_id);
+            }
+        });
+
+        Ok(handle)
     }
 
     async fn merge(&self, _request: MergeRequest) -> AppResult<OperationHandle> {
@@ -437,13 +824,22 @@ impl KnowledgeBaseService for KbServiceImpl {
         Err(pending("rebuild", "W3"))
     }
 
-    async fn cancel(&self, _op_id: &str) -> AppResult<()> {
-        // W1 没有可取消的检查点（复制/删除的取消随 W2 的任务队列一起做）；按契约幂等返回 Ok。
+    async fn cancel(&self, op_id: &str) -> AppResult<()> {
+        // 契约：幂等；未知/已完成 → Ok；已知在途 → 触发取消并把清理交给工作线程。
+        let token = self
+            .ops
+            .lock()
+            .ok()
+            .and_then(|ops| ops.get(op_id).map(|entry| entry.cancel.clone()));
+        if let Some(token) = token {
+            token.cancel();
+        }
         Ok(())
     }
 }
 
 /// 线程里的建库：复制 → 建库 → rename → 注册；任一步失败清理暂存/成品目录。
+#[allow(clippy::too_many_arguments)] // 线程入口：参数即一次建库的全部输入，拆结构体反而更难读
 fn run_create(
     storage_root: &Path,
     app: &Arc<dyn AppRepo>,
@@ -452,13 +848,17 @@ fn run_create(
     name: &str,
     source: &Path,
     parse_mode: Option<&str>,
+    cancel: &CancelToken,
+    progress: &dyn Fn(&str, u32, u32),
 ) -> AppResult<(u64, u64)> {
     let staging = storage_root.join(format!("{kb_id}.tmp"));
     let final_dir = storage_root.join(kb_id);
+    cancel.check()?;
+    // 先预算文件数（源目录不可读时不应留下 .tmp）。
+    let (total_files, _) = count_tree(source, cancel)?;
 
     std::fs::create_dir_all(&staging)
         .map_err(|error| io_error("create staging directory", &error))?;
-
     let mut copied_files = 0u64;
     let mut copied_bytes = 0u64;
     let prepared = copy_tree(
@@ -466,8 +866,12 @@ fn run_create(
         &staging.join("files"),
         &mut copied_files,
         &mut copied_bytes,
+        total_files,
+        cancel,
+        progress,
     )
     .and_then(|()| {
+        cancel.check()?;
         create_database(kb_id, name, &staging, &final_dir, app_settings, parse_mode)?;
         Ok(())
     });
@@ -504,6 +908,60 @@ fn run_create(
         return Err(error);
     }
     Ok((copied_files, copied_bytes))
+}
+
+/// 取消后的清理：删半成品目录与注册表行（失败忽略，留给启动清理兜底）。
+fn cleanup_cancelled(app: &Arc<dyn AppRepo>, kb_id: &str, root: &Path) {
+    let _ = std::fs::remove_dir_all(root);
+    let _ = app.registry_delete(kb_id);
+}
+
+/// 按 `kb_meta` 的真实统计刷新注册表（入库/导入收尾调用）。
+fn refresh_registry(app: &Arc<dyn AppRepo>, kb_id: &str, root: &Path) -> AppResult<KbSummary> {
+    let repo = SqliteKbRepo::open_existing(kb_id, &root.join("kb.sqlite3"))?;
+    repo.stats_refresh()?;
+    let meta = repo.kb_meta_get(kb_id)?.ok_or_else(|| {
+        AppError::new(
+            ErrorCode::KbCorrupted,
+            "kb_meta row is missing (knowledge base is not initialised)",
+        )
+    })?;
+    let mut summary = app
+        .registry_get(kb_id)?
+        .unwrap_or_else(|| summary_from_meta(&meta, root, 0));
+    summary.name = meta.name.clone();
+    summary.root_dir = meta.root_dir.clone();
+    summary.status = KbStatus::Ready;
+    summary.app_version = meta.app_version.clone();
+    summary.schema_version = meta.schema_version;
+    summary.stats.files = meta.stats_files;
+    summary.stats.chunks = meta.stats_chunks;
+    summary.stats.vectors = meta.stats_vectors;
+    summary.stats.fail_count = meta.stats_failed;
+    summary.in_flight_op = None;
+    app.registry_put(&summary)?;
+    Ok(summary)
+}
+
+/// 由 `kb_meta` 组装注册表行（新建/导入共用）。
+fn summary_from_meta(meta: &KbMetaRow, root: &Path, size_bytes: u64) -> KbSummary {
+    KbSummary {
+        kb_id: meta.kb_id.clone(),
+        name: meta.name.clone(),
+        root_dir: root.to_string_lossy().to_string(),
+        status: KbStatus::Ready,
+        last_opened_at: None,
+        stats: KbStats {
+            files: meta.stats_files,
+            chunks: meta.stats_chunks,
+            vectors: meta.stats_vectors,
+            fail_count: meta.stats_failed,
+            size_bytes,
+        },
+        app_version: meta.app_version.clone(),
+        schema_version: meta.schema_version,
+        in_flight_op: None,
+    }
 }
 
 /// 线程里的删除：删目录 → 删注册表。
@@ -570,28 +1028,75 @@ fn parse_mineru_mode(value: &str) -> AppResult<MineruMode> {
 }
 
 /// 递归复制源目录到副本根；跳过符号链接（避免把库外内容带进知识库）。
-fn copy_tree(source: &Path, target: &Path, files: &mut u64, bytes: &mut u64) -> AppResult<()> {
+fn copy_tree(
+    source: &Path,
+    target: &Path,
+    files: &mut u64,
+    bytes: &mut u64,
+    total_files: u64,
+    cancel: &CancelToken,
+    progress: &dyn Fn(&str, u32, u32),
+) -> AppResult<()> {
     std::fs::create_dir_all(target)
         .map_err(|error| io_error("create destination directory", &error))?;
     let entries =
         std::fs::read_dir(source).map_err(|error| io_error("read source directory", &error))?;
     for entry in entries {
+        cancel.check()?;
         let entry = entry.map_err(|error| io_error("read source entry", &error))?;
         let file_type = entry
             .file_type()
             .map_err(|error| io_error("inspect source entry", &error))?;
         let destination = target.join(entry.file_name());
         if file_type.is_dir() {
-            copy_tree(&entry.path(), &destination, files, bytes)?;
+            copy_tree(
+                &entry.path(),
+                &destination,
+                files,
+                bytes,
+                total_files,
+                cancel,
+                progress,
+            )?;
         } else if file_type.is_file() {
             std::fs::copy(entry.path(), &destination)
                 .map_err(|error| io_error("copy file into knowledge base", &error))?;
             let size = entry.metadata().map(|meta| meta.len()).unwrap_or(0);
             *files += 1;
             *bytes += size;
+            progress(
+                "copying",
+                (*files).min(u64::from(u32::MAX)) as u32,
+                total_files.min(u64::from(u32::MAX)) as u32,
+            );
         }
     }
     Ok(())
+}
+
+/// 预算源目录文件数（进度总数；不预读内容）。
+fn count_tree(source: &Path, cancel: &CancelToken) -> AppResult<(u64, u64)> {
+    cancel.check()?;
+    let mut files = 0u64;
+    let mut bytes = 0u64;
+    let entries =
+        std::fs::read_dir(source).map_err(|error| io_error("read source directory", &error))?;
+    for entry in entries {
+        cancel.check()?;
+        let entry = entry.map_err(|error| io_error("read source entry", &error))?;
+        let file_type = entry
+            .file_type()
+            .map_err(|error| io_error("inspect source entry", &error))?;
+        if file_type.is_dir() {
+            let (nested_files, nested_bytes) = count_tree(&entry.path(), cancel)?;
+            files += nested_files;
+            bytes += nested_bytes;
+        } else if file_type.is_file() {
+            files += 1;
+            bytes += entry.metadata().map(|meta| meta.len()).unwrap_or(0);
+        }
+    }
+    Ok((files, bytes))
 }
 
 fn knowledge_base_from(meta: &KbMetaRow, settings: &KbSettings, root: &Path) -> KnowledgeBase {
@@ -633,13 +1138,27 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     /// 临时目录：用纳秒时间戳保证唯一，测试结束删除。
+    ///
+    /// 优先 `PERKNOW_TEST_TMP`（受限环境里 `%TEMP%` 不可写时显式指定），
+    /// 否则回退到 `<cwd>/.tmp/test-tmp`，保证本机与 CI 都能跑。
     fn temp_root(label: &str) -> PathBuf {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("system clock")
             .as_nanos();
-        let path = std::env::temp_dir().join(format!("perknow-{label}-{nanos}"));
-        std::fs::create_dir_all(&path).expect("create temp root");
+        let name = format!("perknow-{label}-{nanos}");
+        let mut base = std::env::var_os("PERKNOW_TEST_TMP")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let mut path = base.join(&name);
+        if std::fs::create_dir_all(&path).is_err() {
+            base = std::env::current_dir()
+                .unwrap_or_else(|_| PathBuf::from("."))
+                .join(".tmp")
+                .join("test-tmp");
+            path = base.join(&name);
+            std::fs::create_dir_all(&path).expect("create local temp root");
+        }
         path
     }
 
@@ -667,6 +1186,8 @@ mod tests {
             name,
             &source,
             None,
+            &CancelToken::new(),
+            &|_, _, _| {},
         )
         .expect("create knowledge base");
 
@@ -728,6 +1249,8 @@ mod tests {
                 "重开测试",
                 &source,
                 None,
+                &CancelToken::new(),
+                &|_, _, _| {},
             )
             .expect("create knowledge base");
         }
@@ -768,6 +1291,8 @@ mod tests {
             "失败知识库",
             &missing_source,
             None,
+            &CancelToken::new(),
+            &|_, _, _| {},
         );
         assert!(result.is_err());
         assert!(app
@@ -797,6 +1322,8 @@ mod tests {
             "打开测试",
             &source,
             None,
+            &CancelToken::new(),
+            &|_, _, _| {},
         )
         .expect("create knowledge base");
 
@@ -818,6 +1345,75 @@ mod tests {
 
         // 释放连接后才能删目录（Windows 上打开中的数据库文件无法删除）。
         drop(service);
+        let _ = std::fs::remove_dir_all(&storage_root);
+        let _ = std::fs::remove_dir_all(&source);
+    }
+
+    /// W2-A1：导出→导入回到新库，清单/校验和/主键重写都走通。
+    #[test]
+    fn export_then_import_roundtrip() {
+        let storage_root = temp_root("kb-export");
+        let source = temp_root("kb-export-src");
+        std::fs::write(source.join("a.md"), b"# hello\n").expect("write source file");
+        let app: std::sync::Arc<dyn AppRepo> = std::sync::Arc::new(
+            SqliteAppRepo::open(&storage_root.join("app.sqlite3")).expect("open app db"),
+        );
+        let app_settings = default_app_settings(&storage_root);
+        run_create(
+            &storage_root,
+            &app,
+            &app_settings,
+            "0199export",
+            "导出测试",
+            &source,
+            None,
+            &CancelToken::new(),
+            &|_, _, _| {},
+        )
+        .expect("create knowledge base");
+
+        let zip_path = storage_root.join("kb-export.zip");
+        let request = ExportRequest {
+            zip_path: zip_path.to_string_lossy().to_string(),
+            include_cache: false,
+            include_index: false,
+        };
+        let root = storage_root.join("0199export");
+        let cancel = CancelToken::new();
+        let repo =
+            SqliteKbRepo::open_existing("0199export", &root.join("kb.sqlite3")).expect("open kb");
+        let outcome = export_kb("0199export", &root, &repo, &request, &cancel, &|_, _, _| {})
+            .expect("export");
+        assert_eq!(outcome.files, 2, "kb.sqlite3 + a.md");
+        drop(repo);
+
+        let imported = import_kb(
+            &zip_path,
+            &storage_root,
+            "0199import",
+            None,
+            &cancel,
+            &|_, _, _| {},
+        )
+        .expect("import");
+        assert_eq!(imported.kb_id, "0199import");
+        assert_eq!(imported.files, 1);
+        assert!(imported.root_dir.join("kb.sqlite3").is_file());
+        assert!(imported.root_dir.join("files").join("a.md").is_file());
+
+        let repo = SqliteKbRepo::open("0199import", &imported.root_dir.join("kb.sqlite3"))
+            .expect("open imported kb");
+        let meta = repo
+            .kb_meta_get("0199import")
+            .expect("read meta")
+            .expect("meta row");
+        assert_eq!(meta.name, "导出测试");
+        assert_eq!(
+            meta.root_dir,
+            imported.root_dir.to_string_lossy().to_string()
+        );
+        drop(repo);
+
         let _ = std::fs::remove_dir_all(&storage_root);
         let _ = std::fs::remove_dir_all(&source);
     }

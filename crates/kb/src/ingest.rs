@@ -40,6 +40,8 @@ pub async fn ingest_files(
     parser: &dyn DocumentParser,
     chunker: &dyn Chunker,
     index: &dyn IndexService,
+    cancel: &CancelToken,
+    progress: &dyn Fn(u32, u32),
 ) -> AppResult<IngestSummary> {
     let repo = SqliteKbRepo::open(kb_id, &root.join("kb.sqlite3"))?;
     let settings = repo.settings_get()?;
@@ -48,7 +50,9 @@ pub async fn ingest_files(
     collect_files(&files_root, &files_root, &mut files)?;
 
     let mut summary = IngestSummary::default();
-    for (rel_path, abs_path) in files {
+    let total = files.len() as u32;
+    for (position, (rel_path, abs_path)) in files.into_iter().enumerate() {
+        cancel.check()?;
         match ingest_one(
             kb_id, &repo, parser, chunker, index, &settings, &rel_path, &abs_path,
         )
@@ -63,6 +67,7 @@ pub async fn ingest_files(
                 let _ = error;
             }
         }
+        progress((position + 1).min(u32::MAX as usize) as u32, total);
     }
 
     if summary.indexed > 0 {
@@ -371,9 +376,17 @@ mod tests {
         let index = IndexStore::bm25_only(root.join("tantivy"));
         let parser = FakeParser;
         let chunker = RecursiveChunker;
-        let summary = ingest_files(kb_id, &root, &parser, &chunker, &index)
-            .await
-            .expect("ingest");
+        let summary = ingest_files(
+            kb_id,
+            &root,
+            &parser,
+            &chunker,
+            &index,
+            &CancelToken::new(),
+            &|_, _| {},
+        )
+        .await
+        .expect("ingest");
         assert_eq!(summary.indexed, 1);
         assert_eq!(summary.failed, 0);
         let node = repo

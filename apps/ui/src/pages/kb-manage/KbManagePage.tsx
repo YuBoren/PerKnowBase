@@ -4,8 +4,10 @@ import { useCallback, useEffect, useState } from "react";
 import { EmptyState } from "../../components/EmptyState";
 import { PageHeader } from "../../components/PageHeader";
 import { commands } from "../../lib/tauri-api";
-import type { AppError, KbOpDoneEvent, KbSummary } from "../../lib/tauri-api";
+import type { AppError, KbOpDoneEvent, KbOpProgressEvent, KbSummary } from "../../lib/tauri-api";
+import { errorText } from "../../lib/errors";
 import { useKbOpDone } from "../../features/kb-events/use-kb-op-done";
+import { useKbOpProgress } from "../../features/kb-events/use-kb-op-progress";
 import { useAppStore } from "../../lib/store/app-store";
 import { t } from "../../locales/zh-CN";
 
@@ -33,6 +35,13 @@ const TEXT = {
   deleteConfirm: "删除知识库「{name}」？副本目录会被移除，此操作不可撤销。",
 } as const;
 
+const OP_LABEL: Record<string, string> = {
+  kb_create: "建库",
+  kb_import: "导入",
+  kb_export: "导出",
+  kb_delete: "删除",
+};
+
 const STATUS_LABEL: Record<string, string> = {
   creating: "创建中",
   ready: "可用",
@@ -59,7 +68,9 @@ export function KbManagePage() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<AppError | null>(null);
+  const [retry, setRetry] = useState<(() => void) | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [progress, setProgress] = useState<KbOpProgressEvent | null>(null);
   const [name, setName] = useState("");
   const [sourceDir, setSourceDir] = useState("");
   const currentKbId = useAppStore((state) => state.kbId);
@@ -70,8 +81,10 @@ export function KbManagePage() {
       const list = await commands.kb_list();
       setItems(list);
       setError(null);
+      setRetry(null);
     } catch (failure) {
       setError(failure as AppError);
+      setRetry(() => () => void refresh());
     } finally {
       setLoading(false);
     }
@@ -81,8 +94,14 @@ export function KbManagePage() {
     void refresh();
   }, [refresh]);
 
+  const handleProgress = useCallback((event: KbOpProgressEvent) => {
+    setProgress(event);
+  }, []);
+  useKbOpProgress(handleProgress);
+
   const handleOpDone = useCallback(
     (event: KbOpDoneEvent) => {
+      setProgress(null);
       if (event.status === "failed") {
         setError(event.error);
         setNotice(null);
@@ -101,21 +120,15 @@ export function KbManagePage() {
   );
   useKbOpDone(handleOpDone);
 
-  async function handleCreate(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const trimmedName = name.trim();
-    const trimmedSource = sourceDir.trim();
-    if (!trimmedName || !trimmedSource) {
-      setNotice(TEXT.needsInput);
-      return;
-    }
+  const runCreate = useCallback(async (kbName: string, kbSource: string) => {
     setBusy(true);
     setError(null);
     setNotice(null);
+    setRetry(null);
     try {
       const handle = await commands.kb_create({
-        name: trimmedName,
-        source_dir: trimmedSource,
+        name: kbName,
+        source_dir: kbSource,
         options: null,
       });
       setName("");
@@ -124,46 +137,76 @@ export function KbManagePage() {
       setItems(await pollList((list) => list.some((item) => item.kb_id === handle.kb_id)));
     } catch (failure) {
       setError(failure as AppError);
+      setRetry(() => () => void runCreate(kbName, kbSource));
     } finally {
       setBusy(false);
     }
+  }, []);
+
+  async function handleCreate(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const trimmedName = name.trim();
+    const trimmedSource = sourceDir.trim();
+    if (!trimmedName || !trimmedSource) {
+      setNotice(TEXT.needsInput);
+      return;
+    }
+    await runCreate(trimmedName, trimmedSource);
   }
 
+  const runOpen = useCallback(
+    async (item: KbSummary) => {
+      setBusy(true);
+      setError(null);
+      setNotice(null);
+      setRetry(null);
+      try {
+        const kb = await commands.kb_switch({ kb_id: item.kb_id });
+        setKbId(kb.kb_id);
+        setNotice(`已打开：${kb.name}`);
+        await refresh();
+      } catch (failure) {
+        setError(failure as AppError);
+        setRetry(() => () => void runOpen(item));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [refresh, setKbId],
+  );
+
   async function handleOpen(item: KbSummary) {
-    setBusy(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const kb = await commands.kb_switch({ kb_id: item.kb_id });
-      setKbId(kb.kb_id);
-      setNotice(`已打开：${kb.name}`);
-      await refresh();
-    } catch (failure) {
-      setError(failure as AppError);
-    } finally {
-      setBusy(false);
-    }
+    await runOpen(item);
   }
+
+  const runDelete = useCallback(
+    async (item: KbSummary) => {
+      setBusy(true);
+      setError(null);
+      setNotice(null);
+      setRetry(null);
+      try {
+        await commands.kb_delete({ kb_id: item.kb_id });
+        if (currentKbId === item.kb_id) {
+          setKbId(null);
+        }
+        setNotice(`删除已开始：${item.name}`);
+        setItems(await pollList((list) => !list.some((entry) => entry.kb_id === item.kb_id)));
+      } catch (failure) {
+        setError(failure as AppError);
+        setRetry(() => () => void runDelete(item));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [currentKbId, setKbId],
+  );
 
   async function handleDelete(item: KbSummary) {
     if (!window.confirm(TEXT.deleteConfirm.replace("{name}", item.name))) {
       return;
     }
-    setBusy(true);
-    setError(null);
-    setNotice(null);
-    try {
-      await commands.kb_delete({ kb_id: item.kb_id });
-      if (currentKbId === item.kb_id) {
-        setKbId(null);
-      }
-      setNotice(`删除已开始：${item.name}`);
-      setItems(await pollList((list) => !list.some((entry) => entry.kb_id === item.kb_id)));
-    } catch (failure) {
-      setError(failure as AppError);
-    } finally {
-      setBusy(false);
-    }
+    await runDelete(item);
   }
 
   return (
@@ -178,8 +221,20 @@ export function KbManagePage() {
       />
 
       {error ? (
-        <p className="kb-alert" role="alert">
-          [{error.code}] {error.message}
+        <div className="kb-alert" role="alert">
+          <span>{errorText(error)}</span>
+          <span style={{ opacity: 0.7, marginLeft: 8 }}>[{error.code}]</span>
+          {error.retryable && retry ? (
+            <button type="button" className="kb-action" onClick={retry} disabled={busy}>
+              {t("common.retry")}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      {progress ? (
+        <p className="kb-notice" role="status">
+          {OP_LABEL[progress.kind] ?? progress.kind} · {progress.phase}
+          {progress.total > 0 ? ` ${progress.done}/${progress.total}` : ""}
         </p>
       ) : null}
       {notice ? (

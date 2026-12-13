@@ -12,7 +12,7 @@
 | 契约版本 | `0.1.2` 已冻结（2026-12-12，W1 收尾）；下一增量走 `0.1.3`，流程见 `contracts/README.md` §2/§3 |
 | 分支 | `ybr`（开发分支；`master` 稳定） |
 | 当前里程碑 | W2：混合检索（BM25+向量+RRF）、手动增量同步、多标签/预览/跳转 |
-| 更新日期 | 2026-12-12 |
+| 更新日期 | 2026-12-13 |
 
 W1（建库 → 解析/分块 → BM25 → UI 极简检索）已完成：建库会自动解析 native 文本并建 BM25 索引；`search_minimal` 已由外壳接通。完成记录在 git、PR 与 `DEC-20261208-32`/`DEC-20261211-32`/`DEC-20261211-33`；本文件只列 W2 未完成项。
 
@@ -35,9 +35,9 @@ W1（建库 → 解析/分块 → BM25 → UI 极简检索）已完成：建库�
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W2-A1 | `kb_export` / `kb_import` 骨架（ZIP + manifest + 版本/校验和） | 未开始 | 导出可回导；版本不符返回 `EXPORT_VERSION_UNSUPPORTED` 类错误 |
-| W2-A2 | `kb_cancel_op` + 长任务进度/取消 | 未开始 | 建库/导入可取消；`kb://op-progress` 可展示 |
-| W2-A3 | 错误模型完善（`user_message_key`/`retryable` 全链路） | 未开始 | 前端按错误码显示本地化提示与重试入口 |
+| W2-A1 | `kb_export` / `kb_import` 骨架（ZIP + manifest + 版本/校验和） | 完成 | `archive.rs`：导出当前打开库（WAL checkpoint + manifest + checksums），导入按 format→format_version→contract_version→schema_version→checksums→文件数 校验，成功后重写主键/注册/重建 BM25；单测 `export_then_import_roundtrip` 通过；索引快照留 W3（DEC-20261213-37） |
+| W2-A2 | `kb_cancel_op` + 长任务进度/取消 | 完成 | 在途任务表（`kb_list.in_flight_op`）+ `kb://op-progress`（copying/indexing/extracting/packing）+ create/import/export 取消清理 + `kb_cancel_op` 注册；前端 `useKbOpProgress` 展示进度 |
+| W2-A3 | 错误模型完善（`user_message_key`/`retryable` 全链路） | 完成 | `locales/zh-CN` 补齐 30 条 `error.*` 文案，`lib/errors.errorText()` 统一取文案，知识库页显示本地化提示 + `retryable` 时的“重试”按钮 |
 
 ### B — 检索与索引
 
@@ -68,8 +68,8 @@ W1（建库 → 解析/分块 → BM25 → UI 极简检索）已完成：建库�
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W2-X1 | CI 增加 sidecar/ONNX Runtime 实跑 | 未开始 | `onnx_interim` 不再 skip；sidecar 集成测试在 CI 通过 |
-| W2-X2 | `0.1.3` 契约增量（`FileNode.is_dir` 等） | 未开始 | 先 DEC 再改契约/迁移；不阻塞 W2 主线 |
+| W2-X1 | CI 增加 sidecar/ONNX Runtime 实跑 | 完成 | 新增 `onnx` 作业（缓存并下载 ONNX Runtime 1.17.3，设 `ORT_DYLIB_PATH` 后跑 `onnx_interim`）；sidecar 集成测试随 `rust` 作业在 Linux 执行。**需在分支保护把 `onnx` 加为 required check** |
+| W2-X2 | `0.1.3` 契约增量（`FileNode.is_dir` 等） | 阻塞 | 等 C/D 对 `DEC-20261206-31` 的确认；确认后 A 改契约 0.1.3 + `0002_file_is_dir.sql` + 存储/排序 |
 
 **W2 联调顺序**：B1/B4 → C1/C2 → A1/A2 → D1/D2；B2/B3 在 B1 后并行；X1 随首个 PR 落地。
 
@@ -85,13 +85,14 @@ W1（建库 → 解析/分块 → BM25 → UI 极简检索）已完成：建库�
 ## 5. 阻塞与待决
 
 - **Qdrant 二进制/collection**：W2-B1 需要确定分发方式与版本；引入 `qdrant-client` 或继续手写 HTTP 都要先写 DEC 并登记 `LICENSES/`。
-- **ONNX Runtime 未进 CI**：`ort` 走 `load-dynamic`，CI 没有 `onnxruntime` 动态库，`onnx_interim` 目前 skip；W2-X1 补下载/缓存步骤。
+- **ONNX Runtime**：CI 已有 `onnx` 作业（下载/缓存 1.17.3 + `ORT_DYLIB_PATH` 实跑 `onnx_interim`）；本机无运行库时仍按“环境缺失”跳过，属预期。
 - **本机 MSVC 已修复**：dev profile 已关闭第三方依赖的调试信息（`[profile.dev.package."*"] debug = 0`），`cargo run -p perknow-desktop` 直接编译不再触发 cl D8050；CI 仍为最终闸门。
 - **AppData 不可写**：若执行环境限制写 `%APPDATA%`，debug 构建自动退回 `<cwd>/.tmp/appdata`；也可显式设 `PERKNOW_APP_DATA`。WebView2 数据目录固定在应用数据目录下，避免再落到 AppData。
 - **前端加载方式**：`cargo run` 直接加载 `apps/ui/dist`（`tauri.conf.json` 不配 `devUrl`）；改前端后先 `pnpm --dir apps/ui build`。
 - **sidecar round-trip 本机失败**：本机长临时路径下 `parse_file` 返回 `INTERNAL`（sidecar 直接调用同一参数可成功，疑似路径长度/权限）；CI Linux 需保持该集成测试为必过项。
 - **E2E 未实跑**：本机无 Chromium；W5 前由 D 安装并跑通。
-- **`0.1.3` 契约增量**：`FileNode.is_dir`、`file_children` 目录优先排序等属 W2 前置，见 `DEC-20261206-31`；未完成前按 `rel_path` 稳定排序。
+- **`0.1.3` 契约增量**：`FileNode.is_dir`、`file_children` 目录优先排序等，见 `DEC-20261206-31`（等 C/D 确认）；未完成前按 `rel_path` 稳定排序。
+- **导出包暂不含索引**：W2 骨架只打包 `kb.sqlite3` + `kb/files/**`（可选 cache），导入后重建 BM25；索引快照随 W3/W4 补（DEC-20261213-37）。
 - **Phase-1 依赖许可**：notify / reqwest / zip / keyring / image 等引入前按 BAN-20 写 DEC 并登记 `LICENSES/`；MinerU 保持独立进程 + JSON-RPC（AGPL 边界不变）。
 
 ## 6. 交接约定
