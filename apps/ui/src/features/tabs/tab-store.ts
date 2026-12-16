@@ -17,6 +17,8 @@ export type SearchTab = {
   status: SearchStatus;
   result: SearchResult | null;
   error: AppError | null;
+  /** 结果列表滚动位置（每 tab 独立，切换标签不串位）。 */
+  scrollTop: number;
 };
 
 type TabState = {
@@ -30,6 +32,7 @@ type TabState = {
   beginSearch: (id: string) => void;
   finishSearch: (id: string, result: SearchResult) => void;
   failSearch: (id: string, error: AppError) => void;
+  setScrollTop: (id: string, scrollTop: number) => void;
 };
 
 let seq = 0;
@@ -57,7 +60,10 @@ export const useTabStore = create<TabState>((set, get) => ({
     }
     const id = nextTabId();
     set((state) => ({
-      tabs: [...state.tabs, { id, title, query: "", status: "idle", result: null, error: null }],
+      tabs: [
+        ...state.tabs,
+        { id, title, query: "", status: "idle", result: null, error: null, scrollTop: 0 },
+      ],
       activeTabId: id,
     }));
     return id;
@@ -77,13 +83,19 @@ export const useTabStore = create<TabState>((set, get) => ({
     set((state) => ({ tabs: patchTab(state.tabs, id, { query }) }));
   },
   beginSearch: (id) => {
-    set((state) => ({ tabs: patchTab(state.tabs, id, { status: "searching", error: null }) }));
+    // 新一轮检索：清错误并把结果区滚回顶部（旧结果与旧滚动位置一并作废）。
+    set((state) => ({
+      tabs: patchTab(state.tabs, id, { status: "searching", error: null, scrollTop: 0 }),
+    }));
   },
   finishSearch: (id, result) => {
     set((state) => ({ tabs: patchTab(state.tabs, id, { status: "succeeded", result, error: null }) }));
   },
   failSearch: (id, error) => {
     set((state) => ({ tabs: patchTab(state.tabs, id, { status: "error", error, result: null }) }));
+  },
+  setScrollTop: (id, scrollTop) => {
+    set((state) => ({ tabs: patchTab(state.tabs, id, { scrollTop }) }));
   },
 }));
 

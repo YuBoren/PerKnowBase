@@ -79,4 +79,27 @@ describe("tab store", () => {
     expect(afterFailure?.error).toBe(NOT_FOUND);
     expect(afterFailure?.result).toBeNull();
   });
+
+  it("keeps scroll position per tab", () => {
+    const first = useTabStore.getState().openTab("first")!;
+    const second = useTabStore.getState().openTab("second")!;
+
+    expect(useTabStore.getState().tabs.find((t) => t.id === first)?.scrollTop).toBe(0);
+
+    useTabStore.getState().setScrollTop(first, 420);
+    useTabStore.getState().setScrollTop(second, 120);
+
+    const tabs = useTabStore.getState().tabs;
+    expect(tabs.find((t) => t.id === first)?.scrollTop).toBe(420);
+    expect(tabs.find((t) => t.id === second)?.scrollTop).toBe(120);
+  });
+
+  it("resets scroll position when a new search starts", () => {
+    const tab = useTabStore.getState().openTab("first")!;
+    useTabStore.getState().setScrollTop(tab, 420);
+    expect(useTabStore.getState().tabs.find((t) => t.id === tab)?.scrollTop).toBe(420);
+
+    useTabStore.getState().beginSearch(tab);
+    expect(useTabStore.getState().tabs.find((t) => t.id === tab)?.scrollTop).toBe(0);
+  });
 });

@@ -2,19 +2,24 @@ import { useState } from "react";
 
 import { useOpenAt } from "../features/search/use-open-at";
 import { formatSourceLocation } from "../lib/format/format";
+import { highlightSegments } from "../lib/format/highlight";
 import type { SearchHit } from "../lib/tauri-api";
 import { t } from "../locales/zh-CN";
 
-/** 单条检索命中卡片：路径/定位可点击跳转，预览 + 排名 + 来源类型。 */
+/** 单条检索命中卡片：路径/定位可点击跳转，预览（带关键词高亮）+ 排名 + 来源类型。 */
 export function SearchHitCard({ hit }: { hit: SearchHit }) {
   const openAt = useOpenAt();
-  const [openFailed, setOpenFailed] = useState(false);
+  const [openError, setOpenError] = useState<string | null>(null);
 
   async function handleOpen() {
-    setOpenFailed(false);
-    const ok = await openAt(hit);
-    setOpenFailed(!ok);
+    setOpenError(null);
+    const result = await openAt(hit);
+    if (!result.ok) {
+      setOpenError(result.code);
+    }
   }
+
+  const segments = highlightSegments(hit.preview, hit.highlight_ranges);
 
   return (
     <article className="hit-card">
@@ -22,10 +27,24 @@ export function SearchHitCard({ hit }: { hit: SearchHit }) {
         <span className="hit-card__path">{hit.rel_path}</span>
         <span className="hit-card__loc">{formatSourceLocation(hit.source_location)}</span>
       </button>
-      {openFailed ? <p className="hit-card__warn">{t("search.openFailed")}</p> : null}
+      {openError ? (
+        <p className="hit-card__warn">
+          {openError === "PATH_NOT_FOUND"
+            ? t("search.openFailedPathChanged")
+            : t("search.openFailed")}
+        </p>
+      ) : null}
       {hit.preview ? (
         <p className="hit-card__preview">
-          {hit.preview}
+          {segments.map((segment, index) =>
+            segment.highlighted ? (
+              <mark key={index} className="hit-card__mark">
+                {segment.text}
+              </mark>
+            ) : (
+              <span key={index}>{segment.text}</span>
+            ),
+          )}
           {hit.preview_truncated ? "…" : ""}
         </p>
       ) : null}

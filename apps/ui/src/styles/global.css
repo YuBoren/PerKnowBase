@@ -188,6 +188,14 @@ body {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  flex: 1;
+  min-height: 0;
+}
+
+.search-panel__results {
+  overflow: auto;
+  flex: 1;
+  min-height: 0;
 }
 
 .search-panel__input {
@@ -407,6 +415,13 @@ body {
   line-height: 1.5;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.hit-card__mark {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--text);
+  border-radius: 2px;
+  padding: 0 1px;
 }
 
 .hit-card__meta {

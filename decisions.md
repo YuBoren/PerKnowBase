@@ -302,7 +302,7 @@
 ### DEC-20261206-31 `FileNode` 缺 `is_dir`：`file_children` 排序暂按 `rel_path`
 
 - 日期：2026-12-06　决策者：A　状态：Proposed　契约版本：**target 0.1.3（MINOR，W2 落地）**
-- 影响：C（`fs` 写入文件树）、D（目录树 UI）、B/A（读取方）　通知：@C @D @A @B　确认：A 已提出，待 C/D 确认 → **C 2026-12-11 同意**（fs 写入时置 `is_dir`；目录树按 `is_dir` 分组，W2 落地）　关联：`contracts/interface-contracts.md` §3.3、`contracts/data-model.md` §2.2/§4.2、W1-A2
+- 影响：C（`fs` 写入文件树）、D（目录树 UI）、B/A（读取方）　通知：@C @D @A @B　确认：A 已提出，待 C/D 确认 → **C 2026-12-11 同意**（fs 写入时置 `is_dir`；目录树按 `is_dir` 分组，W2 落地）→ **D 2026-12-16 同意**（前端目录树按 `is_dir` 分组渲染；`FileNode.is_dir` 为可选布尔，生成类型由 `scripts/gen-types` 重跑、无需手改）　关联：`contracts/interface-contracts.md` §3.3、`contracts/data-model.md` §2.2/§4.2、W1-A2
 
 **决策**：① 契约 §3.3 要求 `file_children` “目录在前、名称排序”，但 `FileNode` 与 `file_node` 表**没有目录标记**（`kind` 是 12 种文件类型，不含目录）；用 `ext IS NULL`/`content_hash IS NULL` 推断不可靠。② `0.1.2` 给 `FileNode` 增可选字段 `is_dir: bool`（默认 `false`）并给 `file_node` 增列（新增 migration）。③ 在此之前，`MetadataRepo::file_children` 按 `rel_path` 升序稳定排序返回；UI/调用方**不得**假设“目录在前”，需要分组时按自身数据判断。④ W1 不阻塞：`create` 阶段还不写 `file_node`，目录树由 `fs` 落地时统一写。
 

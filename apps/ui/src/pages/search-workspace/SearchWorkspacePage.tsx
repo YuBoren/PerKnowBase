@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { useCallback, useLayoutEffect, useRef } from "react";
 
 import { EmptyState } from "../../components/EmptyState";
 import { PageHeader } from "../../components/PageHeader";
@@ -7,13 +7,14 @@ import { TabBar } from "../../components/TabBar";
 import { useSearch } from "../../features/search/use-search";
 import { MAX_TABS, useTabStore } from "../../features/tabs/tab-store";
 import type { SearchTab } from "../../features/tabs/tab-store";
+import { errorText } from "../../lib/errors";
 import { useAppStore } from "../../lib/store/app-store";
 import { t } from "../../locales/zh-CN";
 
 /**
  * 检索工作区（owner：D）。
  *
- * 每个标签独立查询串与结果；检索由 `features/search` 的 hook 发起，页面不直接 `invoke`。
+ * 每个标签独立查询串、结果与滚动位置；检索由 `features/search` 的 hook 发起，页面不直接 `invoke`。
  * W1 只接极简（`search_minimal`）单标签；三模式切换与多标签并行检索随 W2 接入。
  */
 export function SearchWorkspacePage() {
@@ -23,10 +24,30 @@ export function SearchWorkspacePage() {
   const closeTab = useTabStore((state) => state.closeTab);
   const activateTab = useTabStore((state) => state.activateTab);
   const setQuery = useTabStore((state) => state.setQuery);
+  const setScrollTop = useTabStore((state) => state.setScrollTop);
   const kbId = useAppStore((state) => state.kbId);
   const search = useSearch();
 
   const activeTab = tabs.find((tab) => tab.id === activeTabId);
+  const resultsRef = useRef<HTMLDivElement>(null);
+
+  // 切换标签后在绘制前恢复其结果滚动位置（新检索时 `beginSearch` 已把 store 滚动位清 0，
+  // “检索中”短内容也会让浏览器自动把滚动钳到顶部，无需在此显式处理）。
+  useLayoutEffect(() => {
+    const el = resultsRef.current;
+    if (!el) {
+      return;
+    }
+    const tab = useTabStore.getState().tabs.find((item) => item.id === activeTabId);
+    el.scrollTop = tab?.scrollTop ?? 0;
+  }, [activeTabId]);
+
+  const handleScroll = useCallback(() => {
+    const el = resultsRef.current;
+    if (el && activeTabId) {
+      setScrollTop(activeTabId, el.scrollTop);
+    }
+  }, [activeTabId, setScrollTop]);
 
   const handleNew = useCallback(() => {
     openTab(`检索 ${tabs.length + 1}`);
@@ -74,7 +95,9 @@ export function SearchWorkspacePage() {
               {t("search.run")}
             </button>
           </form>
-          <SearchPanelBody tab={activeTab} kbId={kbId} />
+          <div className="search-panel__results" ref={resultsRef} onScroll={handleScroll}>
+            <SearchPanelBody tab={activeTab} kbId={kbId} onRetry={handleSubmit} />
+          </div>
         </div>
       ) : (
         <EmptyState title={t("search.empty")} hint="点“新建标签”开始（最多 5 个）。" />
@@ -84,7 +107,15 @@ export function SearchWorkspacePage() {
 }
 
 /** 检索结果区：按 tab 状态渲染空态/检索中/错误/结果列表。 */
-function SearchPanelBody({ tab, kbId }: { tab: SearchTab; kbId: string | null }) {
+function SearchPanelBody({
+  tab,
+  kbId,
+  onRetry,
+}: {
+  tab: SearchTab;
+  kbId: string | null;
+  onRetry: () => void;
+}) {
   if (!kbId) {
     return <p className="muted">{t("search.noKb")}</p>;
   }
@@ -93,15 +124,23 @@ function SearchPanelBody({ tab, kbId }: { tab: SearchTab; kbId: string | null })
   }
   if (tab.status === "error") {
     return (
-      <p className="kb-alert" role="alert">
-        [{tab.error?.code}] {tab.error?.message}
-      </p>
+      <div className="kb-alert" role="alert">
+        <span>{tab.error ? errorText(tab.error) : t("error.internal")}</span>
+        {tab.error ? (
+          <span style={{ opacity: 0.7, marginLeft: 8 }}>[{tab.error.code}]</span>
+        ) : null}
+        {tab.error?.retryable ? (
+          <button type="button" className="kb-action" onClick={onRetry}>
+            {t("common.retry")}
+          </button>
+        ) : null}
+      </div>
     );
   }
   if (tab.status === "succeeded" && tab.result) {
     const hits = tab.result.hits;
     if (hits.length === 0) {
-      return <p className="muted">{t("search.noHits")}</p>;
+      return <EmptyState title={t("search.noHits")} />;
     }
     return (
       <ul className="hit-list">
