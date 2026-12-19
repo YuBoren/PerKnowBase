@@ -159,14 +159,14 @@
 ### DEC-20261219-44 W2 验收续修：向量统计、删除级联、查询扩展与系统打开
 
 - 日期：2026-12-19　决策者：A　状态：Accepted　契约版本：—（0.1.4 实现修复，无接口变化）
-- 影响：A（`kb_service.list`、SQLite 连接）、B（`search` 查询扩展）、C（`sync::delete_node`、`fs::system`）、D（无 UI 变化）　通知：@B @C @D　确认：用户 W2 新问题清单　关联：`STATUS.md` §5、`crates/search/src/expand.rs`
+- 影响：A（`kb_service.list`、SQLite 连接）、B（`search` 查询扩展）、C（`sync::delete_node`、`fs::system`）、D（无 UI 变化）　通知：@B @C @D　确认：用户 W2 新问题清单　关联：`STATUS.md` §3（W3-B5）、`docs/project-structure.md` §10、`crates/search/src/expand.rs`
 
 **决策**：
 ① `kb_list` 每次从各库 `kb_meta` 回读 `stats_files/chunks/vectors/failed`（不覆盖注册表缓存），避免同步/入库后界面长期显示“向量 0”。`stats_vectors` 为已解析且已索引文件对应的 chunk 数（无向量通道时是上界，UI 仅展示该估算）。
 ② SQLite 写连接与只读连接增加 `PRAGMA temp_store=MEMORY`：受限环境下系统 TEMP 不可写，删除 `file_node` 时外键级联排序需要临时 B 树，原先报 `sqlite: unable to open database file`，导致“磁盘已删、目录树仍在”。
 ③ `sync::delete_node` 先尽力删索引点，无论索引是否失败都执行 `file_delete`（元数据/块/哈希）；索引失败仍计入任务 `partial_failed`，残留点在检索时被 `chunk_get` 过滤。
 ④ `search` 增加确定性查询变体兜底（`expand.rs`）：英文常见复数双向扩展（doctors↔doctor）、小型双语概念表（apple↔苹果 等）。BM25 与向量两路都按变体召回并按 chunk_id 取最高分合并；原始查询失败仍如实上报。**这是 W2 无真实多语种 embedding 模型时的召回兜底，不是通用语义理解**；真实模型接入登记为 W3 缺口。
-⑤ Windows `fs_open`/`fs_reveal` 统一走 `cmd /C start "" "<path>"`（reveal 打开文件父目录/文件夹本身），避免 explorer 直接调用在受限普通权限下静默失败；结果仍在查看器中反馈。
+⑤ Windows `fs_open`/`fs_reveal` 尝试过 `cmd /C start`，最终由 DEC-20261219-46 修订为进程内 `ShellExecuteW`（并确认根因是 Low Mandatory Level 导致的 Low IL）；结果仍在查看器中反馈。
 ⑥ 窗口配置 `dragDropEnabled: false`：关闭 Tauri/WebView2 的原生文件拖放拦截，让浏览器 HTML5 `dragstart/dragover/drop` 事件可接收；目录树拖拽移动改由这些事件调用 `fs_move`（管理员模式下原生拦截被 UIPI 拒绝的现象随之消除）。
 
 **回滚**：各修复相互独立；回退 `expand.rs` 只影响查询扩展召回；`temp_store=MEMORY` 仅影响 SQLite 临时存储位置。
@@ -397,7 +397,7 @@
 - [x] `crates/pipeline/models/`（`text-projection-64-768.onnx` + 生成脚本 + 说明）
 - [x] `crates/pipeline/tests/onnx_interim.rs`（无运行库时打印 skip）
 - [ ] A：W5 打包 ONNX Runtime 动态库（版本 ≥1.17，许可 MIT）并设置 `ORT_DYLIB_PATH`/`PERKNOW_ORT_DYLIB`
-- [ ] CI：提供 ORT 运行库后，`onnx_interim` 用例从 skip 转为实跑（见 `STATUS.md` §5）
+- [x] CI：`onnx` 作业下载并缓存 ONNX Runtime 1.17.3，实跑 `onnx_interim`（DEC-20261213-38；见 `docs/project-structure.md` §10）
 - [ ] C：W2 换语义模型（embeddinggemma-2-768 或更小模型）前补 DEC（体积、许可、量化方案）
 
 **回滚**：删除 `ort` 依赖与 `src/onnx.rs`（`lib.rs` 的 `mod onnx` 一并删）、模型目录与测试即可；`HashingEmbedder` 保持可用，`Cargo.lock` 回退到不含 ort 的版本。

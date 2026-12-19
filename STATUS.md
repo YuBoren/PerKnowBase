@@ -12,9 +12,10 @@
 | 契约版本 | `0.1.4` 已冻结（2026-12-19，W2 验收修复：内置文本预览 `fs_read_text`）；下一增量走 `0.1.5`，流程见 `contracts/README.md` §2/§3 |
 | 分支 | `ybr`（开发分支；`master` 稳定） |
 | 当前里程碑 | W3：LLM 总结/测试模式、历史服务、自动监听与引用跳转 |
+| 本地启动 | 普通模式用 `powershell -ExecutionPolicy Bypass -File scripts/run-desktop.ps1`；低完整性/数据目录约定见 [`docs/project-structure.md`](docs/project-structure.md) §4.1、§10 |
 | 更新日期 | 2026-12-19 |
 
-W2（BM25+向量+RRF 混合检索、手动增量同步、文件系统命令、多标签/预览/跳转）已完成并收尾：0.1.3 落地 `FileNode.is_dir`、`sync_task` 持久化、`kb::ingest` 目录节点与空任务终态修复；混合检索实测 `degraded=false`（`bm25_candidates=1`、`vector_candidates=2`）。**2026-12-19 验收修复（0.1.4）**：知识依据页目录树、默认混合检索请求、知识库页手动更新/刷新反馈、内置文本查看器按命中行高亮（不依赖管理员或系统默认应用）；`fs_read_text` 新增。**2026-12-19 浏览器操作补齐（DEC-20261219-43）**：文件夹行图标（导入文件/文件夹、删除、打开位置、刷新该文件夹）、拖拽移动、顶部“刷新”合并对账/打开知识库位置/导入；文件预览增加删除/打开位置/手动更新；引入 Tauri dialog 插件（仅 `dialog:allow-open`）；Windows 系统应用打开/定位改用 `open` crate（ShellExecute，无 cmd/explorer 子进程）并在查看器内反馈结果；窗口 `dragDropEnabled=false` 让目录树 HTML5 拖拽在管理员模式也可用；拖到文件=同级目录、拖到页面空白/边缘=根目录。
+W2（BM25+向量+RRF 混合检索、手动增量同步、文件系统命令、多标签/预览/跳转）已完成并收尾：0.1.3 落地 `FileNode.is_dir`、`sync_task` 持久化、`kb::ingest` 目录节点与空任务终态修复；混合检索实测 `degraded=false`（`bm25_candidates=1`、`vector_candidates=2`）。**2026-12-19 验收修复（0.1.4）**：知识依据页目录树、默认混合检索请求、知识库页手动更新/刷新反馈、内置文本查看器按命中行高亮（不依赖管理员或系统默认应用）；`fs_read_text` 新增。**2026-12-19 浏览器操作补齐（DEC-20261219-43）**：文件夹行图标（导入文件/文件夹、删除、打开位置、刷新该文件夹）、拖拽移动、顶部“刷新”合并对账/打开知识库位置/导入；文件预览增加删除/打开位置/手动更新；引入 Tauri dialog 插件（仅 `dialog:allow-open`）；Windows 系统应用打开/定位改为进程内 `ShellExecuteW`（`windows-sys`；`open` 仅非 Windows），普通模式需以 Medium 完整性启动（见 §10）；窗口 `dragDropEnabled=false` 让目录树 HTML5 拖拽在管理员模式也可用；拖到文件=同级目录、拖到页面空白/边缘=根目录。
 
 ## 2. Phase-1 里程碑
 
@@ -47,6 +48,7 @@ W2（BM25+向量+RRF 混合检索、手动增量同步、文件系统命令、�
 | W3-B2 | `HistoryService` 实现 + `history_*` 命令 | 未开始 | 历史落库/分页/删除/快照悬空语义可用；W2 的 history 占位替换 |
 | W3-B3 | `search_summary` 接真实 LLM 与引用校验 | 未开始 | 有配置时输出总结 + `[n]` 引用；越界降级；无配置保持契约降级 |
 | W3-B4 | `search_test` 提示词包收尾 | 未开始 | 预算截断、`truncated`、引用与模式校验通过 |
+| W3-B5 | 接入真实多语种语义嵌入模型并重建索引 | 未开始 | 替换 W2 的 `HashingEmbedder`/`search::expand` 兜底；`doctors↔doctor`、`apple↔苹果` 等不依赖小词表也可召回；先按 BAN-20 写 DEC/许可并评估模型体积、量化方案 |
 
 ### C — 数据管线与同步
 
@@ -68,10 +70,10 @@ W2（BM25+向量+RRF 混合检索、手动增量同步、文件系统命令、�
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W3-X1 | `0.1.4` 契约增量（LLM/History/密钥相关） | 未开始 | 先 DEC 再改契约/类型/生成物；不阻塞 W3 主线 |
+| W3-X1 | `0.1.5` 契约增量（LLM/History/密钥相关） | 未开始 | 先 DEC 再改契约/类型/生成物；不阻塞 W3 主线 |
 | W3-X2 | GitHub 分支保护勾选 `onnx` required check | 未开始 | 人工在仓库设置确认；代码侧 CI 作业已存在 |
 
-**W3 联调顺序**：B1/B2 → B3 → D1/D2；C1/C2 独立并行；A2 → D3；A1/A3 在 B2/B1 稳定后接入。
+**W3 联调顺序**：B1/B2 → B3 → D1/D2；B5 独立并行（先 DEC/许可）；C1/C2 独立并行；A2 → D3；A1/A3 在 B2/B1 稳定后接入。
 
 ## 4. 后续里程碑任务提纲
 
@@ -83,14 +85,9 @@ W2（BM25+向量+RRF 混合检索、手动增量同步、文件系统命令、�
 
 ## 5. 阻塞与待决
 
-- **Qdrant 二进制**：W2 已支持手写 HTTP REST 向量通道；仅当 `<app_data>/qdrant/bin/qdrant(.exe)` 存在时启用，否则自动 BM25-only。二进制不随仓库分发，安装/打包留 W5。
-- **ONNX Runtime**：本机缺运行库时 `OnnxEmbedder` 自动退回 `HashingEmbedder`（仍可跑通真实向量通道）；CI 的 `onnx` 作业提供 1.17.3 实跑，GitHub 分支保护需人工勾选（W3-X2）。
-- **本机 MSVC/AppData/低完整性/前端加载**：dev profile 关闭第三方调试信息解决 cl D8050。**仓库目录带 Low Mandatory Level**，直接 `cargo run` 的普通进程为 Low IL：AppData 不可写而退回 `<cwd>/.tmp/appdata`，`ShellExecuteW` 打开/定位被拒（os error 5），仅管理员可用；**普通模式验收请用 `powershell -ExecutionPolicy Bypass -File scripts/run-desktop.ps1`**（构建后复制 exe 到 `%LOCALAPPDATA%\PerKnowBase\PerKnowBase.exe` 以 Medium IL 启动，默认沿用 `.tmp\appdata` 数据）。`cargo run` 直接加载 `apps/ui/dist`（改前端后先 build），但仍受低完整性影响。
-- **sidecar round-trip 本机失败**：长临时路径下 `parse_file` 返回 `INTERNAL`（sidecar 直接调用同参数可成功）；CI Linux 保持该集成测试为必过项。
-- **真实语义检索模型未接入**：W2 当前 `EmbeddingGemma` 仅占位；本机无 ONNX Runtime 时用 `HashingEmbedder`（词面哈希），不是语义模型。已加 `search::expand` 词形/小型双语概念表兜底（doctors↔doctor、apple↔苹果），**不是通用语义理解**；W3 需接入真实多语种 embedding 模型并重建索引（见 DEC-20261219-44）。
-- **E2E 未实跑**：本机无 Chromium；W5 前由 D 安装并跑通。
-- **W3 新依赖许可**：`reqwest`（B 的 LLM 网关）、`notify`（C 的 watcher）、`keyring`/加密库（A/D 密钥）等引入前按 BAN-20 写 DEC 并登记 `LICENSES/`；MinerU 保持独立进程 + JSON-RPC（AGPL 边界不变）。
-- **W2 导出包暂不含索引**：`kb_export` 仍只含 `kb.sqlite3` + `files/**`（+可选 cache），回导后重建 BM25；索引快照留 W3（DEC-20261213-37）。
+> 已实现或已形成约定的运行事项（Qdrant/ONNX 可选依赖与降级、低完整性启动、E2E、W3 依赖许可、导出索引快照、W2 语义兜底）统一见 [`docs/project-structure.md`](docs/project-structure.md) §10；真实语义模型作为 W3-B5 进入 §3 看板。本节只保留真正未解决的阻塞。
+
+- **sidecar round-trip 本机失败**：Windows 长临时路径下 `cargo test -p perknow-pipeline --test sidecar_roundtrip` 仍失败（2026-12-19 复测：`parse failed: INTERNAL: sidecar 内部异常`；sidecar 直接调用同参数可成功）；CI Linux 该集成测试为必过项。需 C 复现并判断是缩短临时路径还是调整 sidecar 参数/工作目录传递；修复前本机以 CI 结果为准。
 
 ## 6. 交接约定
 
