@@ -1,6 +1,6 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useState } from "react";
-import type { DragEvent } from "react";
+import type { DragEvent as ReactDragEvent } from "react";
 
 import { EmptyState } from "../../components/EmptyState";
 import { PageHeader } from "../../components/PageHeader";
@@ -12,6 +12,14 @@ import type { AppError, FileNode, TextPreview } from "../../lib/tauri-api";
 import { waitForSyncIdle } from "../../features/sync/wait-for-sync";
 import { t } from "../../locales/zh-CN";
 
+const DRAG_MIME = "application/x-perknow-node";
+
+/** 相对路径的父目录；根目录返回空串。 */
+function parentOf(relPath: string): string {
+  const index = relPath.lastIndexOf("/");
+  return index < 0 ? "" : relPath.slice(0, index);
+}
+
 /** 知识依据浏览页：目录树、图标操作、拖拽移动、内置预览与手动刷新。 */
 export function KnowledgeBrowserPage() {
   const kbId = useAppStore((state) => state.kbId);
@@ -21,6 +29,7 @@ export function KnowledgeBrowserPage() {
   const [error, setError] = useState<AppError | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
+  const [dragActive, setDragActive] = useState(false);
 
   const loadRoot = useCallback(
     async (announce = false) => {
@@ -246,6 +255,10 @@ export function KnowledgeBrowserPage() {
       if (!kbId) {
         return;
       }
+      if (parentOf(from) === toParent) {
+        setNotice(`「${from}」已在目标目录中，无需移动。`);
+        return;
+      }
       setError(null);
       try {
         const result = await commands.fs_move({
@@ -266,8 +279,56 @@ export function KnowledgeBrowserPage() {
     [kbId, loadRoot],
   );
 
+  // 拖到目录树之外（页面空白/边缘）也移动到根目录。
+  useEffect(() => {
+    if (!dragActive || !kbId) {
+      return;
+    }
+    const handleOver = (event: globalThis.DragEvent) => {
+      if (event.dataTransfer?.types.includes(DRAG_MIME)) {
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "move";
+      }
+    };
+    const handleDrop = (event: globalThis.DragEvent) => {
+      if (event.defaultPrevented) {
+        return;
+      }
+      const from = event.dataTransfer?.getData(DRAG_MIME);
+      if (!from) {
+        return;
+      }
+      event.preventDefault();
+      setDragActive(false);
+      void moveEntry(from, "");
+    };
+    window.addEventListener("dragover", handleOver);
+    window.addEventListener("drop", handleDrop);
+    return () => {
+      window.removeEventListener("dragover", handleOver);
+      window.removeEventListener("drop", handleDrop);
+    };
+  }, [dragActive, kbId, moveEntry]);
+
   return (
-    <section className="page">
+    <section
+      className="page"
+      onDragOver={(event) => {
+        if (event.dataTransfer.types.includes(DRAG_MIME)) {
+          event.preventDefault();
+          event.dataTransfer.dropEffect = "move";
+        }
+      }}
+      onDrop={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        setDragActive(false);
+        const from = event.dataTransfer.getData(DRAG_MIME);
+        if (from) {
+          void moveEntry(from, "");
+        }
+      }}
+    >
       <PageHeader
         title={t("browser.title")}
         actions={
@@ -304,17 +365,7 @@ export function KnowledgeBrowserPage() {
       ) : items.length === 0 ? (
         <EmptyState title="目录为空" hint="点击顶部“导入文件/导入文件夹”，或到“知识库”页刷新。" />
       ) : (
-        <div
-          className="kb-tree"
-          onDragOver={(event) => event.preventDefault()}
-          onDrop={(event) => {
-            event.preventDefault();
-            const from = event.dataTransfer.getData("application/x-perknow-node");
-            if (from) {
-              void moveEntry(from, "");
-            }
-          }}
-        >
+        <div className="kb-tree">
           <ul className="kb-tree">
             {items.map((node) => (
               <TreeItem
@@ -329,10 +380,13 @@ export function KnowledgeBrowserPage() {
                 onReveal={revealEntry}
                 onRefreshFolder={refreshFolder}
                 onMove={moveEntry}
+                onDragStateChange={setDragActive}
               />
             ))}
           </ul>
-          <p className="muted kb-tree__hint">提示：拖动文件或文件夹到目标文件夹/空白处可移动。</p>
+          <p className="muted kb-tree__hint">
+            提示：拖到文件夹 → 移入该文件夹；拖到文件 → 移到该文件的同级目录；拖到目录树外空白处 → 移到根目录。
+          </p>
         </div>
       )}
     </section>
@@ -347,6 +401,7 @@ type TreeActions = {
   onReveal: (relPath: string) => void;
   onRefreshFolder: (relDir: string, label: string) => void;
   onMove: (from: string, toParent: string) => void;
+  onDragStateChange: (active: boolean) => void;
 };
 
 function TreeItem({
@@ -409,22 +464,29 @@ function TreeItem({
     }
   }
 
-  function onDragStart(event: DragEvent) {
-    event.dataTransfer.setData("application/x-perknow-node", node.rel_path);
+  function onDragStart(event: ReactDragEvent) {
+    event.dataTransfer.setData(DRAG_MIME, node.rel_path);
     event.dataTransfer.effectAllowed = "move";
+    actions.onDragStateChange(true);
   }
 
-  function onDrop(event: DragEvent) {
+  function onDragEnd() {
+    setDropActive(false);
+    actions.onDragStateChange(false);
+  }
+
+  function onDrop(event: ReactDragEvent) {
     event.preventDefault();
     event.stopPropagation();
     setDropActive(false);
-    if (!node.is_dir) {
+    actions.onDragStateChange(false);
+    const from = event.dataTransfer.getData(DRAG_MIME);
+    if (!from || from === node.rel_path) {
       return;
     }
-    const from = event.dataTransfer.getData("application/x-perknow-node");
-    if (from && from !== node.rel_path) {
-      actions.onMove(from, node.rel_path);
-    }
+    // 拖到文件夹 → 移入该文件夹；拖到文件 → 移到该文件的同级目录（其父目录）。
+    const targetParent = node.is_dir ? node.rel_path : parentOf(node.rel_path);
+    actions.onMove(from, targetParent);
   }
 
   return (
@@ -434,9 +496,11 @@ function TreeItem({
         style={{ paddingLeft: depth * 18 }}
         draggable
         onDragStart={onDragStart}
+        onDragEnd={onDragEnd}
         onDragOver={(event) => {
-          if (node.is_dir) {
+          if (event.dataTransfer.types.includes(DRAG_MIME)) {
             event.preventDefault();
+            event.dataTransfer.dropEffect = "move";
             setDropActive(true);
           }
         }}

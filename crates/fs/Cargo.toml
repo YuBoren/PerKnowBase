@@ -16,6 +16,7 @@ perknow-contracts = { workspace = true }
 perknow-core = { workspace = true }
 perknow-storage = { workspace = true }
 async-trait = { workspace = true }
+open = "5"
 
 [dev-dependencies]
 tokio = { workspace = true }

@@ -1,7 +1,7 @@
 # 决策日志（decisions.md）
 
 > **作用**：异步、版本化的上下文沉淀。会影响对方模块的决定，先写这里，再改契约，再改代码；聊天里的结论不算数。
-> **日志版本**：`v1.10`　|　**基线**：`contract_version = 0.1.4`　|　**最近更新**：2026-12-19
+> **日志版本**：`v1.11`　|　**基线**：`contract_version = 0.1.4`　|　**最近更新**：2026-12-19
 > **追加式**：条目只允许改 `状态` 与追加 `后续` 行，不删除、不改写既成事实。历史版本由 git 提供。
 > 阅读方式：先看 §3 索引，找与自己模块相关的 `Accepted` 条目，按“影响”执行。
 
@@ -70,6 +70,7 @@
 
 | 编号 | 标题 | 状态 | 影响 | 契约版本 |
 |---|---|---|---|---|
+| DEC-20261219-45 | 系统打开/定位改用 `open` crate（ShellExecute，无子进程）；拖拽目标放宽到文件/空白=根目录 | Accepted | C、D、A | — |
 | DEC-20261219-44 | W2 验收续修：向量统计回读、删除级联（temp_store=MEMORY）、查询扩展兜底、系统打开/reveal 走 shell start | Accepted | A、B、C、D | — |
 | DEC-20261219-43 | 知识依据浏览器图标操作/拖拽/导入：引入 Tauri dialog 插件（BAN-20） | Accepted | D、A、CI | — |
 | DEC-20261219-42 | W2 验收修复：内置文本预览命令 `fs_read_text`（0.1.4） | Accepted | C、D、A | 0.1.4 |
@@ -120,6 +121,20 @@
 
 ## 4. 决策详情（最新在上）
 
+
+### DEC-20261219-45 系统打开/定位改用 `open` crate；拖拽目标为文件/空白时归并到同级/根目录
+
+- 日期：2026-12-19　决策者：A　状态：Accepted　契约版本：—（实现/交互修复，无接口变化）
+- 影响：C（`crates/fs::system`、`LICENSES`）、D（KnowledgeBrowserPage 拖拽）　通知：@C @D　确认：用户 W2 反馈“普通模式打开/定位仍被拒”与“无法拖回根目录”　关联：DEC-20261219-43/44
+
+**决策**：
+① `open_default`/`reveal` 改用 `open = 5.4.5` crate（Windows 走 ShellExecute，与 Electron/Obsidian 的默认打开同一系统入口），不再派生 `cmd.exe`/`explorer.exe` 子进程。根因判断：普通模式若是受限终端，`Command::spawn` 子进程会被拒绝/静默；Obsidian 作为正常桌面应用调用 ShellExecute 可直接经 shell 关联打开。`reveal` 打开文件父目录/文件夹本身。
+② `open_default`/`reveal` 仍为尽力而为；`fs_open`/`fs_reveal` 成功/失败都在内置查看器显示。新增依赖按 BAN-20 登记 `LICENSES/THIRD-PARTY.md`（MIT）。
+③ 知识依据树拖拽：悬停/拖到**文件夹**→移入该文件夹；拖到**文件**→移到该文件的同级目录（其父目录）；拖到目录树外/页面空白→移动到根目录。使用 HTML5 事件，`dragDropEnabled=false` 配合管理员模式；`moveEntry` 对已位于目标父目录的 no-op 给出“无需移动”提示。
+
+**回滚**：恢复 `system.rs` 旧实现并移除 `open` 依赖；拖拽回退仅影响 UI 目标计算，不改变 `fs_move` 契约。
+
+---
 
 ### DEC-20261219-44 W2 验收续修：向量统计、删除级联、查询扩展与系统打开
 
