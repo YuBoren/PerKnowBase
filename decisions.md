@@ -1,7 +1,7 @@
 # 决策日志（decisions.md）
 
 > **作用**：异步、版本化的上下文沉淀。会影响对方模块的决定，先写这里，再改契约，再改代码；聊天里的结论不算数。
-> **日志版本**：`v1.11`　|　**基线**：`contract_version = 0.1.4`　|　**最近更新**：2026-12-19
+> **日志版本**：`v1.12`　|　**基线**：`contract_version = 0.1.4`　|　**最近更新**：2026-12-19
 > **追加式**：条目只允许改 `状态` 与追加 `后续` 行，不删除、不改写既成事实。历史版本由 git 提供。
 > 阅读方式：先看 §3 索引，找与自己模块相关的 `Accepted` 条目，按“影响”执行。
 
@@ -70,7 +70,8 @@
 
 | 编号 | 标题 | 状态 | 影响 | 契约版本 |
 |---|---|---|---|---|
-| DEC-20261219-45 | 系统打开/定位改用 `open` crate（ShellExecute，无子进程）；拖拽目标放宽到文件/空白=根目录 | Accepted | C、D、A | — |
+| DEC-20261219-46 | 系统打开/定位改为进程内 `ShellExecuteW`（windows-sys）；修复 `open::that` 仍派生子进程的问题 | Accepted | C、A | — |
+| DEC-20261219-45 | 系统打开/定位改用 `open` crate（ShellExecute，无子进程）；拖拽目标放宽到文件/空白=根目录 | Accepted（实现由 46 修订） | C、D、A | — |
 | DEC-20261219-44 | W2 验收续修：向量统计回读、删除级联（temp_store=MEMORY）、查询扩展兜底、系统打开/reveal 走 shell start | Accepted | A、B、C、D | — |
 | DEC-20261219-43 | 知识依据浏览器图标操作/拖拽/导入：引入 Tauri dialog 插件（BAN-20） | Accepted | D、A、CI | — |
 | DEC-20261219-42 | W2 验收修复：内置文本预览命令 `fs_read_text`（0.1.4） | Accepted | C、D、A | 0.1.4 |
@@ -121,6 +122,25 @@
 
 ## 4. 决策详情（最新在上）
 
+
+### DEC-20261219-46 系统打开/定位改为进程内 `ShellExecuteW`（修正 DEC-45）
+
+- 日期：2026-12-19　决策者：A　状态：Accepted　契约版本：—（实现修复）
+- 影响：C（`crates/fs::system`、`LICENSES`）、A（验证）　通知：@C　确认：用户反馈 `open::that` 仍返回 `cannot open the file with the system application`　关联：DEC-20261219-45
+
+**根因（2026-12-19 实测确认）**：
+- 仓库目录带 `Low Mandatory Level:(OI)(CI)(NW)`，`cargo run` 生成的 `target\debug\perknow-desktop.exe` 继承该标签；以普通终端启动时应用进程完整性为 **Low (RID 4096)**（普通 PowerShell 是 Medium 8192）。低完整性进程调用 `ShellExecuteW` 打开文件/资源管理器被 Windows 以 `ERROR_ACCESS_DENIED (5)` 拒绝，AppData 也不可写而退回 `.tmp/appdata`。管理员终端提升后不再受低完整性限制，所以管理员模式正常；Obsidian 作为 Medium 桌面进程调用 ShellExecute 正常。
+- `open = 5.4.5` 默认 Windows 实现（`open::that`）实际派生 `powershell.exe`/`explorer.exe`；启用 `shellexecute-on-windows` 的 `that_detached` 在应用 Tokio 线程上实测阻塞且未打开。`open::that` 返回的泛化错误也掩盖了真实原因。
+
+**决策**：
+- Windows 下 `crates/fs::system::system_open` 直接调用 `windows_sys::Win32::UI::Shell::ShellExecuteW`（`lpVerb="open"`、`lpFile=UTF-16 路径`、`lpDirectory=父目录`、`SW_SHOWNORMAL`）；返回值 `>32` 成功，否则转 `io::Error` 并把 Win32 错误文本放进错误消息（不含路径，便于诊断）。不创建任何子进程；非 Windows 继续 `open::that`。
+- 应用启动必须保证进程为 **Medium 完整性**：`scripts/run-desktop.ps1` 构建后把 `target\debug\perknow-desktop.exe` 复制到 `%LOCALAPPDATA%\PerKnowBase\PerKnowBase.exe`（普通目录，无低完整性标签），以普通进程启动；默认设 `PERKNOW_APP_DATA=<repo>/.tmp/appdata` 以延续之前普通模式的数据，已显式设置则尊重。直接 `cargo run` 在带低标签的仓库仍会以 Low IL 运行，不能用于普通权限验收。
+- 实测：`%LOCALAPPDATA%` 副本进程 Medium；`fs_open`/`fs_reveal` 返回 `OK`，Notepad/Explorer 正常打开；原 `target` exe 低完整性下 `ShellExecuteW` 返回 os error 5。
+- 依赖按 BAN-20 登记：`windows-sys 0.59.0`（MIT OR Apache-2.0，Windows 目标限定）；`open` 仅非 Windows。
+
+**回滚**：恢复 `open::that` 并移除 windows-sys 依赖；不影响文件/索引数据。**运维注意**：不要用 `icacls target\debug\perknow-desktop.exe /setintegritylevel Medium`（Medium 进程对低标签文件会 Access denied）；复制到普通目录即可得到 Medium 文件；或由管理员清理仓库/目标的低完整性标签。
+
+---
 
 ### DEC-20261219-45 系统打开/定位改用 `open` crate；拖拽目标为文件/空白时归并到同级/根目录
 

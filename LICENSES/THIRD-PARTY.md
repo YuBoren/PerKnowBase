@@ -21,7 +21,8 @@
 | tauri | 2 | MIT OR Apache-2.0 | 桌面外壳与 IPC（仅 `apps/desktop`） | A |
 | tauri-build | 2 | MIT OR Apache-2.0 | 外壳构建脚本与资源生成 | A |
 | tauri-plugin-dialog | 2 | MIT OR Apache-2.0 | 原生文件/文件夹选择对话框（导入文件/文件夹，DEC-20261219-43） | A |
-| open | 5.4.5 | MIT | 系统默认应用打开与资源管理器定位（ShellExecute，`crates/fs`；DEC-20261219-45） | C |
+| open | 5.4.5 | MIT | 系统默认应用打开与资源管理器定位（非 Windows；DEC-20261219-45） | C |
+| windows-sys | 0.59.0 | MIT OR Apache-2.0 | Windows `ShellExecuteW` 进程内系统打开/定位（`crates/fs`，目标平台限定；DEC-20261219-46） | C |
 | ort | =2.0.0-rc.15 | MIT OR Apache-2.0 | ONNX Runtime 绑定（`crates/pipeline` 的 `OnnxEmbedder`；`load-dynamic`，构建期不下载） | C（DEC-20261211-34） |
 | ort-sys | =2.0.0-rc.15（ort 直接锁定） | MIT OR Apache-2.0 | ort 的 FFI 层（传递依赖） | C |
 | libloading | 0.9.1 | ISC | ort `load-dynamic` 运行期加载 onnxruntime 动态库 | C |

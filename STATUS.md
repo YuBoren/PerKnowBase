@@ -85,7 +85,7 @@ W2（BM25+向量+RRF 混合检索、手动增量同步、文件系统命令、�
 
 - **Qdrant 二进制**：W2 已支持手写 HTTP REST 向量通道；仅当 `<app_data>/qdrant/bin/qdrant(.exe)` 存在时启用，否则自动 BM25-only。二进制不随仓库分发，安装/打包留 W5。
 - **ONNX Runtime**：本机缺运行库时 `OnnxEmbedder` 自动退回 `HashingEmbedder`（仍可跑通真实向量通道）；CI 的 `onnx` 作业提供 1.17.3 实跑，GitHub 分支保护需人工勾选（W3-X2）。
-- **本机 MSVC/AppData/前端加载**：dev profile 关闭第三方调试信息解决 cl D8050；AppData 不可写时 debug 退回 `<cwd>/.tmp/appdata`；`cargo run` 直接加载 `apps/ui/dist`（改前端后先 build）。
+- **本机 MSVC/AppData/低完整性/前端加载**：dev profile 关闭第三方调试信息解决 cl D8050。**仓库目录带 Low Mandatory Level**，直接 `cargo run` 的普通进程为 Low IL：AppData 不可写而退回 `<cwd>/.tmp/appdata`，`ShellExecuteW` 打开/定位被拒（os error 5），仅管理员可用；**普通模式验收请用 `powershell -ExecutionPolicy Bypass -File scripts/run-desktop.ps1`**（构建后复制 exe 到 `%LOCALAPPDATA%\PerKnowBase\PerKnowBase.exe` 以 Medium IL 启动，默认沿用 `.tmp\appdata` 数据）。`cargo run` 直接加载 `apps/ui/dist`（改前端后先 build），但仍受低完整性影响。
 - **sidecar round-trip 本机失败**：长临时路径下 `parse_file` 返回 `INTERNAL`（sidecar 直接调用同参数可成功）；CI Linux 保持该集成测试为必过项。
 - **真实语义检索模型未接入**：W2 当前 `EmbeddingGemma` 仅占位；本机无 ONNX Runtime 时用 `HashingEmbedder`（词面哈希），不是语义模型。已加 `search::expand` 词形/小型双语概念表兜底（doctors↔doctor、apple↔苹果），**不是通用语义理解**；W3 需接入真实多语种 embedding 模型并重建索引（见 DEC-20261219-44）。
 - **E2E 未实跑**：本机无 Chromium；W5 前由 D 安装并跑通。
