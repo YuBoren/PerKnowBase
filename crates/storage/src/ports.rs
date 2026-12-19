@@ -44,7 +44,7 @@ pub trait MetadataRepo: Send + Sync {
     fn file_get(&self, kb_id: &str, rel_path: &str) -> AppResult<Option<FileNode>>;
     /// 删除文件/目录（FK 级联），返回删除行数。
     fn file_delete(&self, kb_id: &str, paths: &[String]) -> AppResult<usize>;
-    /// 只返回直接子节点；按 `rel_path` 稳定排序（目录优先语义待 0.1.2 补 `is_dir` 后实现）。
+    /// 只返回直接子节点；目录优先、按 `rel_path` 稳定排序（0.1.3 起由 `is_dir` 判定）。
     fn file_children(
         &self,
         kb_id: &str,

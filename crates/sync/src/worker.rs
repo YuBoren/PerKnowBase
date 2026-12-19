@@ -589,6 +589,7 @@ async fn process_file(shared: &Arc<Shared>, handle: &KbHandle, rel_path: &str) -
         rel_path: rel_path.to_owned(),
         name: tree::name_of(rel_path).to_owned(),
         kind,
+        is_dir: false,
         ext: ext.clone(),
         size: metadata.len(),
         mtime: tree::mtime_rfc3339(&metadata),

@@ -113,7 +113,7 @@ crates/storage/migrations/
 
 **不需要迁移的场景**：用户创建/删除/融合知识库、修改设置、切换 LLM——这些是数据或文件操作，结构不变。
 
-**硬规则**：只追加、不改已合入脚本；空库必须能顺序跑通（`scripts/check-migrations`）；只有 A 写脚本，B/C 提表需求（PR）。**当前状态（2026-10-31）**：两条链的 `0001_init.sql` 已建（app 3 表；kb 12 表 17 索引），由 `scripts/check-migrations.ps1` 在空库上顺序执行并校验，`SCHEMA_VERSION=1` 与 kb 链最高版本一致。
+**硬规则**：只追加、不改已合入脚本；空库必须能顺序跑通（`scripts/check-migrations`）；只有 A 写脚本，B/C 提表需求（PR）。**当前状态（2026-12-19）**：app 链 `0001_init.sql`（3 表）；kb 链 `0001_init.sql`（12 表 17 索引）+ `0002_file_is_dir.sql`（`file_node.is_dir`，0.1.3）；`SCHEMA_VERSION=2` 与 kb 链最高版本一致。
 
 ---
 

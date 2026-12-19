@@ -42,12 +42,9 @@
 
 ## 已知边界 / 待协作（见 DEC-20261219-40 与 STATUS §5）
 
-- **`sync_task` 持久化**：`crates/storage` 的 `MetadataRepo::sync_task_create/update` 目前是占位（返回 `INTERNAL`）；
-  本服务**尽力调用**（失败只记 `tracing::debug!`，不阻断同步）→ 现在任务历史只在内存（`status` 快照），
-  等 A 补齐 storage 实现后自动落库（调用点已就位）。
+- **`sync_task` 持久化**：A 已实现 `MetadataRepo::sync_task_create/update`（0.1.3 收尾）；本服务仍“尽力调用”，成功时任务按生命周期落库，失败不阻断同步。
 - **`start/stop`/定时**：W3 接 `notify`（需先按 BAN-20 走 DEC + LICENSES）时把 `watched` 变成真实 watcher 并读 `watch.interval_secs` 定时。
-- **空任务最终帧**：`total=0` 时最终帧为 `done=0,total=0,phase=done`；D 的 `sync-status-store` 目前只看 `total>0 && done>=total`
-  判定结束，会把空任务显示为“同步中”（已记 STATUS 待 D 按 `phase` 判定）。
+- **空任务最终帧**：`total=0` 时最终帧为 `done=0,total=0,phase=done`；D 的 `sync-status-store` 已按 `phase==="done"` 判定结束（0.1.3 收尾）。
 - 取消（`SyncTaskStatus::Cancelled`）随 W3/W4 的取消 token 接入；当前手动任务不可取消（契约 §3.0 的 `sync_*` 取消能力待补）。
 - 单文件串行处理（≤2 并发上限满足，性能优化留 W5）。
 

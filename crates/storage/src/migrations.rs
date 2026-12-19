@@ -31,11 +31,18 @@ pub const APP_MIGRATIONS: &[Migration] = &[Migration {
 }];
 
 /// 知识库链。
-pub const KB_MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "0001_init",
-    sql: include_str!("../migrations/kb/0001_init.sql"),
-}];
+pub const KB_MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "0001_init",
+        sql: include_str!("../migrations/kb/0001_init.sql"),
+    },
+    Migration {
+        version: 2,
+        name: "0002_file_is_dir",
+        sql: include_str!("../migrations/kb/0002_file_is_dir.sql"),
+    },
+];
 
 /// 应用级库的账本表名。
 pub const APP_LEDGER: &str = "app_schema_migrations";
@@ -150,7 +157,7 @@ mod tests {
     #[test]
     fn kb_chain_creates_core_tables() {
         let mut conn = memory();
-        assert_eq!(run_kb(&mut conn).expect("migrate"), 1);
+        assert_eq!(run_kb(&mut conn).expect("migrate"), 2);
         for table in ["kb_meta", "file_node", "file_hash", "chunk", "settings"] {
             let found: i64 = conn
                 .query_row(
@@ -163,8 +170,16 @@ mod tests {
         }
         assert_eq!(
             applied_version(&conn, KB_LEDGER).expect("applied version"),
-            1
+            2
         );
+        let has_is_dir: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('file_node') WHERE name = 'is_dir'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("is_dir column");
+        assert_eq!(has_is_dir, 1);
     }
 
     #[test]

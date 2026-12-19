@@ -66,7 +66,16 @@ pub async fn ingest_files(
     for (position, (rel_path, abs_path)) in files.into_iter().enumerate() {
         cancel.check()?;
         match ingest_one(
-            kb_id, &repo, parser, chunker, index, embedder, &settings, &rel_path, &abs_path,
+            kb_id,
+            &repo,
+            parser,
+            chunker,
+            index,
+            embedder,
+            &settings,
+            &files_root,
+            &rel_path,
+            &abs_path,
         )
         .await
         {
@@ -104,6 +113,7 @@ async fn ingest_one(
     index: &dyn IndexService,
     embedder: Option<&dyn Embedder>,
     settings: &perknow_contracts::KbSettings,
+    files_root: &Path,
     rel_path: &str,
     abs_path: &Path,
 ) -> AppResult<FileOutcome> {
@@ -117,13 +127,20 @@ async fn ingest_one(
     let content_hash = sha256_file(abs_path).map_err(|error| io_error("hash file", &error))?;
     let file_id = new_file_id();
     let now = now_rfc3339_ms();
+    let parent_id = perknow_fs::tree::ensure_dir_node(
+        repo,
+        kb_id,
+        files_root,
+        perknow_fs::tree::parent_of(rel_path),
+    )?;
     let mut node = FileNode {
         file_id: file_id.clone(),
         kb_id: kb_id.to_owned(),
-        parent_id: None,
+        parent_id,
         rel_path: rel_path.to_owned(),
         name: rel_path.rsplit('/').next().unwrap_or(rel_path).to_owned(),
         kind,
+        is_dir: false,
         ext: ext.clone(),
         size: metadata.len(),
         mtime: mtime_rfc3339(&metadata),
@@ -424,6 +441,9 @@ mod tests {
         .expect("put meta");
         repo.settings_put(&settings).expect("put settings");
         std::fs::write(root.join("files/note.md"), "# hello\n\nworld\n").expect("write file");
+        std::fs::create_dir_all(root.join("files/sub")).expect("create dir");
+        std::fs::write(root.join("files/sub/child.md"), "# child\n\nhello nested\n")
+            .expect("write nested file");
 
         let index = IndexStore::bm25_only(root.join("tantivy"));
         let parser = FakeParser;
@@ -440,8 +460,20 @@ mod tests {
         )
         .await
         .expect("ingest");
-        assert_eq!(summary.indexed, 1);
+        assert_eq!(summary.indexed, 2);
         assert_eq!(summary.failed, 0);
+        let dir = repo
+            .file_get(kb_id, "sub")
+            .expect("read dir node")
+            .expect("dir node exists");
+        assert!(dir.is_dir);
+        assert_eq!(dir.parent_id, None);
+        let child = repo
+            .file_get(kb_id, "sub/child.md")
+            .expect("read child node")
+            .expect("child node exists");
+        assert!(!child.is_dir);
+        assert_eq!(child.parent_id.as_deref(), Some(dir.file_id.as_str()));
         let node = repo
             .file_get(kb_id, "note.md")
             .expect("read file node")
@@ -453,8 +485,8 @@ mod tests {
             1
         );
         let hits = index.search_bm25_hits(kb_id, "hello", 10).expect("search");
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].rel_path, "note.md");
+        assert_eq!(hits.len(), 2);
+        assert!(hits.iter().any(|hit| hit.rel_path == "note.md"));
 
         drop(repo);
         let _ = std::fs::remove_dir_all(&root);

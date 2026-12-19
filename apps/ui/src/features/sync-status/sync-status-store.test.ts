@@ -39,9 +39,21 @@ describe("sync-status store", () => {
     useSyncStatusStore.getState().applySyncProgress({
       kb_id: "kb-1",
       task_id: "t1",
-      phase: "done",
+      phase: "indexing",
       done: 5,
       total: 5,
+      current_path: null,
+    });
+    expect(useSyncStatusStore.getState().syncing).toBe(false);
+  });
+
+  it("marks run finished for an empty sync task", () => {
+    useSyncStatusStore.getState().applySyncProgress({
+      kb_id: "kb-1",
+      task_id: "t1",
+      phase: "done",
+      done: 0,
+      total: 0,
       current_path: null,
     });
     expect(useSyncStatusStore.getState().syncing).toBe(false);

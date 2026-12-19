@@ -1,11 +1,11 @@
 //! 文件树维护（目录节点 + `parent_id`）与路径工具。
 //!
-//! `file_node` 没有 `is_dir` 列（0.1.3 / DEC-20261206-31 待 A）；本模块把“目录节点”约定为：
-//! `kind = other`、`ext = null`、`content_hash = null`、`size = 0`、`parse_status = skipped`
-//! （`is_dir_node` 判定）。0.1.3 落地后只需在 `dir_node` 里补 `is_dir = true` 并替换判定。
+//! 0.1.3 起目录节点由显式 `FileNode.is_dir=true` 判定（`is_dir_node`）；文件节点 `is_dir=false`。
+//! 旧库由 migration `0002_file_is_dir.sql` 按 W2 约定（`kind=other, ext=null, content_hash=null,
+//! size=0, parse_status=skipped`）回填。
 //!
-//! W1 的 `ingest_files` 给所有文件写 `parent_id = null` 且没有目录节点；`ensure_dir_node`
-//! 在任意写路径（fs 增删移、同步任务）上按需补建目录节点并**修正**现有节点的父指针（自愈）。
+//! `ensure_dir_node` 在任意写路径（fs 增删移、同步任务、建库 ingest）上按需补建目录节点并
+//! **修正**现有节点的父指针与 `is_dir`（自愈）。
 
 use std::collections::{HashSet, VecDeque};
 use std::path::Path;
@@ -47,13 +47,9 @@ pub fn is_strictly_under(rel_path: &str, dir: &str) -> bool {
         && rel_path.as_bytes().get(dir.len()) == Some(&b'/')
 }
 
-/// 是否把该节点当作目录节点（见模块注释；0.1.3 起改用 `is_dir`）。
+/// 是否目录节点（0.1.3 起以显式 `is_dir` 为准）。
 pub fn is_dir_node(node: &FileNode) -> bool {
-    node.kind == FileKind::Other
-        && node.ext.is_none()
-        && node.content_hash.is_none()
-        && node.size == 0
-        && node.parse_status == ParseStatus::Skipped
+    node.is_dir
 }
 
 /// 副本 mtime（epoch 毫秒）。
@@ -86,6 +82,7 @@ pub fn dir_node(
         rel_path: rel_path.to_owned(),
         name: name_of(rel_path).to_owned(),
         kind: FileKind::Other,
+        is_dir: true,
         ext: None,
         size: 0,
         mtime,
@@ -120,6 +117,7 @@ pub fn pending_file_node(
         rel_path: rel_path.to_owned(),
         name: name_of(rel_path).to_owned(),
         kind,
+        is_dir: false,
         ext,
         size: metadata.len(),
         mtime: mtime_rfc3339(metadata),
@@ -156,9 +154,10 @@ pub fn ensure_dir_node<R: MetadataRepo + ?Sized>(
         current = join_rel(&current, segment);
         match repo.file_get(kb_id, &current)? {
             Some(node) => {
-                if node.parent_id != parent {
+                if node.parent_id != parent || !node.is_dir {
                     let mut fixed = node.clone();
                     fixed.parent_id = parent.clone();
+                    fixed.is_dir = true;
                     fixed.updated_at = now.clone();
                     repo.file_upsert(std::slice::from_ref(&fixed))?;
                 }

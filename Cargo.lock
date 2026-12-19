@@ -2852,6 +2852,7 @@ dependencies = [
  "async-trait",
  "perknow-contracts",
  "perknow-core",
+ "perknow-fs",
  "perknow-index",
  "perknow-pipeline",
  "perknow-settings",

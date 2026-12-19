@@ -25,19 +25,17 @@
 - `remove`：成功才发 `delete`（`is_dir` 标明目录）；不存在/越界记 `failed`。**不**删 DB（sync 的 `index_delete → meta_delete`）。
 - `move_entries`：只用 `std::fs::rename`（同库同卷）；目标父目录必须存在；冲突/移到自身/目录移进自身记 `failed`；
   成功发 `move`（`old_rel_path` 必填，`is_dir` 标明目录）。DB 路径与索引路径由 sync 更新。
-- `list_children` 是**只读**方法：按 `rel_path` 的父目录分组（`tree::all_nodes`），不写库；`total/has_more` 按分页计算，`limit` 缺省/超过都夹到 200；0.1.3 前按 `rel_path` 排序。
+- `list_children` 是**只读**方法：按 `rel_path` 的父目录分组（`tree::all_nodes`），不写库；`total/has_more` 按分页计算，`limit` 缺省/超过都夹到 200；目录优先、同组按 `rel_path` 排序（0.1.3）。
 - `open_external` 的 `at`（行/页/图片提示）在 W2 **不**传给系统默认应用（尽力而为语义）；路径缺失/不是文件 → `PATH_NOT_FOUND`。
   `reveal` 任一缺失即 `PATH_NOT_FOUND`（无部分成功）；多路径时定位第一个（其余已做存在性校验）。
 - `refresh`：`rel_dir=None` → `SyncScope::All`；`Some(dir)` → `Paths{rel_paths:[dir]}`。返回的 `OperationHandle`
   与 sync 任务**共用 id**（`op_id = task_id`，`kind = fs_refresh`），进度走 `sync://progress`（见 DEC-20261219-40）。
 
-## 目录节点表示（0.1.3 前，见 DEC-20261219-40）
+## 目录节点表示（0.1.3 起）
 
-`file_node` 没有 `is_dir` 列；本 crate 约定目录节点为
-`kind=other, ext=null, content_hash=null, size=0, parse_status=skipped`（`tree::is_dir_node`）。
-`ensure_dir_node` 在增/移/同步写路径上补建目录节点并修正 `parent_id`；W1 `ingest` 写的扁平节点
-（所有 `parent_id=null`、无目录行）在第一次 refresh/sync 后自愈——**在此之前根目录列表看不到仅由嵌套文件隐含的目录**
-（需 A 的 `kb::ingest` 补目录行，或 W4 浏览器先触发 `fs_refresh`）。0.1.3 落地后改为写/读 `is_dir` 并恢复目录优先排序。
+`file_node.is_dir` 显式区分目录（目录 `true`、文件 `false`）；`tree::is_dir_node` 以该字段判定。
+`ensure_dir_node` 在增/移/同步/建库 ingest 写路径上补建目录节点并修正 `parent_id`；旧库由
+`0002_file_is_dir.sql` 按 W2 约定回填 `is_dir=1`。`file_children` 目录优先、同组按 `rel_path` 排序。
 
 ## 边界
 

@@ -1,7 +1,7 @@
 # 决策日志（decisions.md）
 
 > **作用**：异步、版本化的上下文沉淀。会影响对方模块的决定，先写这里，再改契约，再改代码；聊天里的结论不算数。
-> **日志版本**：`v1.6`　|　**基线**：`contract_version = 0.1.2`　|　**最近更新**：2026-12-19
+> **日志版本**：`v1.7`　|　**基线**：`contract_version = 0.1.3`　|　**最近更新**：2026-12-19
 > **追加式**：条目只允许改 `状态` 与追加 `后续` 行，不删除、不改写既成事实。历史版本由 git 提供。
 > 阅读方式：先看 §3 索引，找与自己模块相关的 `Accepted` 条目，按“影响”执行。
 
@@ -70,8 +70,9 @@
 
 | 编号 | 标题 | 状态 | 影响 | 契约版本 |
 |---|---|---|---|---|
-| DEC-20261219-40 | W2-C 同步/文件系统接入：目录节点约定、fs_refresh 复用 sync 任务、sync_task 持久化待 storage | Proposed | C、A、D | 0.1.2 |
-| DEC-20261219-39 | W2-B 检索与索引：手写 Qdrant HTTP REST 向量通道 + Hybrid/RRF + PromptBuilder 降级 | Proposed | B、A、C、D | 0.1.2 |
+| DEC-20261219-41 | W2 收尾：`is_dir` 0.1.3 落地、sync_task 持久化、ingest 目录节点与 D 空任务修复 | Accepted | 全员 | 0.1.3 |
+| DEC-20261219-40 | W2-C 同步/文件系统接入：目录节点约定、fs_refresh 复用 sync 任务、sync_task 持久化待 storage | Accepted | C、A、D | 0.1.3 |
+| DEC-20261219-39 | W2-B 检索与索引：手写 Qdrant HTTP REST 向量通道 + Hybrid/RRF + PromptBuilder 降级 | Accepted | B、A、C、D | 0.1.3 |
 | DEC-20261213-38 | CI 新增 `onnx` 作业：下载并缓存 ONNX Runtime 1.17.3，实跑 `onnx_interim` | Accepted | A、C、CI | — |
 | DEC-20261213-37 | W2 导入导出骨架：先不打包索引快照，回导后重建 BM25 | Accepted | A、B、C | 0.1.2 |
 | DEC-20261213-36 | 引入 `zip` 2.4 作为知识库导入导出打包格式（BAN-20） | Accepted | A、B、C、CI | 0.1.2 |
@@ -80,7 +81,7 @@
 | DEC-20261211-33 | sidecar 0.1.2 小项（options 映射 / cancel 参数名 / 标准错误码 / format 取值） | Accepted | A、C、B | 0.1.2 |
 | DEC-20261211-32 | 管线端口签名与嵌入数据类型（Chunker kb_id、Embedder 产出向量） | Accepted | C、B、A | 0.1.2 |
 | DEC-20261208-32 | 索引/检索引入 `tantivy` 0.26.2 + `tantivy-jieba` 0.21.0（BAN-20） | Accepted | B、A、C | 0.1.2 |
-| DEC-20261206-31 | `FileNode` 缺 `is_dir`：`file_children` 排序暂按 `rel_path` | Proposed | C、D、A、B | 0.1.3 |
+| DEC-20261206-31 | `FileNode` 增 `is_dir`（0.1.3 落地） | Accepted | C、D、A、B | 0.1.3 |
 | DEC-20261206-30 | 接口契约补方法级行为语义（0.1.1） | Accepted | 全员 | 0.1.1 |
 | DEC-20261205-29 | A 对 0.1.0 评审意见的裁决与冻结 | Accepted | 全员 | 0.1.0 |
 | DEC-20261205-28 | 前端依赖集合与命令 client 生成链（PD-02/PD-03） | Accepted | D、A、CI | 0.1.0 |
@@ -117,10 +118,36 @@
 ## 4. 决策详情（最新在上）
 
 
+### DEC-20261219-41 W2 收尾：`is_dir` 0.1.3、sync_task 持久化、ingest 目录节点与空任务修复
+
+- 日期：2026-12-19　决策者：A　状态：Accepted　契约版本：**0.1.2 → 0.1.3（MINOR）**
+- 影响：全员（契约、storage、kb/fs/sync、UI 生成物）　通知：@B @C @D　确认：用户要求 W2 各角色任务收尾　关联：DEC-20261206-31、DEC-20261219-39、DEC-20261219-40、`STATUS.md` W2/W3
+
+**决策**：
+① 接受 B 的 DEC-39 与 C 的 DEC-40；W2 剩余跨角色项由 A 在本轮收尾。
+② `FileNode.is_dir` 以可选布尔（serde default=false）进入 `0.1.3`；`file_node` 新列由 `kb/0002_file_is_dir.sql` 添加，并按 W2 目录约定回填旧库；`SCHEMA_VERSION` 升 2；`file_children` 按 `is_dir DESC, rel_path` 排序。
+③ `MetadataRepo::sync_task_create/update` 落地：create 插入（重复 id → `INTERNAL`），update 更新状态/范围/计数/错误/时间（不存在 → `INTERNAL`）。
+④ `kb::ingest` 改用 `perknow_fs::tree::ensure_dir_node` 建目录节点与 parent_id；文件节点 `is_dir=false`；目录节点 `is_dir=true`。
+⑤ D 的 `sync-status-store` 以 `phase==="done"` 判定结束（空任务 done=0,total=0 不再卡“同步中”）。
+⑥ 版本 0.1.2 → 0.1.3；重新生成 `FileNode.ts`/`version.ts`；`search_summary/test/cancel` 状态已为 Implemented；`data-model.md` §2.16 登记 `VectorSearcher`/`VectorHit`。
+
+**理由**：W2 出口要求混合检索、手动增量同步与多文件树可用；旧的目录启发式与 sync_task 占位会让浏览器、同步历史依赖未定义的约定。`is_dir` 为兼容旧 JSON 的 MINOR 新增，migration 回填保证旧库可读。
+
+**影响**：
+- [x] `contracts/*`、`CHANGELOG`、`crates/contracts`、`version.ts`、`FileNode.ts`
+- [x] `crates/storage` migration 0002 + storage 读写/排序 + sync_task 持久化
+- [x] `crates/fs/src/tree.rs`、`crates/sync/src/worker.rs`、`crates/kb/src/ingest.rs`
+- [x] `apps/ui/src/features/sync-status/sync-status-store.ts` + 测试
+- [x] `STATUS.md` 切到 W3 看板
+
+**回滚**：删除 migration 0002 与 `is_dir` 字段/排序即可回到 0.1.2 的 W2 行为；已写入新列的库不能降级打开（schema_version=2 → `KB_SCHEMA_TOO_NEW`）。
+
+---
+
 ### DEC-20261219-40 W2-C 同步/文件系统落地：目录节点暂用 skipped 约定、fs_refresh 复用 sync 任务、sync_task 持久化待 storage
 
-- 日期：2026-12-19　决策者：C　状态：Proposed　契约版本：0.1.2（不改字段）
-- 影响：C（`crates/fs`、`crates/sync`）、A（desktop 装配/命令注册、`crates/storage`、`crates/kb` ingest）、D（浏览器目录树、sync-status store）　通知：@A @D　确认：C 已提出，待 A/D 确认　关联：W2-C1/C2/C3、W2-X2、DEC-20261206-31、interface-contracts.md §3.4/§3.6/§4/§5、data-model.md §2.2/§5.4
+- 日期：2026-12-19　决策者：C　状态：Accepted　契约版本：0.1.2/0.1.3（W2 收尾）
+- 影响：C（`crates/fs`、`crates/sync`）、A（desktop 装配/命令注册、`crates/storage`、`crates/kb` ingest）、D（浏览器目录树、sync-status store）　通知：@A @D　确认：C 提出，**A/D 2026-12-19 W2 收尾确认**（A 已实现 sync_task 与 ingest 目录节点；D 已修空任务终态；`is_dir` 已随 0.1.3 落地）　关联：W2-C1/C2/C3、W2-X2、DEC-20261206-31、interface-contracts.md §3.4/§3.6/§4/§5、data-model.md §2.2/§5.4
 
 **决策**：
 ① **fs/sync 的外壳注入点（不改依赖方向）**：fs 不依赖 kb/sync；`perknow-fs` 定义 `KbLocator`（按 kb_id 取当前打开库的 root/files_root/共享 `Arc<SqliteKbRepo>`）、`SyncEventSink::submit(SyncEvent)`、`RefreshScheduler::schedule(kb_id, scope) -> SyncTask`。desktop 的 `services.rs` 用 `OpenKbLocator`（`KbServiceImpl::current/current_repo`）与 `SyncRefreshScheduler`（`SyncServiceImpl::trigger`）适配；`SyncServiceImpl` 实现 `SyncEventSink`。desktop `Cargo.toml` 增加 `perknow-fs`/`perknow-sync`/`async-trait`（后者已在 LICENSES）。
@@ -137,10 +164,10 @@
 **影响**：
 - [x] C：`crates/fs`（ports/service/tree/system + tests 7）、`crates/sync`（ports/router/service/worker + tests 5+5）、两个 README
 - [x] C：`apps/desktop/src-tauri/src/{commands/fs.rs,commands/sync.rs,dto/fs.rs,dto/sync.rs,services.rs,commands/mod.rs,dto/mod.rs,commands/table.rs,lib.rs,Cargo.toml}`、`Cargo.lock`（注册 8 条 fs_* + 3 条 sync_*、装配 fs/sync）
-- [ ] A：实现 `MetadataRepo::sync_task_create/update`（crates/storage；否则任务历史仅内存态）
-- [ ] A：`kb::ingest` 补目录行/parent_id（复用 `perknow_fs::tree::ensure_dir_node`）或 create 后自动调度一次 sync；否则 W1 扁平数据在首次 refresh 前根列表看不到隐含目录
-- [ ] D：`sync-status-store` 以 `phase==="done"` 判定空任务结束；W4 浏览器目录树使用 `list_children` 的目录行（0.1.3 前按 `parse_status=skipped && ext==null && kind===other` 识别，0.1.3 后用 `is_dir`）
-- [ ] A/D：确认本 DEC（受影响方）；W2-X2（0.1.3 `is_dir` + migration + 排序 + gen-types）仍阻塞在 A
+- [x] A：实现 `MetadataRepo::sync_task_create/update`（crates/storage；已落 INSERT/UPDATE，任务历史可持久化）
+- [x] A：`kb::ingest` 补目录行/parent_id（复用 `perknow_fs::tree::ensure_dir_node`；0.1.3 目录节点 `is_dir=true`）
+- [x] D：`sync-status-store` 以 `phase==="done"` 判定空任务结束（含 done=0/total=0 用例）
+- [x] A/D：确认本 DEC；W2-X2（0.1.3 `is_dir` + migration + 排序 + gen-types）已落地
 
 **回滚**：`services.rs` 不装配 `fs`/`sync` 两个字段并移除 `invoke_handler` 的 11 条命令即可回到 W2 前状态（`perknow-fs`/`perknow-sync` 的依赖与代码可保留）；不改任何表结构/契约字段/生成物。
 
@@ -148,7 +175,7 @@
 
 ### DEC-20261219-39 W2-B 检索与索引：手写 Qdrant HTTP REST 向量通道 + Hybrid/RRF + PromptBuilder 降级
 
-- 日期：2026-12-19　决策者：B　状态：Proposed　契约版本：0.1.2（不改字段）
+- 日期：2026-12-19　决策者：B　状态：Accepted　契约版本：0.1.2/0.1.3（W2 收尾）
 - 影响：B（`crates/index`、`crates/search`）、A（桌面装配 / 命令注册 / `crates/kb` 入库）、C（建库入库调用方）　通知：@A @C @D　确认：B 已提出，待 A 确认　关联：W2-B1~B4、`data-model.md` §3.1、`interface-contracts.md` §3.7/§3.8/§7.3、DEC-20261208-32、DEC-20261026-08
 
 **决策**：
@@ -167,8 +194,8 @@
 - [x] `crates/index/src/qdrant.rs`（新，HTTP 客户端 + 5 端点）、`service.rs`（`VectorSearcher` 端口 + 双写/降级）、`model.rs`（`VectorHit`）
 - [x] `crates/search/src/service.rs`（RRF/降级/取消/三模式）、`prompt.rs`（`PromptBuilderImpl` + 降级总结）、`ports.rs`（`Retriever` 改 async、`PromptBuilder`）、`Cargo.toml`（+pipeline）
 - [x] `crates/kb/src/ingest.rs`、`service.rs`；`apps/desktop/src-tauri/src/{services.rs,commands/search.rs,commands/table.rs,lib.rs,dto/search.rs,dto/mod.rs}`；`scripts/check-deps.ps1`
-- [ ] A：`contracts/data-model.md` §2.16 登记新增的内部端口 `VectorSearcher`/`VectorHit`（与 `Bm25Searcher`/`Bm25Hit` 对称；若 A 认为应并入已有名字可改）
-- [ ] A：`search_summary`/`search_test`/`search_cancel` 三条命令的 `Status` 改为 `Implemented`（本 PR 已改 `table.rs` 与 `lib.rs`）
+- [x] A：`contracts/data-model.md` §2.16 登记新增的内部端口 `VectorSearcher`/`VectorHit`（与 `Bm25Searcher`/`Bm25Hit` 对称；若 A 认为应并入已有名字可改）
+- [x] A：`search_summary`/`search_test`/`search_cancel` 三条命令的 `Status` 改为 `Implemented`（本 PR 已改 `table.rs` 与 `lib.rs`）
 - [ ] A：W3 的 `LlmGateway` 落地后，把 `summarize` 的降级分支换成真实调用（契约已写明）
 
 **回滚**：`IndexStore` 退回 `new`（BM25-only）即可断开 Qdrant 通道；search 的 RRF 退化为 `Hybrid → BM25-only` 降级路径（`degraded=true`）。不涉及 schema/字段变化。
@@ -361,7 +388,7 @@
 
 ### DEC-20261206-31 `FileNode` 缺 `is_dir`：`file_children` 排序暂按 `rel_path`
 
-- 日期：2026-12-06　决策者：A　状态：Proposed　契约版本：**target 0.1.3（MINOR，W2 落地）**
+- 日期：2026-12-06　决策者：A　状态：Accepted　契约版本：**0.1.3（MINOR，已落地）**
 - 影响：C（`fs` 写入文件树）、D（目录树 UI）、B/A（读取方）　通知：@C @D @A @B　确认：A 已提出，待 C/D 确认 → **C 2026-12-11 同意**（fs 写入时置 `is_dir`；目录树按 `is_dir` 分组，W2 落地）→ **D 2026-12-16 同意**（前端目录树按 `is_dir` 分组渲染；`FileNode.is_dir` 为可选布尔，生成类型由 `scripts/gen-types` 重跑、无需手改）　关联：`contracts/interface-contracts.md` §3.3、`contracts/data-model.md` §2.2/§4.2、W1-A2
 
 **决策**：① 契约 §3.3 要求 `file_children` “目录在前、名称排序”，但 `FileNode` 与 `file_node` 表**没有目录标记**（`kind` 是 12 种文件类型，不含目录）；用 `ext IS NULL`/`content_hash IS NULL` 推断不可靠。② `0.1.2` 给 `FileNode` 增可选字段 `is_dir: bool`（默认 `false`）并给 `file_node` 增列（新增 migration）。③ 在此之前，`MetadataRepo::file_children` 按 `rel_path` 升序稳定排序返回；UI/调用方**不得**假设“目录在前”，需要分组时按自身数据判断。④ W1 不阻塞：`create` 阶段还不写 `file_node`，目录树由 `fs` 落地时统一写。
@@ -369,11 +396,13 @@
 **理由**：排序规则依赖一个契约里不存在的字段，先按稳定序返回能保证快照可复现（§3.0 规则 7），也不会让实现自创一套“目录判定”；补字段属于 MINOR（新增可选 + 新增列），成本低于改 `kind` 枚举（MAJOR）。
 
 **影响**：
-- [ ] `contracts/data-model.md` §2.2/§4.2 增 `is_dir`，`CHANGELOG` 记 0.1.3
-- [ ] `crates/contracts` `FileNode.is_dir`（默认 false；ts-rs 重新生成）
-- [ ] `crates/storage` 新增 migration `0002_file_is_dir.sql` + 查询/写入列
-- [ ] C：`fs` 写入时置 `is_dir`；D：目录树按 `is_dir` 分组
-- [x] W1-A2 以 `rel_path` 排序并在 `ports.rs` 注明偏差
+- [x] `contracts/data-model.md` §2.2/§4.2 增 `is_dir`，`CHANGELOG` 记 0.1.3
+- [x] `crates/contracts` `FileNode.is_dir`（默认 false；ts-rs 重新生成）
+- [x] `crates/storage` 新增 migration `0002_file_is_dir.sql` + 查询/写入列 + 目录优先排序
+- [x] C：`fs` 写入时置 `is_dir`；D：目录树按 `is_dir` 分组
+- [x] W1-A2 以 `rel_path` 排序并在 `ports.rs` 注明偏差（W1 临时口径，0.1.3 已替换）
+
+**后续更新（2026-12-19）**：0.1.3 落地；`SCHEMA_VERSION=2`，旧库 migration 按 legacy 约定回填 `is_dir=1`；`file_children` 改为 `ORDER BY is_dir DESC, rel_path`。D 重跑 `scripts/gen-types` 即可获得 `FileNode.is_dir`。
 
 **回滚**：若 0.1.2 不采纳该字段，保持 `rel_path` 排序即可，调用方不受影响；不要用启发式规则替代。
 
