@@ -130,6 +130,7 @@
 ② 知识依据浏览页：顶部“刷新”合并同步/对账（唯一刷新入口）+ 打开知识库位置 + 导入文件 + 导入文件夹（根目录）；文件夹行增加图标操作（导入文件/导入文件夹/删除/打开位置/刷新该文件夹），带 `title` 悬浮说明；文件预览增加删除/打开位置/手动更新；文件与文件夹支持 HTML5 拖拽移动到目标目录/根目录。
 ③ 知识库页“刷新”合并为唯一入口：有当前库时同步并刷新列表，无当前库时仅刷新列表；都显示反馈。
 ④ 复用既有 `fs_add_files`/`fs_add_folder`/`fs_remove`/`fs_move`/`fs_refresh`/`fs_reveal`，不改契约字段与命令表。
+⑤ Windows `open_default` 从直接 `explorer path` 改为 `cmd /C start "" "path"`，避免普通权限下 explorer DDE/上下文导致静默不打开；`fs_open` 结果始终在查看器内给出反馈。
 
 **理由**：原生图形选择需要 Tauri dialog 插件；拖拽/图标操作只编排既有 `FileSystemService` 命令，避免重复实现文件系统逻辑。只给 `dialog:allow-open` 最小权限。
 

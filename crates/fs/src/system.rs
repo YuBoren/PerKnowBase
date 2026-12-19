@@ -15,9 +15,10 @@ use perknow_contracts::{AppError, AppResult, ErrorCode};
 pub fn open_default(path: &Path) -> AppResult<()> {
     #[cfg(target_os = "windows")]
     {
-        // explorer 对文件走 shell 关联（同一 API 也负责目录）。
-        let mut command = Command::new("explorer");
-        command.arg(path);
+        use std::os::windows::process::CommandExt;
+        // `start` 经 shell 关联打开文件；比直接拉起 explorer 更少受 DDE/权限上下文影响。
+        let mut command = Command::new("cmd");
+        command.raw_arg(format!("/C start \"\" \"{}\"", path.display()));
         launch(command, "open")
     }
     #[cfg(target_os = "macos")]
