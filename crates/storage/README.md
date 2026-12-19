@@ -28,8 +28,11 @@ SQLite 连接与 PRAGMA、迁移执行与账本、`MetadataRepo`/`AppRepo` 端�
 | `app_repo` | `app_settings` 单行读写、`kb_registry` 列表/读取/upsert/状态/最近打开/删除 |
 | `kb_repo` | `kb_meta` 读写与 `index_version` 自增、`file_node` upsert/get/delete/children、`file_hash`、`chunk` 替换/读取、库级 `settings` 读写、`tx`；导入导出辅助：`checkpoint_wal`（WAL 打包）、`rekey`（导入换主键）、`reset_files`/`stats_refresh`（重建索引前后） |
 
-**尚未实现**（返回 `INTERNAL`，随 W3/W4 调用方落地）：`history_*`、`journal_append`、`merge_op_put`、`rebuild_state_put`。
-`sync_task_create/update` 已在 0.1.3 实现（INSERT/UPDATE 按契约）。migration 链：kb `0001_init` + `0002_file_is_dir`，`SCHEMA_VERSION=2`。
+**W3 已落地的调用方实现**（DEC-20261219-49/48）：
+- `history_insert`/`history_list`/`history_get`/`history_delete`/`history_trim`：历史读写、SQL 过滤（query/mode/from/to）、`created_at DESC` 分页、裁剪（先条数后字节）。`history_hit.alive` 读取时按当前 `chunk` 表现算（快照块仍在块表 ⇔ 文件存在且内容未变；快照字段不改写）。
+- `kb_meta_set_vector(kb_id, model_id, dim)`：重建索引后回写 `vector_model/vector_dim`（内部端口，DEC-20261219-48）。
+`sync_task_create/update` 已在 0.1.3 实现。`journal_append`/`merge_op_put`/`rebuild_state_put` 仍为占位（W3/W4 调用方落地）。
+migration 链：kb `0001_init` + `0002_file_is_dir`，`SCHEMA_VERSION=2`（本次未改表结构）。
 
 **排序（0.1.3）**：`file_children` 按 `is_dir DESC, rel_path` 返回，目录在前、同组按相对路径稳定排序（DEC-20261206-31）。
 

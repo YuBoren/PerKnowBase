@@ -390,7 +390,7 @@
 | `ExportRequest` | `{zip_path(abs), include_cache?: bool=false, include_index?: bool=true}` | A |
 | `AppSettingsPatch` | `AppSettings` 的**部分字段**；未提供即不变；**不接受** `llm.api_key`（走 `settings_set_llm_secret`） | A |
 | `KbSettingsPatch` | `KbSettings` 的部分字段；返回 `UpdateKbSettingsResult` | A |
-| `HistoryFilter` | `{query?: string, mode?: SearchMode, from?: time, to?: time}` | B |
+| `HistoryFilter` | `{query?: string, mode?: SearchMode, from?: time, to?: time}`（`history_list` 过滤；`to` 闭区间） | B |
 | `HistoryPage` | `{items: HistoryRecord[], total: u32, has_more: bool}` | B |
 | `FileRef`（内部） | `{kb_id, file_id, rel_path, abs_path, kind, size, content_hash?}` | C |
 | `ParseOptions`（内部） | `{mineru_mode, cache_enabled: bool, ocr: bool=false(扩展), page_range?: {start,end}}` | C |
@@ -400,6 +400,7 @@
 | `EmbeddedChunk`（内部） | `{record: EmbeddingRecord, vector: f32[]}`：嵌入端口输出，裸向量只供 `IndexItem`，不落库（DEC-20261211-32） | C |
 | `Bm25Searcher` / `Bm25Hit`（内部） | 检索侧读取 BM25 的高信息量端口：`hit={chunk_id, kb_id, file_id, rel_path, file_type, source_location, score}`，避免为预览反查文件（DEC-20261208-32） | B |
 | `VectorSearcher` / `VectorHit`（内部） | 向量检索高信息量端口：`search_vector_hits(kb_id, VectorQuery) -> VectorHit[]`；`hit` 字段同 `Bm25Hit`（`with_payload` 直接带回路径/定位），与 BM25 对称（DEC-20261219-39） | B |
+| `HistoryRecorder`（内部端口） | `record(HistoryRecord) -> Result<()>`：检索服务写历史的端口（`search` 不依赖 `history`，由外壳适配到 `HistoryService`）（DEC-20261219-49） | B |
 | `TextPreview`（内部） | `{content: string, size: u64, truncated: bool}`：`fs_read_text` 的内置查看器内容；UTF-8 有损解码、超 `max_bytes` 截断（0.1.4，DEC-20261219-42） | C |
 | `VectorCfg`（内部） | `{collection, dim, distance:"cosine", on_disk: true}` | B |
 | `VectorQuery` / `Bm25Query`（内部） | `{query_or_vector, top_k, filters}`（前者为向量，后者为查询串） | B |

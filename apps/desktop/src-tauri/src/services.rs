@@ -6,17 +6,15 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use perknow_contracts::{
-    AppError, AppResult, ErrorCode, LlmCfg, LlmProvider, SyncScope, SyncTask,
-};
+use perknow_contracts::{AppError, AppResult, ErrorCode, LlmCfg, LlmProvider, SyncScope, SyncTask};
 use perknow_core::EventSink;
 use perknow_fs::{FsServiceImpl, KbHandle, KbLocator, RefreshScheduler};
 use perknow_index::{IndexService, IndexStore};
 use perknow_kb::KbServiceImpl;
 use perknow_llm::{LlmGateway, OpenAiCompatGateway};
 use perknow_pipeline::{
-    Chunker, DocumentParser, Embedder, HashingEmbedder, OnnxEmbedder, ParserConfig,
-    RecursiveChunker, SidecarConfig, SidecarParser,
+    Chunker, DocumentParser, Embedder, OnnxEmbedder, ParserConfig, RecursiveChunker, SidecarConfig,
+    SidecarParser, SEMANTIC_MODEL_DIR_NAME,
 };
 use perknow_search::SearchCancels;
 use perknow_settings::SettingsServiceImpl;
@@ -80,15 +78,25 @@ fn sidecar_config(paths: &AppPaths) -> SidecarConfig {
     config
 }
 
-/// 构建嵌入器：优先 ONNX（`OnnxEmbedder::interim`，需要 ORT 运行库）；
-/// 运行库/模型不可用时退回 `HashingEmbedder`（确定性，768 维）—— 明确降级，不阻塞建库/检索。
-fn build_embedder() -> Result<Arc<dyn Embedder>, String> {
-    if let Ok(onnx) = OnnxEmbedder::interim() {
-        return Ok(Arc::new(onnx));
+/// 语义嵌入模型目录：`PKE_EMBED_MODEL_DIR` 优先，否则 `<app_data>/models/<SEMANTIC_MODEL_DIR_NAME>`。
+fn embedding_model_dir(paths: &AppPaths) -> PathBuf {
+    match std::env::var_os("PKE_EMBED_MODEL_DIR") {
+        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
+        _ => paths.app_data.join("models").join(SEMANTIC_MODEL_DIR_NAME),
     }
-    match HashingEmbedder::default_768() {
-        Ok(hashing) => Ok(Arc::new(hashing)),
-        Err(error) => Err(format!("cannot build embedder: {}", error.message)),
+}
+
+/// 构建嵌入器（W3-B5）：只接受真实多语种语义模型（`OnnxEmbedder::semantic_model`，
+/// DEC-20261219-48）。模型目录缺失 / ORT 运行库不可用 / 模型损坏 → 启动失败并明确报错，
+/// **不再退回 `HashingEmbedder` 占位**（`no fallback`）。
+fn build_embedder(paths: &AppPaths) -> Result<Arc<dyn Embedder>, String> {
+    let dir = embedding_model_dir(paths);
+    match OnnxEmbedder::semantic_model(&dir) {
+        Ok(embedder) => Ok(Arc::new(embedder)),
+        Err(error) => Err(format!(
+            "semantic embedding model is unavailable: {} (run scripts/fetch-embedding-model.ps1 or set PKE_EMBED_MODEL_DIR)",
+            error.message
+        )),
     }
 }
 
@@ -225,7 +233,7 @@ impl Services {
             event_sink.clone(),
         ));
         let index = Arc::new(IndexStore::with_qdrant_if_installed(&paths.app_data));
-        let embedder = build_embedder()?;
+        let embedder = build_embedder(&paths)?;
         let search_cancels = Arc::new(SearchCancels::new());
         let (llm, llm_cfg) = build_llm();
         let parser: Arc<dyn DocumentParser> = Arc::new(SidecarParser::new(ParserConfig::new(

@@ -2727,6 +2727,7 @@ dependencies = [
  "perknow-contracts",
  "perknow-core",
  "perknow-fs",
+ "perknow-history",
  "perknow-index",
  "perknow-kb",
  "perknow-llm",
@@ -2760,8 +2761,12 @@ dependencies = [
 name = "perknow-history"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "perknow-contracts",
  "perknow-core",
+ "perknow-storage",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

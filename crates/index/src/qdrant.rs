@@ -186,6 +186,20 @@ pub fn ensure_collection(port: u16, cfg: &VectorCfg) -> AppResult<()> {
     }
 }
 
+/// 删除整个 collection（不存在视为成功；用于嵌入模型/维度变更后的索引重建）。
+pub fn delete_collection(port: u16, collection: &str) -> AppResult<()> {
+    let path = format!("/collections/{collection}");
+    let (status, body) = request(port, "DELETE", &path, None)?;
+    if status == 404 || (200..300).contains(&status) {
+        Ok(())
+    } else {
+        Err(AppError::new(
+            ErrorCode::IndexUnavailable,
+            error_text(status, &body),
+        ))
+    }
+}
+
 /// payload 的 11 个字段（`data-model.md` §3.1）。
 fn payload_of(item: &IndexItem, created_at: i64) -> AppResult<Value> {
     let file_type = serde_json::to_value(item.file_type)

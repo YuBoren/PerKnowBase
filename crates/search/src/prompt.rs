@@ -232,3 +232,198 @@ pub fn degraded_summary(r: &SearchResult, elapsed_ms: u64) -> SummaryResponse {
         }],
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use perknow_contracts::{
+        ChunkType, FileKind, RetrievalStats, RetrieverScores, SearchHit, SearchMode, SourceLocation,
+    };
+
+    fn hit(rank: u32, path: &str, preview: &str) -> SearchHit {
+        SearchHit {
+            chunk_id: format!("chunk-{rank}"),
+            file_id: format!("file-{rank}"),
+            rel_path: path.to_owned(),
+            file_type: FileKind::Markdown,
+            source_location: SourceLocation::Text {
+                line_start: rank + 1,
+                line_end: rank + 2,
+                col_start: 0,
+                col_end: 0,
+            },
+            highlight_ranges: Vec::new(),
+            preview: preview.to_owned(),
+            preview_truncated: false,
+            score: 0.5,
+            rank,
+            retriever_scores: RetrieverScores {
+                bm25: Some(0.5),
+                vector: None,
+            },
+            chunk_type: ChunkType::Text,
+        }
+    }
+
+    fn result(mode: SearchMode, hits: Vec<SearchHit>) -> SearchResult {
+        SearchResult {
+            request_id: "req-1".to_owned(),
+            kb_id: "kb-1".to_owned(),
+            mode,
+            query: "硅的折射率".to_owned(),
+            retrieval: RetrievalStats {
+                bm25_candidates: hits.len() as u32,
+                vector_candidates: 0,
+                fused: hits.len() as u32,
+                degraded: false,
+            },
+            hits,
+            elapsed_ms: 3,
+            index_version: 1,
+            warnings: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn estimate_tokens_handles_cjk_and_ascii() {
+        assert_eq!(estimate_tokens(""), 0);
+        assert_eq!(estimate_tokens("abcd"), 1);
+        assert_eq!(estimate_tokens("abcde"), 2);
+        assert_eq!(estimate_tokens("折射率"), 3);
+        assert_eq!(estimate_tokens("折射率abcd"), 4);
+    }
+
+    #[test]
+    fn builder_rejects_minimal_mode() {
+        let error = PromptBuilderImpl::default()
+            .build(&result(SearchMode::Minimal, vec![]), SearchMode::Minimal)
+            .expect_err("minimal is not a prompt mode");
+        assert_eq!(error.code, ErrorCode::SearchInvalidRequest);
+    }
+
+    #[test]
+    fn builder_assembles_summary_and_test_packages() {
+        let source = result(
+            SearchMode::Summary,
+            vec![
+                hit(0, "optics/silicon.md", "硅的折射率约为 3.5。"),
+                hit(1, "optics/weekly.md", "本周讨论了光学实验。"),
+            ],
+        );
+        let summary = PromptBuilderImpl::default()
+            .build(&source, SearchMode::Summary)
+            .expect("summary package");
+        assert_eq!(summary.query, "硅的折射率");
+        assert_eq!(summary.mode, SearchMode::Summary);
+        assert!(!summary.truncated);
+        assert_eq!(summary.context_blocks.len(), 2);
+        assert_eq!(summary.hit_refs, vec!["chunk-0", "chunk-1"]);
+        for (index, block) in summary.context_blocks.iter().enumerate() {
+            assert_eq!(block.ref_no, index as u32 + 1);
+            assert_eq!(block.rel_path, source.hits[index].rel_path);
+            assert_eq!(block.source_location, source.hits[index].source_location);
+        }
+        assert!(summary.instructions.contains("[n]"));
+        assert!(summary.rendered_prompt.starts_with(&summary.instructions));
+        assert!(summary
+            .rendered_prompt
+            .contains("[1] optics/silicon.md • L1-L2"));
+        assert!(summary
+            .rendered_prompt
+            .contains("[2] optics/weekly.md • L2-L3"));
+        assert!(summary.rendered_prompt.contains("## 问题\n硅的折射率"));
+        assert!(summary
+            .rendered_prompt
+            .contains("请给出回答，并用 [n] 标注引用。"));
+        assert_eq!(
+            summary.token_estimate,
+            estimate_tokens(&summary.rendered_prompt)
+        );
+
+        let test = PromptBuilderImpl::default()
+            .build(&source, SearchMode::Test)
+            .expect("test package");
+        assert_eq!(test.mode, SearchMode::Test);
+        assert_eq!(test.hit_refs, summary.hit_refs);
+        assert!(test.instructions.contains("[n]"));
+        assert!(!test
+            .rendered_prompt
+            .contains("请给出回答，并用 [n] 标注引用。"));
+        assert_eq!(test.token_estimate, estimate_tokens(&test.rendered_prompt));
+
+        let empty_source = result(SearchMode::Test, vec![]);
+        let empty = PromptBuilderImpl::default()
+            .build(&empty_source, SearchMode::Test)
+            .expect("empty package");
+        assert!(empty.context_blocks.is_empty());
+        assert!(empty.hit_refs.is_empty());
+        assert!(!empty.truncated);
+        assert!(empty.rendered_prompt.contains("（无可用资料）"));
+    }
+
+    #[test]
+    fn builder_skips_blank_previews() {
+        let source = result(
+            SearchMode::Test,
+            vec![hit(0, "a.md", "   "), hit(1, "b.md", "有效内容")],
+        );
+        let package = PromptBuilderImpl::default()
+            .build(&source, SearchMode::Test)
+            .expect("package");
+        assert_eq!(package.context_blocks.len(), 1);
+        assert_eq!(package.context_blocks[0].rel_path, "b.md");
+        assert_eq!(package.context_blocks[0].ref_no, 1);
+        assert_eq!(package.hit_refs, vec!["chunk-1"]);
+        assert!(!package.rendered_prompt.contains("a.md"));
+    }
+
+    #[test]
+    fn builder_drops_lower_ranked_blocks_when_budget_is_exhausted() {
+        let long = "甲".repeat(120);
+        let source = result(
+            SearchMode::Test,
+            vec![
+                hit(0, "a.md", &long),
+                hit(1, "b.md", &long),
+                hit(2, "c.md", &long),
+            ],
+        );
+        // 指令本身约 60 token；每块头约 10 token + 正文 120 token。
+        // 预算 240：第 1 块完整放入后剩余不足以放第 2 块。
+        let package = PromptBuilderImpl::with_budget(240)
+            .build(&source, SearchMode::Test)
+            .expect("truncated package");
+        assert!(package.truncated);
+        assert!(!package.context_blocks.is_empty());
+        assert!(package.context_blocks.len() < 3);
+        assert_eq!(package.context_blocks[0].ref_no, 1);
+        assert_eq!(package.context_blocks[0].text, long);
+        assert_eq!(
+            package.hit_refs.len(),
+            package.context_blocks.len(),
+            "hit_refs must stay aligned with context_blocks"
+        );
+        assert!(package.token_estimate <= 240 + 40);
+    }
+
+    #[test]
+    fn builder_truncates_last_block_on_char_boundary() {
+        // 混合 CJK 与 ASCII/emoji，确保按 token 预算截断时不会切断 UTF-8 字符。
+        let long = "硅的折射率约为 3.5 😀 abcdefghij".repeat(4);
+        let source = result(SearchMode::Test, vec![hit(0, "a.md", &long)]);
+        let instructions_tokens = estimate_tokens(INSTRUCTIONS_TEST);
+        let header_tokens = estimate_tokens("a.md") + 8;
+        let budget = instructions_tokens + header_tokens + 30;
+        let package = PromptBuilderImpl::with_budget(budget)
+            .build(&source, SearchMode::Test)
+            .expect("package");
+        assert!(package.truncated);
+        assert_eq!(package.context_blocks.len(), 1);
+        let text = &package.context_blocks[0].text;
+        assert!(!text.is_empty());
+        assert!(text.chars().count() < long.chars().count());
+        assert!(long.starts_with(text));
+        assert!(!text.contains('\u{FFFD}'));
+        assert_eq!(package.hit_refs, vec!["chunk-0"]);
+    }
+}

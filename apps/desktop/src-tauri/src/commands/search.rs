@@ -3,16 +3,25 @@
 //! 命令层只做：取当前打开的库 → 取该库的 `MetadataRepo` 与共享索引 →
 //! 调 `SearchService`（BAN-06：不解析、不拼 prompt、不碰索引实现）。
 
+use std::sync::Arc;
+
 use perknow_contracts::{
-    AppError, AppResult, ErrorCode, PromptPackage, SearchRequest, SearchResult, SummaryResponse,
+    AppError, AppResult, ErrorCode, HistoryRecord, PromptPackage, SearchRequest, SearchResult,
+    SummaryResponse,
 };
 use perknow_core::CancelToken;
-use perknow_search::{SearchService, SearchServiceImpl};
-use perknow_storage::SqliteKbRepo;
+use perknow_history::{HistoryService, HistoryServiceImpl};
+use perknow_search::{rebuild_vectors, HistoryRecorder, SearchService, SearchServiceImpl};
+use perknow_settings::SettingsService;
+use perknow_storage::{MetadataRepo, SqliteKbRepo};
 use tauri::State;
+use tokio::sync::Mutex;
 
 use crate::dto::search::SearchCancelPayload;
 use crate::services::Services;
+
+/// 串行化索引重建（同进程并发检索只让一个去重建）。
+static REBUILD_LOCK: Mutex<()> = Mutex::const_new(());
 
 /// 极简模式检索（W2：BM25 + 向量 + RRF；向量通道缺失时自动降级）。
 #[tauri::command]
@@ -21,7 +30,7 @@ pub async fn search_minimal(
     services: State<'_, Services>,
 ) -> AppResult<SearchResult> {
     ensure_open_kb(&payload.kb_id, &services)?;
-    let search = build_service(&services)?;
+    let search = build_service(&services).await?;
     search.search(payload, CancelToken::new()).await
 }
 
@@ -32,7 +41,7 @@ pub async fn search_summary(
     services: State<'_, Services>,
 ) -> AppResult<SummaryResponse> {
     ensure_open_kb(&payload.kb_id, &services)?;
-    let search = build_service(&services)?;
+    let search = build_service(&services).await?;
     search.summarize(payload, CancelToken::new()).await
 }
 
@@ -43,7 +52,7 @@ pub async fn search_test(
     services: State<'_, Services>,
 ) -> AppResult<PromptPackage> {
     ensure_open_kb(&payload.kb_id, &services)?;
-    let search = build_service(&services)?;
+    let search = build_service(&services).await?;
     search.build_prompt(payload).await
 }
 
@@ -57,15 +66,71 @@ pub async fn search_cancel(
     Ok(())
 }
 
-fn build_service(services: &State<'_, Services>) -> AppResult<SearchServiceImpl<SqliteKbRepo>> {
+/// 历史写入端口的外壳适配：把 `search::HistoryRecorder` 接到 `HistoryServiceImpl`
+/// （依赖矩阵不允许 `search` 直接依赖 `history`，由外壳注入）。
+struct SearchHistoryRecorder {
+    history: HistoryServiceImpl<SqliteKbRepo>,
+}
+
+#[async_trait::async_trait]
+impl HistoryRecorder for SearchHistoryRecorder {
+    async fn record(&self, record: HistoryRecord) -> AppResult<()> {
+        self.history.record(record).await
+    }
+}
+
+async fn build_service(
+    services: &State<'_, Services>,
+) -> AppResult<SearchServiceImpl<SqliteKbRepo>> {
     let repo = services.kb.current_repo().ok_or_else(no_open_kb)?;
+    ensure_index_matches_model(services, &repo).await?;
+    let limit = services.settings.get_app().await?.storage.history_limit;
+    let history: Arc<dyn HistoryRecorder> = Arc::new(SearchHistoryRecorder {
+        history: HistoryServiceImpl::new(repo.clone()).with_limit(limit),
+    });
     let service =
         SearchServiceImpl::with_vector(repo, services.index.clone(), services.embedder.clone())
-            .with_cancels(services.search_cancels.clone());
+            .with_cancels(services.search_cancels.clone())
+            .with_history(history);
     Ok(match services.llm.as_ref() {
         Some(gateway) => service.with_llm(gateway.clone(), services.llm_cfg.clone()),
         None => service,
     })
+}
+
+/// W3-B5：旧库的 `kb_meta.vector_model/vector_dim` 与当前嵌入器不一致时，
+/// 在首次检索前自动用真实语义模型重建该库的向量索引（一次，之后元数据对齐不再触发）。
+async fn ensure_index_matches_model(
+    services: &State<'_, Services>,
+    repo: &Arc<SqliteKbRepo>,
+) -> AppResult<()> {
+    let current = services.kb.current().ok_or_else(no_open_kb)?;
+    let meta = match repo.kb_meta_get(&current.kb_id)? {
+        Some(meta) => meta,
+        None => return Ok(()),
+    };
+    if meta.vector_model == services.embedder.model_id()
+        && meta.vector_dim == services.embedder.dim()
+    {
+        return Ok(());
+    }
+    let _guard = REBUILD_LOCK.lock().await;
+    let Some(meta) = repo.kb_meta_get(&current.kb_id)? else {
+        return Ok(());
+    };
+    if meta.vector_model == services.embedder.model_id()
+        && meta.vector_dim == services.embedder.dim()
+    {
+        return Ok(());
+    }
+    rebuild_vectors(
+        repo.as_ref(),
+        services.index.as_ref(),
+        services.embedder.as_ref(),
+        &current.kb_id,
+    )
+    .await?;
+    Ok(())
 }
 
 fn ensure_open_kb(kb_id: &str, services: &State<'_, Services>) -> AppResult<()> {

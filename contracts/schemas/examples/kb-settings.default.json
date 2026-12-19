@@ -6,7 +6,7 @@
     "code_aware": true
   },
   "embedding": {
-    "model_id": "embeddinggemma-2-768",
+    "model_id": "distiluse-base-multilingual-cased-v2-int8",
     "dim": 768,
     "batch_size": 16,
     "image_enabled": true

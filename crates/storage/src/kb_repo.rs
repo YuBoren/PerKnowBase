@@ -8,12 +8,13 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
 use perknow_contracts::{
-    AppError, AppResult, DocumentChunk, ErrorCode, FileError, FileNode, HistoryFilter, HistoryPage,
-    HistoryRecord, IndexStatus, KbMetaRow, KbSettings, MergeJournalEntry, MergeOpRow, ParseStatus,
-    RebuildStateRow, SyncTask, SCHEMA_VERSION,
+    AppError, AppResult, DocumentChunk, ErrorCode, FileError, FileNode, HistoryFilter, HistoryHit,
+    HistoryPage, HistoryRecord, IndexStatus, KbMetaRow, KbSettings, MergeJournalEntry, MergeOpRow,
+    ParseStatus, RebuildStateRow, SyncTask, SCHEMA_VERSION,
 };
 use perknow_core::now_ms;
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::types::Value as SqlValue;
+use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Transaction};
 
 use crate::conn;
 use crate::error;
@@ -41,6 +42,104 @@ const CHUNK_INSERT_SQL: &str = "INSERT INTO chunk \
        (chunk_id, kb_id, file_id, seq, content, content_hash, source_location, chunk_type, \
         parent_id, token_count, metadata, created_at) \
      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)";
+
+/// `history` 行原始形态（DB 列在 [`history_from_row`] 转成契约类型）。
+struct HistoryRow {
+    history_id: String,
+    kb_id: String,
+    query: String,
+    mode: String,
+    hybrid: String,
+    top_k: i64,
+    result_summary: String,
+    hit_count: i64,
+    degraded: i64,
+    created_at: i64,
+}
+
+fn read_history_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryRow> {
+    Ok(HistoryRow {
+        history_id: row.get(0)?,
+        kb_id: row.get(1)?,
+        query: row.get(2)?,
+        mode: row.get(3)?,
+        hybrid: row.get(4)?,
+        top_k: row.get(5)?,
+        result_summary: row.get(6)?,
+        hit_count: row.get(7)?,
+        degraded: row.get(8)?,
+        created_at: row.get(9)?,
+    })
+}
+
+/// 组装一条历史记录；`alive` 按当前 `chunk` 表现算（软引用：快照不随文件变更改写）。
+fn history_from_row(conn: &Connection, row: HistoryRow) -> AppResult<HistoryRecord> {
+    let hits = history_hits(conn, &row.kb_id, &row.history_id)?;
+    Ok(HistoryRecord {
+        history_id: row.history_id,
+        kb_id: row.kb_id,
+        query: row.query,
+        mode: wire::enum_from_string(&row.mode)?,
+        hybrid: wire::from_json(&row.hybrid)?,
+        top_k: row.top_k.max(0) as u32,
+        result_summary: row.result_summary,
+        hit_count: row.hit_count.max(0) as u32,
+        degraded: row.degraded != 0,
+        hits,
+        created_at: wire::ts(row.created_at),
+    })
+}
+
+/// 读一条历史的命中快照。
+///
+/// `alive` 语义：文件当前仍存在且内容未变。块表在文件删除/修改时会删旧建新（`chunk_id` 每次
+/// 重解析都会变化），因此「快照里的 `chunk_id` 仍在 `chunk` 表中」等价于「文件存在且 hash
+/// 未变」；`file_id`/`rel_path` 快照字段本身永不改写。
+fn history_hits(conn: &Connection, kb_id: &str, history_id: &str) -> AppResult<Vec<HistoryHit>> {
+    let mut statement = conn
+        .prepare(
+            "SELECT hh.rank, hh.chunk_id, hh.file_id, hh.rel_path, hh.file_type, \
+                    hh.source_location, hh.preview, hh.score, \
+                    CASE WHEN EXISTS (SELECT 1 FROM chunk c \
+                                      WHERE c.kb_id = ?2 AND c.chunk_id = hh.chunk_id) \
+                         THEN 1 ELSE 0 END \
+             FROM history_hit hh WHERE hh.history_id = ?1 ORDER BY hh.rank ASC",
+        )
+        .map_err(error::db)?;
+    let mapped = statement
+        .query_map(params![history_id, kb_id], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, f64>(7)?,
+                row.get::<_, i64>(8)?,
+            ))
+        })
+        .map_err(error::db)?;
+    let raw = mapped.collect::<Result<Vec<_>, _>>().map_err(error::db)?;
+    let mut hits = Vec::with_capacity(raw.len());
+    for (rank, chunk_id, file_id, rel_path, file_type, source_location, preview, score, alive) in
+        raw
+    {
+        hits.push(HistoryHit {
+            chunk_id,
+            file_id,
+            rel_path,
+            file_type: wire::enum_from_string(&file_type)?,
+            source_location: wire::from_json(&source_location)?,
+            preview,
+            score: score as f32,
+            rank: rank.max(0) as u32,
+            alive: alive != 0,
+        });
+    }
+    Ok(hits)
+}
 
 /// `kb.sqlite3` 连接持有者：一个知识库一个实例。
 pub struct SqliteKbRepo {
@@ -536,6 +635,20 @@ impl MetadataRepo for SqliteKbRepo {
         Ok(version.max(0) as u64)
     }
 
+    fn kb_meta_set_vector(&self, kb_id: &str, model_id: &str, dim: u32) -> AppResult<()> {
+        let guard = self.lock()?;
+        let updated = guard
+            .execute(
+                "UPDATE kb_meta SET vector_model = ?2, vector_dim = ?3, updated_at = ?4 WHERE kb_id = ?1",
+                params![kb_id, model_id, dim as i64, now_ms()],
+            )
+            .map_err(error::db)?;
+        if updated == 0 {
+            return Err(error::corrupted("kb_meta row is missing"));
+        }
+        Ok(())
+    }
+
     fn file_upsert(&self, nodes: &[FileNode]) -> AppResult<()> {
         if nodes.is_empty() {
             return Ok(());
@@ -905,26 +1018,241 @@ impl MetadataRepo for SqliteKbRepo {
         Ok(())
     }
 
-    fn history_insert(&self, _record: &HistoryRecord) -> AppResult<()> {
-        Err(error::pending("history_insert"))
+    fn history_insert(&self, record: &HistoryRecord) -> AppResult<()> {
+        if record.hits.len() > 20 {
+            return Err(AppError::new(
+                ErrorCode::Internal,
+                "history snapshot must not exceed 20 hits",
+            ));
+        }
+        let mode = wire::enum_to_string(&record.mode)?;
+        let hybrid = wire::to_json(&record.hybrid)?;
+        let created_at = wire::ts_ms(&record.created_at)?;
+        let mut guard = self.lock()?;
+        let tx = guard.transaction().map_err(error::db)?;
+        tx.execute(
+            "INSERT INTO history \
+                (history_id, kb_id, query, mode, hybrid, top_k, result_summary, hit_count, degraded, created_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                record.history_id,
+                record.kb_id,
+                record.query,
+                mode,
+                hybrid,
+                record.top_k as i64,
+                record.result_summary,
+                record.hit_count as i64,
+                record.degraded as i64,
+                created_at,
+            ],
+        )
+        .map_err(error::db)?;
+        {
+            let mut statement = tx
+                .prepare(
+                    "INSERT INTO history_hit \
+                        (history_id, rank, chunk_id, file_id, rel_path, file_type, source_location, preview, score, alive) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                )
+                .map_err(error::db)?;
+            for hit in &record.hits {
+                let file_type = wire::enum_to_string(&hit.file_type)?;
+                let source_location = wire::to_json(&hit.source_location)?;
+                statement
+                    .execute(params![
+                        record.history_id,
+                        hit.rank as i64,
+                        hit.chunk_id,
+                        hit.file_id,
+                        hit.rel_path,
+                        file_type,
+                        source_location,
+                        hit.preview,
+                        hit.score as f64,
+                        hit.alive as i64,
+                    ])
+                    .map_err(error::db)?;
+            }
+        }
+        tx.commit().map_err(error::db)?;
+        Ok(())
     }
 
     fn history_list(
         &self,
-        _kb_id: &str,
-        _filter: HistoryFilter,
-        _offset: u32,
-        _limit: u32,
+        kb_id: &str,
+        filter: HistoryFilter,
+        offset: u32,
+        limit: u32,
     ) -> AppResult<HistoryPage> {
-        Err(error::pending("history_list"))
+        let mut clauses: Vec<&str> = vec!["h.kb_id = ?"];
+        let mut values: Vec<SqlValue> = vec![SqlValue::Text(kb_id.to_owned())];
+        if let Some(query) = filter
+            .query
+            .as_deref()
+            .map(str::trim)
+            .filter(|query| !query.is_empty())
+        {
+            let escaped = query
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_");
+            clauses.push("h.query LIKE ? ESCAPE '\\'");
+            values.push(SqlValue::Text(format!("%{escaped}%")));
+        }
+        if let Some(mode) = filter.mode.as_ref() {
+            clauses.push("h.mode = ?");
+            values.push(SqlValue::Text(wire::enum_to_string(mode)?));
+        }
+        if let Some(from) = filter.from.as_ref() {
+            clauses.push("h.created_at >= ?");
+            values.push(SqlValue::Integer(wire::ts_ms(from)?));
+        }
+        if let Some(to) = filter.to.as_ref() {
+            clauses.push("h.created_at <= ?");
+            values.push(SqlValue::Integer(wire::ts_ms(to)?));
+        }
+        let where_sql = clauses.join(" AND ");
+
+        let guard = self.lock()?;
+        let count_sql = format!("SELECT COUNT(*) FROM history h WHERE {where_sql}");
+        let total: i64 = guard
+            .query_row(&count_sql, params_from_iter(values.iter()), |row| {
+                row.get(0)
+            })
+            .map_err(error::db)?;
+        let list_sql = format!(
+            "SELECT h.history_id, h.kb_id, h.query, h.mode, h.hybrid, h.top_k, \
+                    h.result_summary, h.hit_count, h.degraded, h.created_at \
+             FROM history h WHERE {where_sql} \
+             ORDER BY h.created_at DESC, h.history_id DESC LIMIT ? OFFSET ?"
+        );
+        let mut list_values = values.clone();
+        list_values.push(SqlValue::Integer(limit as i64));
+        list_values.push(SqlValue::Integer(offset as i64));
+        let rows: Vec<HistoryRow> = {
+            let mut statement = guard.prepare(&list_sql).map_err(error::db)?;
+            let mapped = statement
+                .query_map(params_from_iter(list_values.iter()), read_history_row)
+                .map_err(error::db)?;
+            mapped.collect::<Result<Vec<_>, _>>().map_err(error::db)?
+        };
+        let mut items = Vec::with_capacity(rows.len());
+        for row in rows {
+            items.push(history_from_row(&guard, row)?);
+        }
+        let total = total.max(0) as u32;
+        let has_more = (offset as u64) + (items.len() as u64) < total as u64;
+        Ok(HistoryPage {
+            items,
+            total,
+            has_more,
+        })
     }
 
-    fn history_delete(&self, _kb_id: &str, _ids: &[String]) -> AppResult<usize> {
-        Err(error::pending("history_delete"))
+    fn history_get(&self, kb_id: &str, id: &str) -> AppResult<Option<HistoryRecord>> {
+        let guard = self.lock()?;
+        let row = guard
+            .query_row(
+                "SELECT history_id, kb_id, query, mode, hybrid, top_k, result_summary, \
+                        hit_count, degraded, created_at \
+                 FROM history WHERE kb_id = ?1 AND history_id = ?2",
+                params![kb_id, id],
+                read_history_row,
+            )
+            .optional()
+            .map_err(error::db)?;
+        match row {
+            Some(row) => Ok(Some(history_from_row(&guard, row)?)),
+            None => Ok(None),
+        }
     }
 
-    fn history_trim(&self, _kb_id: &str, _keep: u32, _max_bytes: u64) -> AppResult<u32> {
-        Err(error::pending("history_trim"))
+    fn history_delete(&self, kb_id: &str, ids: &[String]) -> AppResult<usize> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let mut guard = self.lock()?;
+        let tx = guard.transaction().map_err(error::db)?;
+        let mut removed = 0usize;
+        {
+            let mut statement = tx
+                .prepare("DELETE FROM history WHERE kb_id = ?1 AND history_id = ?2")
+                .map_err(error::db)?;
+            for id in ids {
+                removed += statement.execute(params![kb_id, id]).map_err(error::db)?;
+            }
+        }
+        tx.commit().map_err(error::db)?;
+        Ok(removed)
+    }
+
+    fn history_trim(&self, kb_id: &str, keep: u32, max_bytes: u64) -> AppResult<u32> {
+        let mut guard = self.lock()?;
+        let tx = guard.transaction().map_err(error::db)?;
+        // 从旧到新；每条历史的“占用字节”按文本列的 UTF-8 字节数估算（含命中快照）。
+        let entries: Vec<(String, u64)> = {
+            let mut statement = tx
+                .prepare(
+                    "SELECT h.history_id, \
+                        LENGTH(CAST(h.query AS BLOB)) + LENGTH(CAST(h.mode AS BLOB)) \
+                        + LENGTH(CAST(h.hybrid AS BLOB)) + LENGTH(CAST(h.result_summary AS BLOB)) \
+                        + COALESCE((SELECT SUM(LENGTH(CAST(hh.rel_path AS BLOB)) \
+                                              + LENGTH(CAST(hh.file_type AS BLOB)) \
+                                              + LENGTH(CAST(hh.source_location AS BLOB)) \
+                                              + LENGTH(CAST(hh.preview AS BLOB))) \
+                                    FROM history_hit hh WHERE hh.history_id = h.history_id), 0) \
+                     FROM history h WHERE h.kb_id = ?1 \
+                     ORDER BY h.created_at ASC, h.history_id ASC",
+                )
+                .map_err(error::db)?;
+            let mapped = statement
+                .query_map(params![kb_id], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                })
+                .map_err(error::db)?;
+            mapped
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(error::db)?
+                .into_iter()
+                .map(|(id, bytes)| (id, bytes.max(0) as u64))
+                .collect()
+        };
+
+        let mut remaining = entries.len();
+        let mut cursor = 0usize;
+        let mut to_delete: Vec<String> = Vec::new();
+        // 1) 条数上限：删除最旧的超出部分。
+        let keep = keep as usize;
+        while remaining > keep && cursor < entries.len() {
+            to_delete.push(entries[cursor].0.clone());
+            cursor += 1;
+            remaining -= 1;
+        }
+        // 2) 字节上限：继续从剩下的最旧一条开始删，直到总字节数 ≤ max_bytes。
+        let mut total_bytes: u64 = entries[cursor..].iter().map(|(_, bytes)| *bytes).sum();
+        while total_bytes > max_bytes && cursor < entries.len() {
+            let bytes = entries[cursor].1;
+            to_delete.push(entries[cursor].0.clone());
+            cursor += 1;
+            total_bytes = total_bytes.saturating_sub(bytes);
+        }
+        if to_delete.is_empty() {
+            tx.commit().map_err(error::db)?;
+            return Ok(0);
+        }
+        let mut removed = 0usize;
+        {
+            let mut statement = tx
+                .prepare("DELETE FROM history WHERE kb_id = ?1 AND history_id = ?2")
+                .map_err(error::db)?;
+            for id in &to_delete {
+                removed += statement.execute(params![kb_id, id]).map_err(error::db)?;
+            }
+        }
+        tx.commit().map_err(error::db)?;
+        Ok(removed as u32)
     }
 
     fn journal_append(&self, _entry: &MergeJournalEntry) -> AppResult<()> {

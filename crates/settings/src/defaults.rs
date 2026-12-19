@@ -67,7 +67,8 @@ pub fn default_kb_settings(app: &AppSettings) -> KbSettings {
             code_aware: true,
         },
         embedding: EmbeddingCfg {
-            model_id: "embeddinggemma-2-768".to_owned(),
+            // W3-B5：真实多语种语义模型（DEC-20261219-48）；与 perknow_pipeline::SEMANTIC_MODEL_ID 一致。
+            model_id: "distiluse-base-multilingual-cased-v2-int8".to_owned(),
             dim: 768,
             batch_size: 16,
             image_enabled: true,

@@ -19,19 +19,18 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 use perknow_contracts::{
-    AppError, AppResult, Citation, ErrorCode, HybridSpec, LlmCfg, LlmMessage, LlmRequest, LlmRole,
-    PromptPackage, RetrievalStats, RetrieverScores, SearchFilters, SearchHit, SearchMode,
-    SearchOptions, SearchRequest, SearchResult, SearchScope, SearchWarning, SummaryResponse,
-    VectorQuery,
+    AppError, AppResult, Citation, ErrorCode, HistoryHit, HistoryRecord, HybridSpec, LlmCfg,
+    LlmMessage, LlmRequest, LlmRole, PromptPackage, RetrievalStats, RetrieverScores, SearchFilters,
+    SearchHit, SearchMode, SearchOptions, SearchRequest, SearchResult, SearchScope, SearchWarning,
+    SummaryResponse, VectorQuery,
 };
-use perknow_core::CancelToken;
+use perknow_core::{new_id, now_rfc3339_ms, CancelToken};
 use perknow_index::{Bm25Hit, Bm25Searcher, IndexStore, VectorHit, VectorSearcher};
 use perknow_llm::LlmGateway;
 use perknow_pipeline::Embedder;
 use perknow_storage::MetadataRepo;
 
-use crate::expand::query_variants;
-use crate::ports::{PromptBuilder, Retriever, SearchService};
+use crate::ports::{HistoryRecorder, PromptBuilder, Retriever, SearchService};
 use crate::prompt::{degraded_summary, PromptBuilderImpl};
 
 /// 查询串长度上限（`data-model.md` §2.7）。
@@ -107,6 +106,8 @@ pub struct SearchServiceImpl<R: MetadataRepo> {
     /// LLM 网关与配置；未挂载时总结模式按契约降级。
     llm: Option<(Arc<dyn LlmGateway>, LlmCfg)>,
     cancels: Option<Arc<SearchCancels>>,
+    /// 历史写入端口（W3-B2）：未挂载时不写历史。
+    history: Option<Arc<dyn HistoryRecorder>>,
     prompt: PromptBuilderImpl,
 }
 
@@ -119,6 +120,7 @@ impl<R: MetadataRepo> SearchServiceImpl<R> {
             vector: None,
             llm: None,
             cancels: None,
+            history: None,
             prompt: PromptBuilderImpl::default(),
         }
     }
@@ -133,6 +135,7 @@ impl<R: MetadataRepo> SearchServiceImpl<R> {
             vector: Some((vectors, embedder)),
             llm: None,
             cancels: None,
+            history: None,
             prompt: PromptBuilderImpl::default(),
         }
     }
@@ -147,6 +150,29 @@ impl<R: MetadataRepo> SearchServiceImpl<R> {
     pub fn with_cancels(mut self, cancels: Arc<SearchCancels>) -> Self {
         self.cancels = Some(cancels);
         self
+    }
+
+    /// 挂上历史写入端口（W3-B2）：检索成功后写一条历史，失败只记错误码、不影响结果。
+    pub fn with_history(mut self, history: Arc<dyn HistoryRecorder>) -> Self {
+        self.history = Some(history);
+        self
+    }
+
+    /// 检索成功后写历史（失败不影响返回：只记录错误码，不打正文/查询）。
+    async fn record_history(
+        &self,
+        req: &SearchRequest,
+        result: &SearchResult,
+        mode: SearchMode,
+        degraded: bool,
+    ) {
+        let Some(recorder) = self.history.as_ref() else {
+            return;
+        };
+        let record = build_history_record(req, result, mode, degraded);
+        if let Err(error) = recorder.record(record).await {
+            eprintln!("[search] history record failed: {}", error.code.as_str());
+        }
     }
 
     /// 校验请求（`SEARCH_INVALID_REQUEST`），与命令层保持同一套约束。
@@ -178,36 +204,9 @@ impl<R: MetadataRepo> SearchServiceImpl<R> {
         self.vector.is_some()
     }
 
-    /// BM25 多查询变体召回：原始查询失败直接上报，扩展变体失败不影响主查询。
+    /// BM25 召回（W3-B5 起不再做小词表查询扩展：语义召回由真实多语种嵌入模型承担）。
     fn bm25_hits(&self, kb_id: &str, query: &str, limit: u32) -> AppResult<Vec<Bm25Hit>> {
-        let variants = query_variants(query);
-        let mut merged: HashMap<String, Bm25Hit> = HashMap::new();
-        for (index, variant) in variants.iter().enumerate() {
-            match self.index.search_bm25_hits(kb_id, variant, limit) {
-                Ok(hits) => {
-                    for hit in hits {
-                        let replace = merged
-                            .get(&hit.chunk_id)
-                            .map(|existing| hit.score > existing.score)
-                            .unwrap_or(true);
-                        if replace {
-                            merged.insert(hit.chunk_id.clone(), hit);
-                        }
-                    }
-                }
-                Err(error) if index == 0 => return Err(error),
-                Err(_) => {}
-            }
-        }
-        let mut hits: Vec<Bm25Hit> = merged.into_values().collect();
-        hits.sort_by(|left, right| {
-            right
-                .score
-                .partial_cmp(&left.score)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        hits.truncate(limit as usize);
-        Ok(hits)
+        self.index.search_bm25_hits(kb_id, query, limit)
     }
 
     async fn vector_hits(
@@ -223,51 +222,19 @@ impl<R: MetadataRepo> SearchServiceImpl<R> {
                 "embedding model or vector channel is not available",
             ));
         };
-        let variants = query_variants(query);
-        let mut merged: HashMap<String, VectorHit> = HashMap::new();
-        for (index, variant) in variants.iter().enumerate() {
-            let vector = match embedder.embed_query(variant).await {
-                Ok(vector) if !vector.is_empty() => vector,
-                Ok(_) if index == 0 => {
-                    return Err(AppError::new(
-                        ErrorCode::IndexUnavailable,
-                        "embedding model returned an empty query vector",
-                    ));
-                }
-                Err(error) if index == 0 => return Err(error),
-                _ => continue,
-            };
-            let q = VectorQuery {
-                vector,
-                top_k: limit,
-                filters: filters.cloned(),
-            };
-            // 原始查询失败要如实上报；扩展变体只是额外召回，失败时保留原始结果。
-            match searcher.search_vector_hits(kb_id, &q) {
-                Ok(hits) => {
-                    for hit in hits {
-                        let replace = merged
-                            .get(&hit.chunk_id)
-                            .map(|existing| hit.score > existing.score)
-                            .unwrap_or(true);
-                        if replace {
-                            merged.insert(hit.chunk_id.clone(), hit);
-                        }
-                    }
-                }
-                Err(error) if index == 0 => return Err(error),
-                Err(_) => {}
-            }
+        let vector = embedder.embed_query(query).await?;
+        if vector.is_empty() {
+            return Err(AppError::new(
+                ErrorCode::IndexUnavailable,
+                "embedding model returned an empty query vector",
+            ));
         }
-        let mut hits: Vec<VectorHit> = merged.into_values().collect();
-        hits.sort_by(|left, right| {
-            right
-                .score
-                .partial_cmp(&left.score)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        hits.truncate(limit as usize);
-        Ok(hits)
+        let q = VectorQuery {
+            vector,
+            top_k: limit,
+            filters: filters.cloned(),
+        };
+        searcher.search_vector_hits(kb_id, &q)
     }
 }
 
@@ -615,6 +582,13 @@ impl<R: MetadataRepo> SearchService for SearchServiceImpl<R> {
         if cancel.is_cancelled() {
             return Err(cancelled());
         }
+        self.record_history(
+            &req,
+            &result,
+            SearchMode::Minimal,
+            result.retrieval.degraded,
+        )
+        .await;
         Ok(result)
     }
 
@@ -652,7 +626,10 @@ impl<R: MetadataRepo> SearchService for SearchServiceImpl<R> {
         let elapsed = || started.elapsed().as_millis() as u64;
         let Some((gateway, cfg)) = self.llm.as_ref() else {
             // 契约降级：未配置 LLM 网关 → 拼接上下文 + `LLM_NOT_CONFIGURED`。
-            return Ok(degraded_summary(&result, elapsed()));
+            let summary = degraded_summary(&result, elapsed());
+            self.record_history(&req, &result, SearchMode::Summary, true)
+                .await;
+            return Ok(summary);
         };
         if cancel.is_cancelled() {
             return Err(cancelled());
@@ -694,6 +671,8 @@ impl<R: MetadataRepo> SearchService for SearchServiceImpl<R> {
                     code: "LLM_CALL_FAILED".to_owned(),
                     message: format!("llm call failed: {}", error.code.as_str()),
                 }];
+                self.record_history(&req, &result, SearchMode::Summary, true)
+                    .await;
                 return Ok(degraded);
             }
         };
@@ -701,7 +680,11 @@ impl<R: MetadataRepo> SearchService for SearchServiceImpl<R> {
             return Err(cancelled());
         }
         match summary_from_answer(&result, &package, cfg, response, elapsed()) {
-            Some(summary) => Ok(summary),
+            Some(summary) => {
+                self.record_history(&req, &result, SearchMode::Summary, summary.degraded)
+                    .await;
+                Ok(summary)
+            }
             None => {
                 let mut degraded = degraded_summary(&result, elapsed());
                 degraded.degrade_reason =
@@ -711,6 +694,8 @@ impl<R: MetadataRepo> SearchService for SearchServiceImpl<R> {
                     message: "llm answer has missing or out-of-range [n] citations; returned concatenated context"
                         .to_owned(),
                 }];
+                self.record_history(&req, &result, SearchMode::Summary, true)
+                    .await;
                 Ok(degraded)
             }
         }
@@ -739,7 +724,10 @@ impl<R: MetadataRepo> SearchService for SearchServiceImpl<R> {
         if cancel.is_cancelled() {
             return Err(cancelled());
         }
-        self.prompt.build(&result, SearchMode::Test)
+        let package = self.prompt.build(&result, SearchMode::Test)?;
+        self.record_history(&req, &result, SearchMode::Test, result.retrieval.degraded)
+            .await;
+        Ok(package)
     }
 
     async fn cancel(&self, request_id: &str) -> AppResult<()> {
@@ -836,6 +824,64 @@ fn summary_from_answer(
 
 fn invalid(message: &'static str) -> AppError {
     AppError::new(ErrorCode::SearchInvalidRequest, message)
+}
+
+/// 历史快照上限（`data-model.md` §2.13：hits ≤20、preview ≤240 字、result_summary ≤200 字）。
+const HISTORY_SNAPSHOT_HITS: usize = 20;
+const HISTORY_PREVIEW_CHARS: usize = 240;
+const HISTORY_SUMMARY_CHARS: usize = 200;
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    text.chars().take(max_chars).collect()
+}
+
+/// 由请求 + 检索结果组装历史记录（软引用轻量快照；`alive` 初值 true，读取时按当前块表重算）。
+fn build_history_record(
+    req: &SearchRequest,
+    result: &SearchResult,
+    mode: SearchMode,
+    degraded: bool,
+) -> HistoryRecord {
+    let mut excerpt = result
+        .hits
+        .iter()
+        .take(3)
+        .map(|hit| truncate_chars(hit.preview.trim(), 60))
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join(" / ");
+    if excerpt.is_empty() {
+        excerpt = format!("{} hits", result.hits.len());
+    }
+    let hits = result
+        .hits
+        .iter()
+        .take(HISTORY_SNAPSHOT_HITS)
+        .map(|hit| HistoryHit {
+            chunk_id: hit.chunk_id.clone(),
+            file_id: hit.file_id.clone(),
+            rel_path: hit.rel_path.clone(),
+            file_type: hit.file_type,
+            source_location: hit.source_location.clone(),
+            preview: truncate_chars(&hit.preview, HISTORY_PREVIEW_CHARS),
+            score: hit.score,
+            rank: hit.rank,
+            alive: true,
+        })
+        .collect();
+    HistoryRecord {
+        history_id: new_id(),
+        kb_id: req.kb_id.clone(),
+        query: req.query.clone(),
+        mode,
+        hybrid: req.hybrid.clone(),
+        top_k: req.top_k,
+        result_summary: truncate_chars(&excerpt, HISTORY_SUMMARY_CHARS),
+        hit_count: result.hits.len() as u32,
+        degraded,
+        hits,
+        created_at: now_rfc3339_ms(),
+    }
 }
 
 /// 契约要求检索取消返回 `SEARCH_CANCELLED`（不是通用的 `CANCELLED`）。

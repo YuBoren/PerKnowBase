@@ -77,8 +77,8 @@
 | Qdrant | 随应用分发（版本由 B 定） | Apache-2.0 | 向量库进程 |
 | MinerU | 随 sidecar 分发（版本由 C 定） | AGPL-3.0 | PDF/Office 解析（独立进程、只经 JSON-RPC 调用） |
 | ONNX Runtime（onnxruntime 动态库） | ≥1.17（由 ort 运行期加载；W5 打包） | MIT | 文本嵌入推理（`crates/pipeline`，DEC-20261211-34） |
-| ONNX 嵌入模型（W1 占位） | `hash-project-64-768-v1`（自产，见 `crates/pipeline/models/generate_text_projection.py`） | 本项目许可 | 仅用于跑通 ONNX 通路；W2 换语义模型 |
-| ONNX 嵌入模型（W2 目标） | 由 C 定（候选 embeddinggemma-2-768） | 待确认 | 图片/文本向量化 |
+| ONNX 嵌入模型（W1 占位） | `hash-project-64-768-v1`（自产，见 `crates/pipeline/models/generate_text_projection.py`） | 本项目许可 | 仅用于跑通 ONNX 通路/兼容测试，生产装配已停用（DEC-20261219-48） |
+| ONNX 嵌入模型（W3 语义，默认） | `distiluse-base-multilingual-cased-v2-int8`：`Xenova/distiluse-base-multilingual-cased-v2` 的 int8 量化导出（源模型 `sentence-transformers/distiluse-base-multilingual-cased-v2`，Apache-2.0）；`model_quantized.onnx`（135,317,281 B，SHA-256 `1724c10b…72bf`）+ `vocab.txt`（995,526 B，SHA-256 `fe0fda7c…310c`） | Apache-2.0 | 多语种文本语义嵌入（768 维，`crates/pipeline`，DEC-20261219-48）；**不入库**，由 `scripts/fetch-embedding-model.ps1` 从 `hf-mirror.com/Xenova/distiluse-base-multilingual-cased-v2` 下载校验 |
 
 > MinerU 为 AGPL：以**独立进程 + 进程间协议**方式使用，不链接进 Rust 二进制；如未来改为链接，
 > 必须重开 DEC 评估对本项目许可（MIT OR Apache-2.0）的影响。

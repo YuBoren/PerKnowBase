@@ -17,6 +17,8 @@
 
 W2（BM25+向量+RRF 混合检索、手动增量同步、文件系统命令、多标签/预览/跳转）已完成并收尾：0.1.3 落地 `FileNode.is_dir`、`sync_task` 持久化、`kb::ingest` 目录节点与空任务终态修复；混合检索实测 `degraded=false`（`bm25_candidates=1`、`vector_candidates=2`）。**2026-12-19 验收修复（0.1.4）**：知识依据页目录树、默认混合检索请求、知识库页手动更新/刷新反馈、内置文本查看器按命中行高亮（不依赖管理员或系统默认应用）；`fs_read_text` 新增。**2026-12-19 浏览器操作补齐（DEC-20261219-43）**：文件夹行图标（导入文件/文件夹、删除、打开位置、刷新该文件夹）、拖拽移动、顶部“刷新”合并对账/打开知识库位置/导入；文件预览增加删除/打开位置/手动更新；引入 Tauri dialog 插件（仅 `dialog:allow-open`）；Windows 系统应用打开/定位改为进程内 `ShellExecuteW`（`windows-sys`；`open` 仅非 Windows），普通模式需以 Medium 完整性启动（见 [`AGENTS.md`](AGENTS.md) §11）；窗口 `dragDropEnabled=false` 让目录树 HTML5 拖拽在管理员模式也可用；拖到文件=同级目录、拖到页面空白/边缘=根目录。
 
+**W3-B 已完成（2026-12-19）**：B1/B3 `LlmGateway` + 真实总结（DeepSeek 实测）；B2 历史服务 + `history_list/delete/clear/get` 四命令；B4 提示词包收尾与单测；B5 真实多语种语义嵌入（`distiluse-base-multilingual-cased-v2-int8`）+ WordPiece 分词 + 旧库自动重建索引。运行前置：`scripts/fetch-embedding-model.ps1` + `ORT_DYLIB_PATH`（见 §5/§6）。
+
 ## 2. Phase-1 里程碑
 
 | 周 | 目标 | 出口判据 |
@@ -44,11 +46,11 @@ W2（BM25+向量+RRF 混合检索、手动增量同步、文件系统命令、�
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W3-B1 | `LlmGateway` 真实调用 + `llm_probe` | 未开始 | 配置可用时完成补全/探活；超时/重试/错误码按契约；先写 DEC/许可 |
-| W3-B2 | `HistoryService` 实现 + `history_*` 命令 | 未开始 | 历史落库/分页/删除/快照悬空语义可用；W2 的 history 占位替换 |
-| W3-B3 | `search_summary` 接真实 LLM 与引用校验 | 未开始 | 有配置时输出总结 + `[n]` 引用；越界降级；无配置保持契约降级 |
-| W3-B4 | `search_test` 提示词包收尾 | 未开始 | 预算截断、`truncated`、引用与模式校验通过 |
-| W3-B5 | 接入真实多语种语义嵌入模型并重建索引 | 未开始 | 替换 W2 的 `HashingEmbedder`/`search::expand` 兜底；`doctors↔doctor`、`apple↔苹果` 等不依赖小词表也可召回；先按 BAN-20 写 DEC/许可并评估模型体积、量化方案 |
+| W3-B1 | `LlmGateway` 真实调用 + `llm_probe` | 完成 | 配置可用时完成补全/探活；超时/重试/错误码按契约；先写 DEC/许可（DEC-20261219-47；等 A 确认 reqwest 许可行与凭据库接线） |
+| W3-B2 | `HistoryService` 实现 + `history_*` 命令 | 完成 | 历史落库/分页/删除/clear/get/裁剪可用；快照 `alive` 读取时按块表复算；检索经 `HistoryRecorder` 端口写历史（DEC-20261219-49） |
+| W3-B3 | `search_summary` 接真实 LLM 与引用校验 | 完成 | 有配置时真实 DeepSeek 输出总结 + `[n]` 引用（`citations`/`usage`/`model`）；越界/失败降级；无配置保持契约降级 |
+| W3-B4 | `search_test` 提示词包收尾 | 完成 | 预算截断（字符边界安全）、`truncated`、`hit_refs` 对齐、模式校验通过；单测覆盖见 `crates/search/src/prompt.rs` |
+| W3-B5 | 接入真实多语种语义嵌入模型并重建索引 | 完成 | `distiluse-base-multilingual-cased-v2-int8`（768 维，Apache-2.0，135 MB 不入库）+ 纯 Rust WordPiece；生产装配不回退 Hashing；已删 `expand` 小词表；`rebuild_vectors` 自动重建旧库；DEC-20261219-48 |
 
 ### C — 数据管线与同步
 
@@ -87,6 +89,7 @@ W2（BM25+向量+RRF 混合检索、手动增量同步、文件系统命令、�
 
 > 已实现或已形成约定的运行事项统一见 [`AGENTS.md`](AGENTS.md) §11，执行要点摘要见 §6。
 
+- **语义模型分发（W3 运行前置）**：W3-B5 起桌面端启动必须提供真实语义模型与 ORT 动态库（不再回退 Hashing）：先运行 `scripts/fetch-embedding-model.ps1`（或设 `PKE_EMBED_MODEL_DIR`）并设 `ORT_DYLIB_PATH`；模型 135 MB 不入库，W5 打包需随安装包分发或保留脚本。CI 的 `onnx` 作业只跑占位推理，真实语义模型测试在缺少 `PKE_EMBED_MODEL_DIR` 时 `[skip]`。
 - **sidecar round-trip 本机失败**：Windows 长临时路径下 `cargo test -p perknow-pipeline --test sidecar_roundtrip` 仍失败（2026-12-19 复测：`parse failed: INTERNAL: sidecar 内部异常`；sidecar 直接调用同参数可成功）；CI Linux 该集成测试为必过项。需 C 复现并判断是缩短临时路径还是调整 sidecar 参数/工作目录传递；修复前本机以 CI 结果为准。
 
 ## 6. 交接约定
@@ -95,7 +98,8 @@ W2（BM25+向量+RRF 混合检索、手动增量同步、文件系统命令、�
 
 - 普通模式启动用 `powershell -ExecutionPolicy Bypass -File scripts/run-desktop.ps1`；不要直接 `cargo run`（仓库低完整性标签使进程为 Low IL，AppData 与 `ShellExecuteW` 会被拒）。
 - 完整混合检索需确认 `<app_data>/qdrant/bin/qdrant(.exe)` 存在；缺失时自动 BM25-only 属预期降级。ONNX 运行库缺失自动退回 `HashingEmbedder`（不是语义模型）。
-- W2 导出包不含索引快照（W3-A3）；语义召回目前只是词形/小概念表兜底（真实模型见 W3-B5）；新依赖按 BAN-20 先 DEC + `LICENSES/`。
+- 语义嵌入模型：首次运行前执行 `scripts/fetch-embedding-model.ps1`（默认 `<app_data>/models/distiluse-base-multilingual-cased-v2/`；或设 `PKE_EMBED_MODEL_DIR`），并提供 `ORT_DYLIB_PATH`；模型缺失会直接启动失败（不回退占位）。旧库首次检索自动重建向量索引。
+- W2 导出包不含索引快照（W3-A3）；新依赖按 BAN-20 先 DEC + `LICENSES/`。
 
 **新会话阅读顺序**：`AGENTS.md` §1 → 本文件 → `decisions.md` §3 索引 → 与任务相关的契约/代码。
 

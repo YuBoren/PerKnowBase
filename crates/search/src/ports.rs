@@ -5,7 +5,8 @@
 
 use async_trait::async_trait;
 use perknow_contracts::{
-    AppResult, PromptPackage, SearchMode, SearchRequest, SearchResult, SummaryResponse,
+    AppResult, HistoryRecord, PromptPackage, SearchMode, SearchRequest, SearchResult,
+    SummaryResponse,
 };
 use perknow_core::CancelToken;
 
@@ -40,4 +41,15 @@ pub trait Retriever: Send + Sync {
 pub trait PromptBuilder: Send + Sync {
     /// 由检索结果构造 `PromptPackage`。
     fn build(&self, r: &SearchResult, mode: SearchMode) -> AppResult<PromptPackage>;
+}
+
+/// 历史写入端口：检索成功后由 `SearchService` 调用。
+///
+/// 依赖矩阵（`architecture-boundaries.md` §2）里 `search` 不依赖 `history`、`history` 也不依赖
+/// `search`，因此在这里定一个由外壳（`apps/desktop`）适配到 `HistoryService` 的端口；
+/// 写入失败不影响检索结果（调用方只记一条不含正文的错误码日志）。
+#[async_trait]
+pub trait HistoryRecorder: Send + Sync {
+    /// 写一条检索历史（含轻量命中快照）。
+    async fn record(&self, record: HistoryRecord) -> AppResult<()>;
 }

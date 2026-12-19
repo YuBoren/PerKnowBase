@@ -1,12 +1,12 @@
-//! ONNX 嵌入（`ort`）：W1 用“小模型”跑通真实推理通路，W2 换语义模型。
+//! ONNX 嵌入（`ort`）：
 //!
-//! 模型接口（`crates/pipeline/models/text-projection-64-768.onnx`）：
-//!
-//! - 输入 `features`：`[batch, 64]` float32 —— Rust 侧 `lexical_features`（特征哈希 + L2 归一化）；
-//! - 输出 `embedding`：`[batch, 768]` float32 —— Rust 侧再 L2 归一化后交给索引。
-//!
-//! 这是**占位小模型**（固定种子的线性投影，不是语义模型）；`model_id` 会写进
-//! `EmbeddingRecord.model_id`，W2 换成 embeddinggemma-2-768 时只改模型文件与 `model_id`。
+//! - **W3 语义模型（默认生产装配）**：`distiluse-base-multilingual-cased-v2` 的 int8 量化 ONNX
+//!   （见 `OnnxEmbedder::semantic_model`，DEC-20261219-48）。输入 `input_ids`/`attention_mask`
+//!   （int64 `[batch, seq]`，BERT WordPiece，max 512），输出 `last_hidden_state`
+//!   `[batch, seq, 768]` → attention-mask 加权 mean pooling → L2 归一化。
+//!   模型文件放在仓库外（`PKE_EMBED_MODEL_DIR` 或 `<app_data>/models/<name>/`），不入库。
+//! - **W1 占位模型（仅测试/兼容保留）**：`text-projection-64-768.onnx`，输入 `features`
+//!   `[batch, 64]`，输出 `[batch, 768]`；不是语义模型，生产装配不再使用。
 //!
 //! ONNX Runtime 加载（`load-dynamic`）：
 //!
@@ -25,8 +25,9 @@ use perknow_core::internal_error;
 
 use crate::embedding::{embedding_record, l2_normalize, lexical_features, EmbeddedChunk};
 use crate::ports::Embedder;
+use crate::wordpiece::BertWordPiece;
 
-/// 占位模型标识（写入 `EmbeddingRecord.model_id`；W2 换真模型时改这里与模型文件）。
+/// 占位模型标识（仅 W1 ONNX 通路/兼容测试用）。
 pub const ONNX_INTERIM_MODEL_ID: &str = "hash-project-64-768-v1";
 
 /// 占位模型输出维度。
@@ -37,6 +38,35 @@ pub const ONNX_FEATURE_DIM: usize = 64;
 
 /// 占位模型相对 `crates/pipeline` 的路径。
 pub const ONNX_INTERIM_MODEL_FILE: &str = "models/text-projection-64-768.onnx";
+
+/// W3 语义模型 id（写入 `EmbeddingRecord.model_id` / `kb_meta.vector_model`）。
+pub const SEMANTIC_MODEL_ID: &str = "distiluse-base-multilingual-cased-v2-int8";
+
+/// W3 语义模型输出维度（DistilUSE v2 hidden dim）。
+pub const SEMANTIC_MODEL_DIM: u32 = 768;
+
+/// 语义模型目录内的 ONNX 文件名（HF 量化导出）。
+pub const SEMANTIC_MODEL_FILE: &str = "model_quantized.onnx";
+
+/// 语义模型目录内的 WordPiece 词表文件名。
+pub const SEMANTIC_VOCAB_FILE: &str = "vocab.txt";
+
+/// 语义模型目录名（`<app_data>/models/<this>` 的默认布局）。
+pub const SEMANTIC_MODEL_DIR_NAME: &str = "distiluse-base-multilingual-cased-v2";
+
+/// 单次推理的最大 token 数（含 `[CLS]`/`[SEP]`，与 `max_position_embeddings` 一致）。
+const SEMANTIC_MAX_TOKENS: usize = crate::wordpiece::MAX_POSITION_EMBEDDINGS;
+
+/// 语义模型单批文本条数（控制张量内存与延迟；也避免 padding 到超长序列浪费算力）。
+const SEMANTIC_BATCH_SIZE: usize = 8;
+
+/// 模型输入形态：W1 占位词法特征 vs W3 BERT WordPiece。
+enum InputKind {
+    /// W1 占位：`features: [batch, 64]`。
+    LexicalFeatures,
+    /// W3 语义：`input_ids/attention_mask: [batch, seq]` + WordPiece 分词器。
+    WordPiece(Arc<BertWordPiece>),
+}
 
 /// ONNX 嵌入器（实现 `Embedder`）。
 pub struct OnnxEmbedder {
@@ -49,46 +79,66 @@ struct OnnxInner {
     session: Mutex<ort::session::Session>,
     model_id: String,
     dim: u32,
+    input: InputKind,
 }
 
 impl OnnxEmbedder {
-    /// 从模型文件加载；文件缺失/运行时不可用/模型损坏 → `MODEL_NOT_READY`。
+    /// 从模型文件加载（W1 占位词法特征输入）；文件缺失/运行时不可用/模型损坏 → `MODEL_NOT_READY`。
     pub fn from_model_path(
         path: impl AsRef<Path>,
         model_id: impl Into<String>,
         dim: u32,
     ) -> AppResult<Self> {
-        let path = path.as_ref();
-        if !path.is_file() {
-            return Err(AppError::new(
-                ErrorCode::ModelNotReady,
-                "embedding model file is missing",
-            ));
-        }
+        let session = open_session(path.as_ref())?;
         let environment = environment()?;
-        let mut builder = ort::session::Session::builder(&environment).map_err(|_| {
-            AppError::new(
-                ErrorCode::ModelNotReady,
-                "cannot create the ONNX Runtime session builder",
-            )
-        })?;
-        let session = builder.commit_from_file(path).map_err(|_| {
-            AppError::new(
-                ErrorCode::ModelNotReady,
-                "cannot load the ONNX embedding model",
-            )
-        })?;
         Ok(Self {
             inner: Arc::new(OnnxInner {
                 _environment: environment,
                 session: Mutex::new(session),
                 model_id: model_id.into(),
                 dim,
+                input: InputKind::LexicalFeatures,
             }),
         })
     }
 
-    /// W1 占位模型（`crates/pipeline/models/...`）；仅供开发/测试与“先跑通 ONNX 通路”。
+    /// 加载 W3 多语种语义嵌入模型（`distiluse-base-multilingual-cased-v2` int8 量化）。
+    ///
+    /// 目录约定（见 `scripts/fetch-embedding-model.ps1`）：`model_quantized.onnx` + `vocab.txt`。
+    /// 缺失/损坏 → `MODEL_NOT_READY`，由装配层直接报错（不再退回 Hashing 占位）。
+    pub fn semantic_model(model_dir: impl AsRef<Path>) -> AppResult<Self> {
+        let dir = model_dir.as_ref();
+        let model_path = dir.join(SEMANTIC_MODEL_FILE);
+        let vocab_path = dir.join(SEMANTIC_VOCAB_FILE);
+        if !model_path.is_file() || !vocab_path.is_file() {
+            return Err(AppError::new(
+                ErrorCode::ModelNotReady,
+                "semantic embedding model files are missing (model_quantized.onnx / vocab.txt)",
+            ));
+        }
+        let tokenizer = BertWordPiece::from_vocab_file(&vocab_path)?;
+        let session = open_session(&model_path)?;
+        let names: Vec<&str> = session.inputs().iter().map(|input| input.name()).collect();
+        if !names.contains(&"input_ids") || !names.contains(&"attention_mask") {
+            return Err(AppError::new(
+                ErrorCode::ModelNotReady,
+                "semantic embedding model must accept input_ids and attention_mask",
+            ));
+        }
+        let environment = environment()?;
+        Ok(Self {
+            inner: Arc::new(OnnxInner {
+                _environment: environment,
+                session: Mutex::new(session),
+                model_id: SEMANTIC_MODEL_ID.to_owned(),
+                dim: SEMANTIC_MODEL_DIM,
+                input: InputKind::WordPiece(Arc::new(tokenizer)),
+            }),
+        })
+    }
+
+    /// W1 占位模型（`crates/pipeline/models/...`）；仅供开发/测试与“先跑通 ONNX 通路”，
+    /// 生产装配用 [`Self::semantic_model`]。
     pub fn interim() -> AppResult<Self> {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(ONNX_INTERIM_MODEL_FILE);
         Self::from_model_path(path, ONNX_INTERIM_MODEL_ID, ONNX_INTERIM_DIM)
@@ -103,6 +153,13 @@ impl OnnxEmbedder {
         if texts.is_empty() {
             return Ok(Vec::new());
         }
+        match &self.inner.input {
+            InputKind::LexicalFeatures => self.embed_lexical(texts),
+            InputKind::WordPiece(tokenizer) => self.embed_wordpiece(tokenizer, texts),
+        }
+    }
+
+    fn embed_lexical(&self, texts: &[String]) -> AppResult<Vec<Vec<f32>>> {
         let batch = texts.len();
         let mut features = Vec::with_capacity(batch * ONNX_FEATURE_DIM);
         for text in texts {
@@ -132,6 +189,74 @@ impl OnnxEmbedder {
             ));
         }
         Ok(data.chunks_exact(dim).map(l2_normalize).collect())
+    }
+
+    fn embed_wordpiece(
+        &self,
+        tokenizer: &BertWordPiece,
+        texts: &[String],
+    ) -> AppResult<Vec<Vec<f32>>> {
+        let dim = self.inner.dim as usize;
+        let mut results = Vec::with_capacity(texts.len());
+        for batch in texts.chunks(SEMANTIC_BATCH_SIZE) {
+            let encoded = tokenizer.encode_batch(batch, SEMANTIC_MAX_TOKENS);
+            let batch_len = encoded.len();
+            let seq_len = encoded.first().map(|seq| seq.ids.len()).unwrap_or(0);
+            if batch_len == 0 || seq_len == 0 {
+                continue;
+            }
+            let mut ids = Vec::with_capacity(batch_len * seq_len);
+            let mut mask = Vec::with_capacity(batch_len * seq_len);
+            for seq in &encoded {
+                ids.extend_from_slice(&seq.ids);
+                mask.extend_from_slice(&seq.attention_mask);
+            }
+            let shape = vec![batch_len as i64, seq_len as i64];
+            let ids_tensor = ort::value::Tensor::<i64>::from_array((shape.clone(), ids))
+                .map_err(|_| embed_failed("cannot create input_ids tensor"))?;
+            let mask_tensor = ort::value::Tensor::<i64>::from_array((shape, mask))
+                .map_err(|_| embed_failed("cannot create attention_mask tensor"))?;
+            let mut session = self
+                .inner
+                .session
+                .lock()
+                .map_err(|_| internal_error("ONNX session poisoned"))?;
+            let outputs = session
+                .run(ort::inputs![
+                    "input_ids" => ids_tensor,
+                    "attention_mask" => mask_tensor
+                ])
+                .map_err(|_| embed_failed("ONNX inference failed"))?;
+            let (_shape, data) = outputs[0]
+                .try_extract_tensor::<f32>()
+                .map_err(|_| embed_failed("cannot read the ONNX output tensor"))?;
+            if data.len() != batch_len * seq_len * dim {
+                return Err(embed_failed(
+                    "ONNX model returned an unexpected embedding shape",
+                ));
+            }
+            for (row, seq) in encoded.iter().enumerate() {
+                let mut pooled = vec![0f32; dim];
+                let mut count = 0f32;
+                for (token, keep) in seq.attention_mask.iter().enumerate() {
+                    if *keep == 0 {
+                        continue;
+                    }
+                    let offset = (row * seq_len + token) * dim;
+                    for (slot, value) in pooled.iter_mut().zip(&data[offset..offset + dim]) {
+                        *slot += *value;
+                    }
+                    count += 1.0;
+                }
+                if count > 0.0 {
+                    for value in &mut pooled {
+                        *value /= count;
+                    }
+                }
+                results.push(l2_normalize(&pooled));
+            }
+        }
+        Ok(results)
     }
 
     async fn vectors_for(&self, texts: Vec<String>) -> AppResult<Vec<Vec<f32>>> {
@@ -186,6 +311,29 @@ impl Embedder for OnnxEmbedder {
     fn model_id(&self) -> &str {
         &self.inner.model_id
     }
+}
+
+/// 打开 ONNX 会话（模型文件缺失/损坏/运行时不可用 → `MODEL_NOT_READY`）。
+fn open_session(path: &Path) -> AppResult<ort::session::Session> {
+    if !path.is_file() {
+        return Err(AppError::new(
+            ErrorCode::ModelNotReady,
+            "embedding model file is missing",
+        ));
+    }
+    let environment = environment()?;
+    let mut builder = ort::session::Session::builder(&environment).map_err(|_| {
+        AppError::new(
+            ErrorCode::ModelNotReady,
+            "cannot create the ONNX Runtime session builder",
+        )
+    })?;
+    builder.commit_from_file(path).map_err(|_| {
+        AppError::new(
+            ErrorCode::ModelNotReady,
+            "cannot load the ONNX embedding model",
+        )
+    })
 }
 
 /// 进程内唯一的 ONNX Runtime 环境（`ort::init` 只能安全初始化一次）。

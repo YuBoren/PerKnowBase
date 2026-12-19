@@ -5,7 +5,8 @@
 //!
 //! 环境变量（缺一即 **失败**，不降级）：
 //! - `PKE_E2E_LOCAL=1`：开启本测试（CI 不设则 `[skip]`）；
-//! - `ORT_DYLIB_PATH`：ONNX Runtime 动态库（必须让 `OnnxEmbedder::interim` 真加载，否则断言失败）；
+//! - `ORT_DYLIB_PATH`：ONNX Runtime 动态库；
+//! - `PKE_EMBED_MODEL_DIR`：真实多语种语义嵌入模型目录（`model_quantized.onnx` + `vocab.txt`）；
 //! - `PKE_QDRANT_BIN`：真 Qdrant 可执行文件（复制到 `<app_data>/qdrant/bin/`）；
 //! - `PKE_LLM_*`：设置后额外验证真实 DeepSeek 总结（未设则打印提示并跳过总结段）。
 
@@ -14,16 +15,18 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use perknow_contracts::{
-    CreateKbRequest, HybridSpec, HybridWeights, KbStatus, SearchMode, SearchOptions, SearchRequest,
-    SearchScope, VectorQuery,
+    CreateKbRequest, HistoryFilter, HybridSpec, HybridWeights, KbStatus, SearchMode, SearchOptions,
+    SearchRequest, SearchScope, VectorQuery,
 };
 use perknow_core::{new_request_id, CancelToken, NoopEventSink};
 use perknow_desktop_lib::services::Services;
+use perknow_history::{HistoryService, HistoryServiceImpl};
 use perknow_index::{collection_name, IndexService};
 use perknow_kb::KnowledgeBaseService;
-use perknow_pipeline::ONNX_INTERIM_MODEL_ID;
-use perknow_search::{SearchService, SearchServiceImpl};
-use perknow_storage::MetadataRepo;
+use perknow_pipeline::SEMANTIC_MODEL_ID;
+use perknow_search::{HistoryRecorder, SearchService, SearchServiceImpl};
+use perknow_settings::SettingsService;
+use perknow_storage::{MetadataRepo, SqliteKbRepo};
 
 fn request(kb_id: &str, query: &str, mode: SearchMode) -> SearchRequest {
     SearchRequest {
@@ -66,6 +69,11 @@ async fn full_chain_build_parse_embed_index_search() {
         .map(PathBuf::from)
         .filter(|path| path.is_file())
         .expect("ORT_DYLIB_PATH must point to onnxruntime dll/so (no degradation)");
+    let model_dir = std::env::var("PKE_EMBED_MODEL_DIR")
+        .ok()
+        .map(PathBuf::from)
+        .filter(|path| path.is_dir())
+        .expect("PKE_EMBED_MODEL_DIR must point to the semantic embedding model directory (no degradation)");
 
     let root = std::env::temp_dir().join("pke-e2e-local");
     let _ = std::fs::remove_dir_all(&root);
@@ -99,13 +107,14 @@ async fn full_chain_build_parse_embed_index_search() {
     )
     .expect("copy qdrant binary");
 
-    // 与桌面端同一套装配：embedder 必须选中 ONNX 中间模型（不能回退 Hashing）。
+    // 与桌面端同一套装配：embedder 必须是真实多语种语义模型（不再回退 Hashing/占位）。
     let services = Services::new(Arc::new(NoopEventSink), app_data.clone()).expect("services::new");
     assert_eq!(
         services.embedder.model_id(),
-        ONNX_INTERIM_MODEL_ID,
-        "ONNX embedder must be active (ORT_DYLIB_PATH={})",
-        ort.display()
+        SEMANTIC_MODEL_ID,
+        "semantic embedder must be active (ORT_DYLIB_PATH={}, model_dir={})",
+        ort.display(),
+        model_dir.display()
     );
     assert!(
         services.index.has_vector_channel(),
@@ -242,12 +251,23 @@ async fn full_chain_build_parse_embed_index_search() {
     );
 
     // 4) 混合检索（与前端相同的 hybrid 0.5/0.5/60）
+    // 历史写入（W3-B2）：与桌面命令层相同——search 经端口异步写 history。
+    let history_limit = services
+        .settings
+        .get_app()
+        .await
+        .expect("app settings")
+        .storage
+        .history_limit;
     let search = SearchServiceImpl::with_vector(
         repo.clone(),
         services.index.clone(),
         services.embedder.clone(),
     )
-    .with_cancels(services.search_cancels.clone());
+    .with_cancels(services.search_cancels.clone())
+    .with_history(Arc::new(E2EHistoryRecorder {
+        inner: HistoryServiceImpl::new(repo.clone()).with_limit(history_limit),
+    }));
     let search = match services.llm.as_ref() {
         Some(gateway) => search.with_llm(gateway.clone(), services.llm_cfg.clone()),
         None => search,
@@ -297,6 +317,33 @@ async fn full_chain_build_parse_embed_index_search() {
         result.warnings
     );
 
+    // 4b) 历史：检索成功后写入一条 minimal 记录，快照 alive=true
+    let history = HistoryServiceImpl::new(repo.clone());
+    let page = history
+        .list(&kb_id, HistoryFilter::default(), 0, 10)
+        .await
+        .expect("history_list");
+    assert_eq!(
+        page.total, 1,
+        "minimal search must write exactly one history"
+    );
+    assert_eq!(page.items[0].mode, SearchMode::Minimal);
+    assert_eq!(page.items[0].query, "硅的折射率");
+    assert_eq!(page.items[0].hits.len(), result.hits.len());
+    assert!(page.items[0].hits[0].alive);
+    let got = history
+        .get(&kb_id, &page.items[0].history_id)
+        .await
+        .expect("history_get");
+    assert_eq!(got.history_id, page.items[0].history_id);
+    assert!(got.hits.iter().all(|hit| hit.alive));
+    println!(
+        "[e2e] history: total={} hits={} alive={}",
+        page.total,
+        got.hits.len(),
+        got.hits.iter().filter(|hit| hit.alive).count()
+    );
+
     // 5) 真实 DeepSeek 总结（可选：需要 PKE_LLM_* 环境变量）
     if services.llm.is_some() {
         let summary = search
@@ -329,6 +376,17 @@ async fn full_chain_build_parse_embed_index_search() {
             summary.citations
         );
         assert!(summary.usage.is_some(), "usage must be present");
+
+        // 总结同样写历史（mode=summary）
+        let page = history
+            .list(&kb_id, HistoryFilter::default(), 0, 10)
+            .await
+            .expect("history after summary");
+        assert_eq!(page.total, 2, "summary must write a second history record");
+        assert!(page
+            .items
+            .iter()
+            .any(|item| item.mode == SearchMode::Summary));
     } else {
         println!("[e2e] PKE_LLM_* not set; summary step skipped");
     }
@@ -338,4 +396,19 @@ async fn full_chain_build_parse_embed_index_search() {
     drop(repo);
     drop(services);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// 与桌面命令层一致的历史端口适配（search → history 经端口解耦）。
+struct E2EHistoryRecorder {
+    inner: HistoryServiceImpl<SqliteKbRepo>,
+}
+
+#[async_trait::async_trait]
+impl HistoryRecorder for E2EHistoryRecorder {
+    async fn record(
+        &self,
+        record: perknow_contracts::HistoryRecord,
+    ) -> perknow_contracts::AppResult<()> {
+        self.inner.record(record).await
+    }
 }

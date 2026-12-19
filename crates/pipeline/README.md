@@ -1,14 +1,15 @@
 # perknow-pipeline（L2）
 
-> owner：C　|　状态：W1 已实现（sidecar 解析客户端 + 确定性分块 + 嵌入数据通路 + ONNX 推理）　|　契约：见下
+> owner：C　|　状态：W3 已实现（sidecar 解析客户端 + 确定性分块 + 真实多语种语义 ONNX 嵌入 + 占位兼容）　|　契约：见下
 
 ## 职责
 
 - `SidecarParser`：实现 `DocumentParser`，spawn `python -m perknow_parsers --mode native`，
   按 `interface-contracts.md` §6 走 NDJSON JSON-RPC（initialize/health/parse_file/cancel/shutdown）。
 - `RecursiveChunker`：实现 `Chunker`，纯函数、确定性分块，块带 `source_location`。
-- `HashingEmbedder`：实现 `Embedder`，批量产出 `EmbeddedChunk { record, vector }`（确定性占位实现，见 DEC-20261211-32）。
-- `OnnxEmbedder`：实现 `Embedder`，用 `ort` 加载 ONNX 模型做批量推理（W1 占位小模型；W2 换语义模型，见 DEC-20261211-34）。
+- `OnnxEmbedder`：实现 `Embedder`，用 `ort` 加载 ONNX 模型做批量推理。**生产装配用 `OnnxEmbedder::semantic_model(dir)`**：`distiluse-base-multilingual-cased-v2` int8 量化（多语种语义，768 维，DEC-20261219-48）。
+- `BertWordPiece`：纯 Rust BERT WordPiece 分词（`distiluse` 模型用；无额外依赖）。
+- `HashingEmbedder` / `OnnxEmbedder::interim`：W1 占位（确定性词法哈希 / 线性投影），仅保留给测试与兼容，**不再用于生产装配**（DEC-20261211-32）。
 - 解析缓存：按 `data-model.md` §7 计算目录并读取 `parsed.json`（写入由 sidecar 完成，§6.4.7）。
 
 ## 用法（由外壳/编排层装配）
@@ -39,19 +40,21 @@ parser.shutdown().await?;
 ```rust
 use perknow_pipeline::{Embedder, OnnxEmbedder};
 
-let embedder = OnnxEmbedder::from_model_path(
-    "/path/to/model.onnx",
-    "embeddinggemma-2-768", // 写入 EmbeddingRecord.model_id
-    768,
-)?;
+// 模型目录：model_quantized.onnx + vocab.txt（见 scripts/fetch-embedding-model.ps1）
+let embedder = OnnxEmbedder::semantic_model("/path/to/distiluse-base-multilingual-cased-v2")?;
 let embedded = embedder.embed_chunks(&chunks).await?;
+let query_vector = embedder.embed_query("苹果").await?;
 ```
 
 - **运行库**：ONNX Runtime ≥1.17 的动态库（`onnxruntime.dll` / `libonnxruntime.so` / `libonnxruntime.dylib`）。
   探测顺序：`PERKNOW_ORT_DYLIB` → `ORT_DYLIB_PATH` → 可执行文件目录 → 当前目录 → `PATH`；
   找不到时返回 `MODEL_NOT_READY`（先探测再调 ort，避免缺库 panic）。
-- **W1 占位模型**：`OnnxEmbedder::interim()` 加载 `models/text-projection-64-768.onnx`
-  （64 维词法特征 → 768 维投影；**不是语义模型**，仅跑通推理通路；W2 换 semantic 模型）。
+- **W3 语义模型**：`distiluse-base-multilingual-cased-v2-int8`（768 维，Apache-2.0，135 MB）。模型文件**不入库**，
+  由 `scripts/fetch-embedding-model.ps1` 下载到本地目录（默认 `<app_data>/models/distiluse-base-multilingual-cased-v2/`，
+  或 `PKE_EMBED_MODEL_DIR`）；推理接口 `input_ids` + `attention_mask` → `last_hidden_state` →
+  attention-mask 加权 mean pooling → L2 归一化（每批 8 条，最长 512 token）。
+- **W1 占位模型（兼容/测试）**：`OnnxEmbedder::interim()` 加载 `models/text-projection-64-768.onnx`
+  （64 维词法特征 → 768 维投影；**不是语义模型**，生产装配不再使用）。
 - **构建期不下载**：`ort` 采用 `load-dynamic`（DEC-20261211-34）；运行库由 W5 安装包分发并设置环境变量。
 - 推理在 `spawn_blocking` 执行，`Session::run` 由 `Mutex` 串行；`EmbeddingRecord` 只存引用（§2.6），
   裸向量随 `EmbeddedChunk.vector` 交给索引（DEC-20261211-32）。
@@ -67,7 +70,7 @@ let embedded = embedder.embed_chunks(&chunks).await?;
 - `contracts/interface-contracts.md` §3.5（端口）、§6（sidecar 协议）、§3.0（方法语义）
 - `contracts/data-model.md` §2.4（ParsedDocument/Block）、§2.5（DocumentChunk）、§2.6（EmbeddingRecord）、§7（缓存）
 - 评审/遗留：`decisions.md` DEC-20261211-32（端口签名与嵌入数据类型）、DEC-20261211-33（sidecar 0.1.2 小项）、DEC-20261211-34（ort 与占位模型）
-- 许可：`LICENSES/THIRD-PARTY.md` §1（ort/ort-sys/libloading）、§4（ONNX Runtime 运行库与模型）
+- 许可：`LICENSES/THIRD-PARTY.md` §1（ort/ort-sys/libloading）、§4（ONNX Runtime 运行库与语义模型 `distiluse-base-multilingual-cased-v2`，Apache-2.0）
 
 ## 模块
 
@@ -78,8 +81,9 @@ let embedded = embedder.embed_chunks(&chunks).await?;
 | `src/sidecar.rs` | 进程启动、单飞请求、取消、超时、崩溃重启、stderr 转发（§6） |
 | `src/chunker.rs` | 确定性分块（段落→换行→硬切，代码块按行）、`source_location`、heading_path |
 | `src/embedding.rs` | `HashingEmbedder`、`EmbeddedChunk`、词法特征/归一化/记录构造（ONNX 复用） |
-| `src/onnx.rs` | `OnnxEmbedder`：运行库探测、`ort` 会话、`spawn_blocking` 批量推理、错误映射 |
-| `models/` | W1 占位模型 `text-projection-64-768.onnx` + 生成脚本（固定种子、可重建，见 `models/README.md`） |
+| `src/onnx.rs` | `OnnxEmbedder`：语义模型（WordPiece + mean pooling）/占位模型、运行库探测、`ort` 会话、`spawn_blocking` 批量推理、错误映射 |
+| `src/wordpiece.rs` | `BertWordPiece`：BERT normalizer + 预分词 + WordPiece（512 截断、特殊 token 校验） |
+| `models/` | W1 占位模型 `text-projection-64-768.onnx` + 生成脚本（固定种子、可重建，见 `models/README.md`）；W3 语义模型不入库，由 `scripts/fetch-embedding-model.ps1` 获取 |
 | `src/kinds.rs` | `FileKind` ↔ wire 取值 / 扩展名映射 |
 
 ## 测试
@@ -91,6 +95,8 @@ cargo test -p perknow-pipeline
 cargo test -p perknow-pipeline --test sidecar_roundtrip
 # 集成：ONNX 占位模型推理（缺 ORT 动态库时打印 skip）
 cargo test -p perknow-pipeline --test onnx_interim
+# 集成：真实语义模型（需要 ORT_DYLIB_PATH + PKE_EMBED_MODEL_DIR；否则打印 skip）
+cargo test -p perknow-pipeline --test semantic_embed -- --nocapture
 ```
 
 - 集成测试依赖 `python`/`python3` 能 import `perknow_parsers`（测试自动设 `PYTHONPATH=python/parsers/src`）；

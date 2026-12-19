@@ -263,9 +263,9 @@ scripts/, LICENSES/    校验生成（A/D）/ 第三方许可（A）
 | 本地启动 | 普通模式用 `powershell -ExecutionPolicy Bypass -File scripts/run-desktop.ps1`。脚本先 build UI/桌面，再把 exe 复制到 `%LOCALAPPDATA%\PerKnowBase\PerKnowBase.exe` 并以 Medium 完整性启动；默认 `PERKNOW_APP_DATA=<repo>/.tmp/appdata`（已显式设置则沿用）。仓库目录若带 `Low Mandatory Level`，直接 `cargo run` 是 Low IL：AppData 不可写回退 `.tmp/appdata`，`ShellExecuteW` 返回 `ACCESS_DENIED`，仅管理员可用；**不要用 `cargo run` 做普通模式验收**（DEC-20261219-46）。 |
 | 前端加载 | `tauri.conf.json` 只配置 `frontendDist=apps/ui/dist`（无 `devUrl`），不连 `localhost:1420`；改前端后先 `pnpm --dir apps/ui build`（`run-desktop.ps1` 每次都会 build）。 |
 | Qdrant | 可选：仅当 `<app_data>/qdrant/bin/qdrant(.exe)` 存在时启用手写 HTTP REST 向量通道，否则自动降级 BM25-only；二进制不进仓库，安装/打包归 W5。 |
-| ONNX Runtime | 缺运行库时 `OnnxEmbedder` 自动退回 `HashingEmbedder`（仍可跑通向量通道）；CI 的 `onnx` 作业下载并缓存 ORT 1.17.3 实跑；GitHub 分支保护勾选 `onnx` required check 归 W3-X2（DEC-20261211-34 / DEC-20261213-38）。 |
+| ONNX Runtime | 运行库（1.17.3）必须由 `ORT_DYLIB_PATH` / `PERKNOW_ORT_DYLIB` 提供；缺失/模型缺失时桌面端**启动失败并报错（不回退 Hashing）**（DEC-20261219-48）。CI 的 `onnx` 作业下载并缓存 ORT 实跑占位推理；GitHub 分支保护勾选 `onnx` required check 归 W3-X2（DEC-20261211-34 / DEC-20261213-38）。 |
+| 语义嵌入模型 | 默认 `distiluse-base-multilingual-cased-v2-int8`（768 维，Apache-2.0，135 MB，**不入库**）：首次运行前执行 `powershell -ExecutionPolicy Bypass -File scripts/fetch-embedding-model.ps1`（默认落到 `<app_data>/models/distiluse-base-multilingual-cased-v2/`，可用 `PKE_EMBED_MODEL_DIR` 指定）；旧库首次检索会自动按新模型重建向量索引（`rebuild_vectors`）；详见 DEC-20261219-48。 |
 | W2 导出范围 | `kb_export` 暂只含 `kb.sqlite3` + `files/**`（+可选 cache），`manifest.index.tantivy=false`，不含索引快照；回导后重建 BM25；索引快照归 W3-A3（DEC-20261213-37）。 |
-| W2 语义检索兜底 | `EmbeddingGemma` 目前仅占位；无真实模型时用 `HashingEmbedder`（词面哈希），`search::expand` 只做英文复数与小型双语概念表的确定性召回兜底（doctors↔doctor、apple↔苹果），**不是通用语义理解**；真实多语种 embedding 与重建索引归 W3-B5（DEC-20261219-44）。 |
 | 新依赖与边界 | W3 的 `reqwest`、`notify`、`keyring`/加密库等新依赖一律先 DEC → 登记 `LICENSES/THIRD-PARTY.md` → 再改 `Cargo.toml`/`package.json`（BAN-20）；MinerU 保持独立进程 + JSON-RPC，AGPL 边界不变。 |
 | E2E 与本机测试 | 本机无 Chromium，E2E 未实跑，W5 前由 D 安装并跑通；sidecar round-trip 本机长临时路径失败、CI Linux 必过（当前未解决，见 STATUS §5）。 |
 

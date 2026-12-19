@@ -9,6 +9,7 @@
 
 pub mod app_info;
 pub mod fs;
+pub mod history;
 pub mod kb;
 pub mod llm;
 pub mod search;

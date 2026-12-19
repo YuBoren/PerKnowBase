@@ -400,6 +400,17 @@ async fn mode_and_cancel_contract() {
         error.code,
         perknow_contracts::ErrorCode::SearchInvalidRequest
     );
+    // `search_test` 同样要求 mode=test：其它模式在进检索前就拒绝。
+    for wrong_mode in [SearchMode::Minimal, SearchMode::Summary] {
+        let error = service
+            .build_prompt(request("内容", wrong_mode, HybridSpec::Bm25Only))
+            .await
+            .expect_err("build_prompt requires mode=test");
+        assert_eq!(
+            error.code,
+            perknow_contracts::ErrorCode::SearchInvalidRequest
+        );
+    }
 
     // cancel 注册表语义：未知 id 幂等 Ok；登记后可取消
     service.cancel("unknown").await.expect("unknown cancel ok");
@@ -687,6 +698,117 @@ async fn summary_with_real_deepseek() {
         "[real-summary] answer={}",
         summary.answer.chars().take(120).collect::<String>()
     );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ===================== W3-B2：检索成功后写历史（端口解耦） =====================
+
+use std::sync::Mutex;
+
+use perknow_search::HistoryRecorder;
+
+struct FakeHistoryRecorder {
+    records: Mutex<Vec<perknow_contracts::HistoryRecord>>,
+    fail: bool,
+}
+
+#[async_trait::async_trait]
+impl HistoryRecorder for FakeHistoryRecorder {
+    async fn record(
+        &self,
+        record: perknow_contracts::HistoryRecord,
+    ) -> perknow_contracts::AppResult<()> {
+        if self.fail {
+            return Err(perknow_contracts::AppError::new(
+                perknow_contracts::ErrorCode::Internal,
+                "history sink unavailable",
+            ));
+        }
+        self.records.lock().expect("lock").push(record);
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn search_records_history_for_all_modes_and_ignores_failures() {
+    let dir = temp_dir("history-record");
+    let (repo, store) = seed_bm25(&dir).await;
+    let recorder = Arc::new(FakeHistoryRecorder {
+        records: Mutex::new(Vec::new()),
+        fail: false,
+    });
+    let embedder: Arc<dyn Embedder> = Arc::new(HashingEmbedder::default_768().expect("embedder"));
+    let service = SearchServiceImpl::with_vector(repo.clone(), store.clone(), embedder)
+        .with_history(recorder.clone());
+
+    // minimal
+    let result = service
+        .search(
+            request("硅的折射率", SearchMode::Minimal, HybridSpec::Bm25Only),
+            CancelToken::new(),
+        )
+        .await
+        .expect("search");
+    assert!(!result.hits.is_empty());
+
+    // test（PromptPackage）
+    let package = service
+        .build_prompt(request("折射率", SearchMode::Test, HybridSpec::Bm25Only))
+        .await
+        .expect("build prompt");
+    assert!(!package.context_blocks.is_empty());
+
+    // summary（无网关 → 契约降级，仍写历史且 degraded=true）
+    let summary = service
+        .summarize(
+            request("折射率", SearchMode::Summary, HybridSpec::Bm25Only),
+            CancelToken::new(),
+        )
+        .await
+        .expect("summarize");
+    assert!(summary.degraded);
+
+    {
+        let records = recorder.records.lock().expect("lock");
+        assert_eq!(records.len(), 3);
+        // 顺序：minimal、test、summary
+        assert_eq!(records[0].mode, SearchMode::Minimal);
+        assert_eq!(records[0].query, "硅的折射率");
+        assert_eq!(records[0].top_k, 10);
+        assert_eq!(records[0].hybrid, HybridSpec::Bm25Only);
+        assert!(!records[0].degraded);
+        assert_eq!(records[0].hit_count as usize, result.hits.len());
+        assert!(!records[0].hits.is_empty());
+        assert_eq!(records[0].hits[0].chunk_id, result.hits[0].chunk_id);
+        assert!(records[0].hits[0].alive);
+        assert!(records[0].hits[0].preview.chars().count() <= 240);
+        assert!(!records[0].result_summary.is_empty());
+        assert!(records[0].result_summary.chars().count() <= 200);
+
+        assert_eq!(records[1].mode, SearchMode::Test);
+        assert_eq!(records[1].hits.len(), package.context_blocks.len());
+
+        assert_eq!(records[2].mode, SearchMode::Summary);
+        assert!(records[2].degraded);
+        assert!(!records[2].hits.is_empty());
+    }
+
+    // 写入失败不影响检索结果
+    let failing = Arc::new(FakeHistoryRecorder {
+        records: Mutex::new(Vec::new()),
+        fail: true,
+    });
+    let embedder: Arc<dyn Embedder> = Arc::new(HashingEmbedder::default_768().expect("embedder"));
+    let service = SearchServiceImpl::with_vector(repo, store, embedder).with_history(failing);
+    let result = service
+        .search(
+            request("折射率", SearchMode::Minimal, HybridSpec::Bm25Only),
+            CancelToken::new(),
+        )
+        .await
+        .expect("search survives history failure");
+    assert!(!result.hits.is_empty());
 
     let _ = std::fs::remove_dir_all(&dir);
 }

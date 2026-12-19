@@ -17,11 +17,12 @@
 #![deny(unsafe_code)]
 #![warn(rust_2018_idioms)]
 
-mod expand;
 mod ports;
 mod prompt;
+mod rebuild;
 mod service;
 
-pub use ports::{PromptBuilder, Retriever, SearchService};
+pub use ports::{HistoryRecorder, PromptBuilder, Retriever, SearchService};
 pub use prompt::{degraded_summary, estimate_tokens, PromptBuilderImpl};
+pub use rebuild::rebuild_vectors;
 pub use service::{SearchCancels, SearchServiceImpl};

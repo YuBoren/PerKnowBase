@@ -102,6 +102,20 @@ impl IndexStore {
         }
     }
 
+    /// 重建某个知识库的向量集合（W3-B5）：删除旧 collection 再按新配置创建。
+    ///
+    /// 用于嵌入模型或维度变更后的索引重建；Tantivy 侧不动（调用方随后重写同 id 文档）。
+    /// 未启用 Qdrant → `INDEX_UNAVAILABLE`（不静默当成功）。
+    pub async fn recreate_collection(&self, kb_id: &str, cfg: &VectorCfg) -> AppResult<()> {
+        self.tantivy.ensure(kb_id)?;
+        let (port, _) = self.require_qdrant()?;
+        let collection = qdrant::collection_name(kb_id);
+        qdrant::delete_collection(port, &collection)?;
+        let mut fresh = cfg.clone();
+        fresh.collection = collection;
+        qdrant::ensure_collection(port, &fresh)
+    }
+
     /// 取端口；未启用 → `INDEX_UNAVAILABLE`。
     fn require_qdrant(&self) -> AppResult<(u16, &QdrantProcess)> {
         match self.qdrant.as_ref() {

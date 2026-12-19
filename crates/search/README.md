@@ -1,6 +1,6 @@
 # perknow-search（L3）
 
-> owner：B　|　状态：W3：混合检索 + 真实 LLM 总结（`with_llm`）；历史写入待接　|　契约：见下
+> owner：B　|　状态：W3 完成：混合检索 + 真实 LLM 总结（`with_llm`）+ 历史写入端口 + 向量索引重建　|　契约：见下
 
 ## 职责
 
@@ -27,6 +27,9 @@
 | `filters` | W1 做**内存后过滤**（`file_types`/`rel_path_prefix`/`chunk_types`）；`mtime_after` 无索引字段，返回 `FILTER_MTIME_UNSUPPORTED` 警告，不静默忽略（§4.4.2 F6） |
 | `rank` | 过滤后重新编号，保证 0-based 连续 |
 | `kb_id` 未注册 | `KB_NOT_FOUND`（不再拿 `index_version=0` 糊过去） |
+| 历史写入（W3-B2） | `HistoryRecorder` 端口（`with_history` 注入，`search` 不直接依赖 `history` crate）；minimal/summary/test 成功后写入一条历史（`history_id` UUIDv7、`result_summary` ≤200 字、`hits` ≤20、`preview` ≤240 字）；失败只记错误码不影响结果 |
+| 语义召回（W3-B5） | 已删除 `expand.rs` 小词表查询扩展；`doctors↔doctor`、`apple↔苹果` 由真实多语种嵌入模型（DEC-20261219-48）承担 |
+| 重建索引（W3-B5） | `rebuild_vectors(repo, index, embedder, kb_id)`：重建 Qdrant collection、按元数据块重算向量并 upsert、回写 `kb_meta.vector_model/vector_dim`、`index_version+1`；无向量通道显式 `INDEX_UNAVAILABLE` |
 
 ## 契约指针
 
@@ -40,9 +43,10 @@
 cargo test -p perknow-search
 ```
 
-`tests/w2_search_it.rs` 跑真实闭环：`SqliteKbRepo` + `IndexStore`（Tantivy，`PKE_QDRANT_BIN` 存在时含 Qdrant）+ `SearchServiceImpl`，
-断言 RRF 融合、向量/仅 BM25 降级、提示词包、降级总结、取消与 mode 校验。
-`tests/w2_search_it.rs` 已入库；`hybrid_rrf_with_qdrant` 需要真 Qdrant（未设 `PKE_QDRANT_BIN` 时打印 `[skip]` 并跳过），其余用例不依赖外部进程。
+- `tests/w2_search_it.rs`：真实闭环 `SqliteKbRepo` + `IndexStore` + `SearchServiceImpl`，覆盖 RRF 融合、向量/仅 BM25 降级、提示词包（含预算截断/模式校验单测）、真实/降级总结、取消、历史写入端口（三模式写历史、失败不影响检索）；`hybrid_rrf_with_qdrant` 需要真 Qdrant（未设 `PKE_QDRANT_BIN` 时 `[skip]`）。
+- `tests/w3_rebuild_it.rs`：真实 Qdrant 下验证旧模型/旧维度 collection → `rebuild_vectors` 重建、元数据对齐、检索命中、幂等、无向量通道失败（需要 `PKE_QDRANT_BIN`，否则 `[skip]`）。
+- `tests/w3_semantic_search_it.rs`：真实语义模型 + Qdrant 的召回验证（`PKE_EMBED_MODEL_DIR` + `ORT_DYLIB_PATH` + `PKE_QDRANT_BIN`，缺一 `[skip]`）：英文 `apple` → 中文“苹果”文档（无 BM25 词面命中）、`doctors` → `doctor`、混合模式跨语种召回。
+- `tests/w3_semantic_search_it.rs`：真实语义模型 + Qdrant 的召回验证（`PKE_EMBED_MODEL_DIR` + `ORT_DYLIB_PATH` + `PKE_QDRANT_BIN`，缺一 `[skip]`）：英文 `apple` → 中文“苹果”文档（无 BM25 词面命中）、`doctors` → `doctor`、混合模式跨语种召回。
 
 ## 约定
 

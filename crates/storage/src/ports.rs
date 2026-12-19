@@ -38,6 +38,8 @@ pub trait MetadataRepo: Send + Sync {
     fn kb_meta_get(&self, kb_id: &str) -> AppResult<Option<KbMetaRow>>;
     /// 单事务 +1 并返回新值；缺行 → `KB_CORRUPTED`。
     fn kb_meta_incr_index_version(&self, kb_id: &str) -> AppResult<u64>;
+    /// 记录当前向量索引使用的嵌入模型与维度（W3-B5 重建索引后回写）；缺行 → `KB_CORRUPTED`。
+    fn kb_meta_set_vector(&self, kb_id: &str, model_id: &str, dim: u32) -> AppResult<()>;
     /// 按 `file_id` upsert；不删除未出现的节点。
     fn file_upsert(&self, nodes: &[FileNode]) -> AppResult<()>;
     /// 按 `(kb_id, rel_path)` 精确读取。
@@ -73,7 +75,7 @@ pub trait MetadataRepo: Send + Sync {
     fn sync_task_update(&self, task: &SyncTask) -> AppResult<()>;
     /// 写历史与命中快照（W2，B 的调用方）。
     fn history_insert(&self, record: &HistoryRecord) -> AppResult<()>;
-    /// 历史分页（W2）。
+    /// 历史分页（W2；`created_at` 降序，`filter` 在 SQL 层生效）。
     fn history_list(
         &self,
         kb_id: &str,
@@ -81,9 +83,11 @@ pub trait MetadataRepo: Send + Sync {
         offset: u32,
         limit: u32,
     ) -> AppResult<HistoryPage>;
-    /// 删除历史（W2）。
+    /// 按 id 读取单条历史（含命中快照）；不存在返回 `None`（W3，B 的调用方）。
+    fn history_get(&self, kb_id: &str, id: &str) -> AppResult<Option<HistoryRecord>>;
+    /// 删除历史（W2；命中快照随外键级联删除）。
     fn history_delete(&self, kb_id: &str, ids: &[String]) -> AppResult<usize>;
-    /// 裁剪历史（W2）。
+    /// 裁剪历史（W2；从旧到新，先按条数再按字节数）。
     fn history_trim(&self, kb_id: &str, keep: u32, max_bytes: u64) -> AppResult<u32>;
     /// 追加融合日志（W3）。
     fn journal_append(&self, entry: &MergeJournalEntry) -> AppResult<()>;

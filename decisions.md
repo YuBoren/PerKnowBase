@@ -70,6 +70,8 @@
 
 | 编号 | 标题 | 状态 | 影响 | 契约版本 |
 |---|---|---|---|---|
+| DEC-20261219-49 | W3-B2 历史服务落地：`HistoryService` + storage `history_*` + `history_*` 四命令；检索经 `HistoryRecorder` 端口写历史 | Accepted | B、A、C、D | 0.1.4 |
+| DEC-20261219-48 | W3-B5 接入真实多语种语义嵌入模型（distiluse-base-multilingual-cased-v2 int8，768 维）+ WordPiece 分词 + 模型变更重建索引；移除 Hashing/小词表兜底 | Accepted | B、A、C、D、CI | 0.1.4（示例默认值） |
 | DEC-20261219-47 | W3-B 引入 `reqwest`（rustls）实现 OpenAI 兼容 `LlmGateway`，总结模式接真实 LLM（DeepSeek 实测） | Proposed | B、A、C、D | 0.1.2 |
 | DEC-20261219-46 | 系统打开/定位改为进程内 `ShellExecuteW`（windows-sys）；修复 `open::that` 仍派生子进程的问题 | Accepted | C、A | — |
 | DEC-20261219-45 | 系统打开/定位改用 `open` crate（ShellExecute，无子进程）；拖拽目标放宽到文件/空白=根目录 | Accepted（实现由 46 修订） | C、D、A | — |
@@ -123,6 +125,67 @@
 
 ## 4. 决策详情（最新在上）
 
+
+### DEC-20261219-49 W3-B2 历史服务落地：`HistoryService` + storage `history_*` + 四命令
+
+- 日期：2026-12-19　决策者：B　状态：Accepted　契约版本：0.1.4（不改字段；实现契约既有 `HistoryService`/`history_*`）
+- 影响：B（`crates/history`、`crates/search`、`apps/desktop`）、A（`crates/storage` 的 `MetadataRepo` 内部端口/README）、D（W4 历史 UI 可直接用四命令）　通知：@A @C @D　确认：B 已落地并测试　关联：W3-B2、`interface-contracts.md` §3.8/§4、`data-model.md` §2.13/§4.2、BAN-03
+
+**决策**：
+① 补齐 `crates/storage` 的 `MetadataRepo`：`history_insert`（单事务写 `history` + `history_hit`，快照 >20 条拒绝）、`history_list`（SQL 过滤 query/mode/from/to + `created_at DESC, history_id DESC` 分页，`total`/`has_more`）、`history_delete`（按 id、幂等，命中快照外键级联）、`history_trim`（从旧到新，先按条数再按字节数；字节口径为文本列 UTF-8 字节和）、新增 `history_get`（按 id）与 `kb_meta_set_vector`（重建后回写 `vector_model/vector_dim`）。storage README 按“随调用方落地”约定更新。
+② **软引用 `alive`**：读取时按当前 `chunk` 表现算（`EXISTS(SELECT 1 FROM chunk WHERE kb_id=? AND chunk_id=快照 chunk_id)`）。文件删除/改内容都会重建块且 `chunk_id` 每次重解析变化，因此等价于“文件仍存在且内容未变”；快照字段（`rel_path`/`chunk_id` 等）永不改写；`history_get` 对悬空快照不报错，返回 `alive=false`。
+③ `crates/history` 实现 `HistoryService`：`record`（校验非空/快照上限；可配 `HistoryLimit` 自动裁剪）、`list`（`limit` 0→200、上限 200）、`get`（不存在→`PATH_NOT_FOUND`）、`delete`、`trim`；命令层额外 `clear(before?)`（严格早于 `before`，缺省清空全部；按毫秒边界转闭区间分页枚举后复用 `delete`）。
+④ **检索写历史解耦**：依赖矩阵不允许 `search` 与 `history` 相互依赖，在 `crates/search::ports` 定义 `HistoryRecorder` 端口，`SearchServiceImpl::with_history` 在 minimal/summary/test 成功后写入（`history_id` UUIDv7；`result_summary` ≤200 字、`hits` ≤20、`preview` ≤240 字；`degraded` 取检索或总结降级）；写入失败只 `eprintln` 错误码（不含正文/查询），不影响检索结果。外壳 `apps/desktop/commands/search.rs` 用适配器接到 `HistoryServiceImpl`，并从 `SettingsService::get_app().storage.history_limit` 注入裁剪上限。
+⑤ 新增桌面命令 `history_list/delete/clear/get`（DTO `deny_unknown_fields`、载荷键 `payload`；`history_delete/clear` 返回 `{deleted}`），注册到 `commands/mod.rs`、`dto/mod.rs`、`lib.rs`，`commands/table.rs` 四条置 `Implemented`。
+⑥ 测试：`crates/history/tests/history_service.rs`（落库/排序/分页/过滤/get/delete/clear/trim/自动上限/alive 随文件修改与删除变化）；`crates/search/tests/w2_search_it.rs` 新增 `search_records_history_for_all_modes_and_ignores_failures`（三模式写历史、失败不影响结果）；本地 E2E 断言 minimal/summary 各写一条且快照 `alive=true`。
+
+**影响**：
+- [x] `crates/storage/src/{ports.rs,kb_repo.rs}`、`README.md`
+- [x] `crates/history/src/{lib.rs,service.rs}`、`Cargo.toml`、`tests/history_service.rs`
+- [x] `crates/search/src/{ports.rs,service.rs,lib.rs}`、`tests/w2_search_it.rs`
+- [x] `apps/desktop/src-tauri/src/{commands/history.rs,dto/history.rs,commands/search.rs,commands/mod.rs,dto/mod.rs,lib.rs,commands/table.rs}`、`tests/e2e_local_it.rs`
+- [ ] D：W4 历史 UI 调 `history_*`（命令已可用；`alive=false` 置灰禁跳）
+
+**回滚**：`history_*` 命令从 `lib.rs` 摘除、`search` 去掉 `with_history` 接线即可回到“检索不写历史”；storage 表结构未变，无需迁移回滚。
+
+---
+
+### DEC-20261219-48 W3-B5 接入真实多语种语义嵌入模型并重建索引
+
+- 日期：2026-12-19　决策者：B　状态：Accepted　契约版本：0.1.4（仅示例默认值同步，无字段/类型变化）
+- 影响：B（`crates/pipeline`、`crates/search`、`apps/desktop`、`crates/settings` 默认值）、A（`contracts/schemas/examples/kb-settings.default.json`、`LICENSES/` 模型行、`AGENTS.md` §11）、C（sync/ingest 用同款嵌入器）、D（检索语义化，UI 无需改）　通知：@A @C @D　确认：B 已落地并实测　关联：W3-B5、BAN-20、DEC-20261219-44（旧兜底）、DEC-20261211-34
+
+**选型评估（本机 Python onnxruntime 1.31 + tokenizers 0.23 实测，CPU）**：
+
+| 候选（Xenova ONNX int8） | 许可 | 大小 | 维度 | 分词 | doctors→doctor | apple→中文“苹果” | 结论 |
+|---|---|---|---|---|---|---|---|
+| `distiluse-base-multilingual-cased-v2` | Apache-2.0（sentence-transformers） | 135.3 MB | 768 | BERT WordPiece（vocab 1 MB） | 0.968 vs apple 0.239 | 0.790 vs banana 0.617 | **采用** |
+| `paraphrase-multilingual-MiniLM-L12-v2` | Apache-2.0 | 118.3 MB | 384 | XLM-R SentencePiece（需 `tokenizers`，17 MB json） | 0.950 vs apple 0.136 | 0.763 vs banana 0.332 | 备选：需新依赖、维度变化 |
+| `multilingual-e5-small` | MIT | 118.3 MB | 384 | XLM-R SentencePiece（需前缀 query:/passage:） | 0.903 vs apple 0.791 | 0.850 vs banana 0.781 | 备选：区分度窄、需新依赖 |
+
+选择 `distiluse` 的理由：768 维与既有契约示例/默认配置一致（不引入维度迁移）、BERT WordPiece 可用纯 Rust 实现（**不新增任何 Rust 依赖**，无需 `tokenizers` crate）、跨语种与词形变化区分度好。
+
+**决策**：
+① 模型：`distiluse-base-multilingual-cased-v2` int8 量化 ONNX（`model_quantized.onnx` 135,317,281 B / `vocab.txt` 995,526 B，模型 id `distiluse-base-multilingual-cased-v2-int8`，L2 归一化后 768 维）；**文件不入库**（仓库禁止 >1MB 文件），由 `scripts/fetch-embedding-model.ps1` 从 `hf-mirror.com/Xenova/distiluse-base-multilingual-cased-v2` 下载并校验 SHA-256（onnx `1724c10b…72bf`、vocab `fe0fda7c…310c`）。
+② `crates/pipeline`：新 `src/wordpiece.rs`（BERT normalizer + 预分词 + 贪心 WordPiece，max 512，特殊 token 由词表校验）；`OnnxEmbedder::semantic_model(dir)` 使用 `input_ids`/`attention_mask`（int64 `[batch, seq]`）推理，输出 `last_hidden_state` 做 attention-mask 加权 mean pooling + L2 归一化（批大小 8）。分词结果与 HuggingFace `tokenizers` 对同一 `tokenizer.json` 的输出逐 token/id 对齐（测试覆盖中英混合/标点/emoji/长文截断）。`OnnxEmbedder::interim` 与 `HashingEmbedder` 仅保留给测试/兼容，不再是生产装配。
+③ 装配：`apps/desktop::build_embedder` 只接受语义模型（`PKE_EMBED_MODEL_DIR` 或 `<app_data>/models/distiluse-base-multilingual-cased-v2`），缺失/ORT 不可用/模型损坏 → **启动失败并明确报错（no fallback）**；模型默认值 `crates/settings` 与 `contracts/schemas/examples/kb-settings.default.json` 改为 `distiluse-base-multilingual-cased-v2-int8`（768 维不变）。
+④ 检索：删除 `crates/search/src/expand.rs` 小词表查询扩展（`doctors↔doctor`/`apple↔苹果` 改由语义向量召回）；BM25/向量各自单查询，语义变体不再依赖词表。
+⑤ **重建索引**：`search::rebuild_vectors(repo, index, embedder, kb_id)` —— 重建 Qdrant collection（支持维度变更）、按元数据块重新嵌入并 upsert（Tantivy 同 id 覆盖）、回写 `kb_meta.vector_model/vector_dim`、`index_version+1`；桌面检索命令在 `vector_model/vector_dim` 与当前嵌入器不一致时自动重建一次（互斥锁串行，`INDEX_UNAVAILABLE` 不静默）。`IndexStore::recreate_collection` 新增 `DELETE /collections/{name}` 端点。
+⑥ 测试：`crates/pipeline/tests/semantic_embed.rs`（真实模型：维度/归一化/确定性；`苹果`→中文水果文档、`apple`→中文苹果文档、`doctors`→`doctor`、`硅的折射率`→对应段落；缺模型目录显式 `MODEL_NOT_READY`）；`crates/search/tests/w3_rebuild_it.rs`（真实 Qdrant：旧模型/512 维 collection → 重建为 768 维、元数据对齐、检索命中、幂等、无向量通道显式失败）；`crates/search/tests/w3_semantic_search_it.rs`（真实模型 + Qdrant：`apple`→中文苹果文档/`doctors`→`doctor`/混合跨语种召回）；`crates/search/tests/w3_semantic_search_it.rs`（真实模型 + Qdrant：`apple`→中文苹果文档/`doctors`→`doctor`/混合跨语种召回）；本地 E2E 使用真实语义模型 + Qdrant + DeepSeek 全链路通过（`degraded=false`，历史 2 条、`citations=1`）。
+⑦ CI：模型不入库；无 `PKE_EMBED_MODEL_DIR` 时语义/分词集成测试打印 `[skip]`，CI 的 `onnx` 作业仍跑占位推理；新增模型下载步骤未纳入 CI（见 STATUS §5 阻塞项）。
+
+**影响**：
+- [x] `crates/pipeline/src/{wordpiece.rs,onnx.rs,lib.rs}`、`tests/semantic_embed.rs`
+- [x] `crates/search/src/{service.rs,rebuild.rs,lib.rs}`（删除 `expand.rs`）、`crates/index/src/qdrant.rs`、`crates/index/src/service.rs`、`crates/search/tests/w3_rebuild_it.rs`
+- [x] `crates/settings/src/defaults.rs`、`contracts/schemas/examples/kb-settings.default.json`
+- [x] `apps/desktop/src-tauri/src/{services.rs,commands/search.rs}`、`Cargo.toml`、`tests/e2e_local_it.rs`、`scripts/fetch-embedding-model.ps1`
+- [x] `LICENSES/THIRD-PARTY.md`、`AGENTS.md` §11、`crates/{pipeline,search,storage}/README.md`
+- [ ] A：确认 `contracts/schemas/examples/kb-settings.default.json` 默认 model_id 更新（结构不变，无 0.1.5 字段变更）；W5 打包需随安装包分发模型或保留下载脚本
+- [ ] C：如需在 `W4` 图片嵌入复用同一 `OnnxEmbedder` 装配约定，按模型目录约定扩展
+
+**回滚**：把 `build_embedder` 临时切回 `OnnxEmbedder::interim`/`HashingEmbedder` 并恢复默认 `model_id` 即可回到 W2 占位行为；Qdrant collection 维度变更通过再次 `rebuild_vectors` 复原。模型文件与脚本可保留。
+
+---
 
 ### DEC-20261219-47 W3-B 引入 `reqwest`（rustls）实现 OpenAI 兼容 `LlmGateway`，总结模式接真实 LLM（DeepSeek 实测）
 
