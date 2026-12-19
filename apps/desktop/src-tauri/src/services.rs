@@ -10,8 +10,10 @@ use perknow_core::EventSink;
 use perknow_index::{IndexService, IndexStore};
 use perknow_kb::KbServiceImpl;
 use perknow_pipeline::{
-    Chunker, DocumentParser, ParserConfig, RecursiveChunker, SidecarConfig, SidecarParser,
+    Chunker, DocumentParser, Embedder, HashingEmbedder, OnnxEmbedder, ParserConfig,
+    RecursiveChunker, SidecarConfig, SidecarParser,
 };
+use perknow_search::SearchCancels;
 use perknow_settings::SettingsServiceImpl;
 use perknow_storage::{AppRepo, SqliteAppRepo};
 
@@ -72,14 +74,30 @@ fn sidecar_config(paths: &AppPaths) -> SidecarConfig {
     config
 }
 
+/// 构建嵌入器：优先 ONNX（`OnnxEmbedder::interim`，需要 ORT 运行库）；
+/// 运行库/模型不可用时退回 `HashingEmbedder`（确定性，768 维）—— 明确降级，不阻塞建库/检索。
+fn build_embedder() -> Result<Arc<dyn Embedder>, String> {
+    if let Ok(onnx) = OnnxEmbedder::interim() {
+        return Ok(Arc::new(onnx));
+    }
+    match HashingEmbedder::default_768() {
+        Ok(hashing) => Ok(Arc::new(hashing)),
+        Err(error) => Err(format!("cannot build embedder: {}", error.message)),
+    }
+}
+
 /// 命令层共享的服务集合（由 `setup` 创建并 `manage` 进 Tauri）。
 pub struct Services {
     /// 知识库服务。
     pub kb: Arc<KbServiceImpl>,
     /// 设置服务。
     pub settings: Arc<SettingsServiceImpl>,
-    /// 索引/检索（W1：BM25；W2 加 Qdrant）。
+    /// 索引/检索（W2：Qdrant 已安装时启用向量通道，否则 BM25-only 降级）。
     pub index: Arc<IndexStore>,
+    /// 嵌入器（W2-B4）：ONNX 可用优先，否则退回确定性哈希（也是明确降级）。
+    pub embedder: Arc<dyn Embedder>,
+    /// 在途检索请求的取消登记表（`search_cancel` 用）。
+    pub search_cancels: Arc<SearchCancels>,
     /// 路径。
     pub paths: AppPaths,
 }
@@ -101,7 +119,9 @@ impl Services {
             paths.storage_root.clone(),
             event_sink.clone(),
         ));
-        let index = Arc::new(IndexStore::new(&paths.app_data));
+        let index = Arc::new(IndexStore::with_qdrant_if_installed(&paths.app_data));
+        let embedder = build_embedder()?;
+        let search_cancels = Arc::new(SearchCancels::new());
         let parser: Arc<dyn DocumentParser> = Arc::new(SidecarParser::new(ParserConfig::new(
             sidecar_config(&paths),
             paths.storage_root.clone(),
@@ -115,12 +135,15 @@ impl Services {
                 event_sink,
                 paths.storage_root.clone(),
             )
-            .with_ingest(parser, chunker, index_service),
+            .with_ingest(parser, chunker, index_service)
+            .with_embedder(embedder.clone()),
         );
         Ok(Self {
             kb,
             settings,
             index,
+            embedder,
+            search_cancels,
             paths,
         })
     }

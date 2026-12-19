@@ -1,23 +1,26 @@
-//! `IndexService` 实现：W1 落 Tantivy 的 BM25 通道，Qdrant 通道随 W2 的向量索引补齐。
+//! `IndexService` 实现：Tantivy（BM25）+ Qdrant（向量）双通道。
 //!
-//! W1 的边界（写进本文件是为了让后来者一眼看清缺口，不是为了绕过契约）：
-//! - `upsert` 只写 Tantivy；`IndexItem.vector` 非空时按「向量通道尚未接入」处理（W2 补）。
-//! - `search_vector` / `snapshot` / `restore` 返回明确错误，不做半成品。
-//! - `ensure_collection` 只准备 Tantivy 目录；Qdrant collection 由 W2 的 `ensure_collection` 创建。
+//! W2 行为：
+//! - `ensure_collection`：建 Tantivy 目录；配了 Qdrant 时启动进程并建/校验 collection。
+//! - `upsert`：批内全部带向量 → 先 Qdrant 再 Tantivy（双写）；全部为空向量 → 只写 Tantivy
+//!   （BM25-only 降级）；混着来 → `INDEX_UNAVAILABLE`（不允许半写）。
+//! - `search_vector`：Qdrant REST `points/search`。
+//! - `delete` / `update_path`：两路同步（Qdrant 不存在时为 no-op）。
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use perknow_contracts::{
-    AppResult, Bm25Query, ErrorCode, IndexHealth, IndexItem, PathUpdate, Retriever, ScoredChunk,
-    VectorCfg, VectorQuery,
+    AppError, AppResult, Bm25Query, ErrorCode, IndexHealth, IndexItem, PathUpdate, Retriever,
+    ScoredChunk, VectorCfg, VectorQuery,
 };
 
 use crate::bm25::TantivyIndex;
-use crate::model::Bm25Hit;
+use crate::model::{Bm25Hit, VectorHit};
 use crate::ports::IndexService;
 use crate::proc::QdrantProcess;
+use crate::qdrant;
 
 /// 富 BM25 命中端口：给 `perknow-search` 用，多带 `rel_path`/`file_type`/`source_location`。
 ///
@@ -28,16 +31,20 @@ pub trait Bm25Searcher: Send + Sync {
     fn search_bm25_hits(&self, kb_id: &str, query: &str, limit: u32) -> AppResult<Vec<Bm25Hit>>;
 }
 
-/// 索引门面：Tantivy（必需）+ Qdrant（W2 起启用）。
+/// 富向量命中端口：与 `Bm25Searcher` 对称，供 RRF 融合时复用路径/定位符。
+pub trait VectorSearcher: Send + Sync {
+    /// 向量检索；返回带 payload 元信息的命中（按分数降序）。
+    fn search_vector_hits(&self, kb_id: &str, q: &VectorQuery) -> AppResult<Vec<VectorHit>>;
+}
+
+/// 索引门面：Tantivy（必需）+ Qdrant（可选）。
 pub struct IndexStore {
     tantivy: TantivyIndex,
     qdrant: Option<QdrantProcess>,
 }
 
 impl IndexStore {
-    /// W1 生产装配：索引落 `<app_data>/tantivy`，**不含 Qdrant**（向量通道在 W2 才启用）。
-    ///
-    /// 这样 `ensure_collection` 的语义是诚实的：W1 它只建 Tantivy，不会假装向量库就绪。
+    /// W1 生产装配（BM25-only）：索引落 `<app_data>/tantivy`，不启用 Qdrant。
     pub fn new(app_data: &Path) -> Self {
         Self {
             tantivy: TantivyIndex::new(app_data.join("tantivy")),
@@ -50,6 +57,17 @@ impl IndexStore {
         Self {
             tantivy: TantivyIndex::new(app_data.join("tantivy")),
             qdrant: Some(QdrantProcess::new(app_data)),
+        }
+    }
+
+    /// 仅当 Qdrant 二进制已安装（`<app_data>/qdrant/bin/qdrant(.exe)`）才启用向量通道，
+    /// 否则退回 BM25-only —— 这是「向量引擎不可用」时的明确降级。
+    pub fn with_qdrant_if_installed(app_data: &Path) -> Self {
+        let process = QdrantProcess::new(app_data);
+        if process.binary_path().is_file() {
+            Self::with_qdrant(app_data)
+        } else {
+            Self::new(app_data)
         }
     }
 
@@ -71,13 +89,27 @@ impl IndexStore {
         self.qdrant.as_ref()
     }
 
+    /// 向量通道是否启用。
+    pub fn has_vector_channel(&self) -> bool {
+        self.qdrant.is_some()
+    }
+
     /// 启动 Qdrant 并返回端口（W2 装配后由 `apps/desktop` 在启动期调用）。
-    ///
-    /// W1 不调用：`IndexStore::new` 根本没配 Qdrant，避免「进程管理代码从未被生产路径使用」。
     pub fn ensure_qdrant(&self) -> AppResult<Option<u16>> {
         match self.qdrant.as_ref() {
             Some(process) => process.ensure_started().map(Some),
             None => Ok(None),
+        }
+    }
+
+    /// 取端口；未启用 → `INDEX_UNAVAILABLE`。
+    fn require_qdrant(&self) -> AppResult<(u16, &QdrantProcess)> {
+        match self.qdrant.as_ref() {
+            Some(process) => process.ensure_started().map(|port| (port, process)),
+            None => Err(AppError::new(
+                ErrorCode::IndexUnavailable,
+                "vector channel is not enabled (BM25-only build)",
+            )),
         }
     }
 }
@@ -88,17 +120,20 @@ impl Bm25Searcher for IndexStore {
     }
 }
 
+impl VectorSearcher for IndexStore {
+    fn search_vector_hits(&self, kb_id: &str, q: &VectorQuery) -> AppResult<Vec<VectorHit>> {
+        let (port, _) = self.require_qdrant()?;
+        qdrant::search(port, &qdrant::collection_name(kb_id), q)
+    }
+}
+
 #[async_trait]
 impl IndexService for IndexStore {
-    async fn ensure_collection(&self, kb_id: &str, _cfg: &VectorCfg) -> AppResult<()> {
+    async fn ensure_collection(&self, kb_id: &str, cfg: &VectorCfg) -> AppResult<()> {
         self.tantivy.ensure(kb_id)?;
-        if self.qdrant.is_some() {
-            // 显式失败而不是「假装建好」：配了 Qdrant 就意味着调用方期待向量库就绪，
-            // 而 collection 创建（含 dim/model 校验）属 W2，见 data-model.md §3.1。
-            return Err(perknow_contracts::AppError::new(
-                ErrorCode::IndexUnavailable,
-                "qdrant collection creation lands in W2; use IndexStore::new (BM25 only) in W1",
-            ));
+        if let Some(process) = self.qdrant.as_ref() {
+            let port = process.ensure_started()?;
+            qdrant::ensure_collection(port, cfg)?;
         }
         Ok(())
     }
@@ -107,32 +142,45 @@ impl IndexService for IndexStore {
         if items.is_empty() {
             return Ok(());
         }
-        // W1 没有向量通道：带向量的批次必须**显式拒收**，不能静默丢弃后报成功
-        // （契约 §3.7：任一失败不得只写一半报成功）。
-        if items.iter().any(|item| !item.vector.is_empty()) {
-            return Err(perknow_contracts::AppError::new(
+        let with_vectors = items.iter().filter(|item| !item.vector.is_empty()).count();
+        if with_vectors == 0 {
+            // 全空向量：BM25-only（嵌入模型不可用时的降级路径，不写 Qdrant）。
+            return self.tantivy.upsert(kb_id, items);
+        }
+        if with_vectors != items.len() {
+            return Err(AppError::new(
                 ErrorCode::IndexUnavailable,
-                "vector payload requires the W2 index channel; W1 only stores BM25",
+                "mixed batch: some items have vectors and some do not; refusing to half-write",
             ));
         }
+        let (port, _) = self.require_qdrant()?;
+        // 双写顺序：先 Qdrant upsert，再 Tantivy commit；任一失败都返回 INDEX_UNAVAILABLE。
+        qdrant::upsert_points(port, &qdrant::collection_name(kb_id), items)?;
         self.tantivy.upsert(kb_id, items)?;
         Ok(())
     }
 
     async fn delete(&self, kb_id: &str, chunk_ids: &[String]) -> AppResult<()> {
+        if let Some(process) = self.qdrant.as_ref() {
+            if let Ok(port) = process.ensure_started() {
+                qdrant::delete_points(port, &qdrant::collection_name(kb_id), chunk_ids)?;
+            }
+        }
         self.tantivy.delete(kb_id, chunk_ids)
     }
 
     async fn update_path(&self, kb_id: &str, items: &[PathUpdate]) -> AppResult<()> {
+        if let Some(process) = self.qdrant.as_ref() {
+            if let Ok(port) = process.ensure_started() {
+                qdrant::update_rel_path(port, &qdrant::collection_name(kb_id), items)?;
+            }
+        }
         self.tantivy.update_path(kb_id, items)
     }
 
-    async fn search_vector(&self, _kb_id: &str, _q: &VectorQuery) -> AppResult<Vec<ScoredChunk>> {
-        // W2 落地向量通道；W1 明确报错，避免「静默返回空」掩盖问题。
-        Err(perknow_contracts::AppError::new(
-            ErrorCode::IndexUnavailable,
-            "vector search is not available until W2 (BM25 only in W1)",
-        ))
+    async fn search_vector(&self, kb_id: &str, q: &VectorQuery) -> AppResult<Vec<ScoredChunk>> {
+        let hits = self.search_vector_hits(kb_id, q)?;
+        Ok(qdrant::to_scored(hits))
     }
 
     async fn search_bm25(&self, kb_id: &str, q: &Bm25Query) -> AppResult<Vec<ScoredChunk>> {
@@ -156,12 +204,22 @@ impl IndexService for IndexStore {
     }
 
     async fn health(&self) -> AppResult<IndexHealth> {
-        let qdrant_ok = self.qdrant.as_ref().map(|p| p.health()).unwrap_or(false);
+        let (qdrant_ok, collections) = match self.qdrant.as_ref() {
+            Some(process) => {
+                let ok = process.health();
+                let names = process
+                    .port()
+                    .and_then(|port| qdrant::list_collections(port).ok())
+                    .unwrap_or_default();
+                (ok, names)
+            }
+            None => (false, Vec::new()),
+        };
         let tantivy_ok = self.tantivy.root().is_dir();
         Ok(IndexHealth {
             qdrant_ok,
             tantivy_ok,
-            collections: Vec::new(),
+            collections,
             error: None,
         })
     }

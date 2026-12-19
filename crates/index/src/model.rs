@@ -152,6 +152,27 @@ pub fn field_names() -> Vec<&'static str> {
     ]
 }
 
+/// 向量通道的命中（比契约 `ScoredChunk` 多带回 Qdrant payload 中的路径与定位符）。
+///
+/// 与 `Bm25Hit` 同形；分开命名是为了让两路各自的语义清楚（检索侧做 RRF 融合要用这些元信息）。
+#[derive(Debug, Clone)]
+pub struct VectorHit {
+    /// 块 id。
+    pub chunk_id: String,
+    /// 知识库 id。
+    pub kb_id: String,
+    /// 文件 id。
+    pub file_id: String,
+    /// 相对路径。
+    pub rel_path: String,
+    /// 文件类型。
+    pub file_type: FileKind,
+    /// 定位符。
+    pub source_location: SourceLocation,
+    /// 相似度分（越大越相关）。
+    pub score: f32,
+}
+
 /// 枚举/结构 → STORED 字符串。
 pub(crate) fn encode<T: Serialize>(value: &T) -> AppResult<String> {
     serde_json::to_string(value).map_err(|_| {

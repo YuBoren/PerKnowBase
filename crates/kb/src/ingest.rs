@@ -1,8 +1,9 @@
 //! W1 建库后的解析/分块/索引编排（`interface-contracts.md` §7.1 的前半段）。
 //!
 //! 范围：把 `<root>/files/` 下的文件写成 `file_node`，调用 C 的 `DocumentParser`/`Chunker`
-//! 产出块，再交 B 的 `IndexService` 建 BM25 索引。W1 只走文本通道（`vector=[]`）；
-//! 嵌入/向量通道、缓存复用、并发上限与取消点随 W2 的同步任务补齐。
+//! 产出块，再交 B 的 `IndexService` 建索引。W2 起：有 `Embedder` 时先算向量再写
+//! `IndexItem.vector`（Qdrant 通道），没有时 `vector=[]` 只建 BM25（明确降级）。
+//! 缓存复用、并发上限与取消点随 W2 的同步任务补齐。
 //!
 //! 失败口径：单个文件失败不中止整库；写 `file_node.error` 并计入 `failed`，其余文件继续。
 
@@ -10,14 +11,14 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use perknow_contracts::{
-    AppError, AppResult, ChunkOptions, ChunkStrategy, FileError, FileKind, FileNode, FileRef,
-    IndexItem, IndexStatus, MineruMode, ParseOptions, ParseStatus,
+    AppError, AppResult, ChunkOptions, ChunkStrategy, Distance, FileError, FileKind, FileNode,
+    FileRef, IndexItem, IndexStatus, MineruMode, ParseOptions, ParseStatus, VectorCfg,
 };
 use perknow_core::{
     io_error, new_file_id, now_ms, now_rfc3339_ms, sha256_file, to_rfc3339_ms, CancelToken,
 };
 use perknow_index::IndexService;
-use perknow_pipeline::{extension_of, kind_from_extension, Chunker, DocumentParser};
+use perknow_pipeline::{extension_of, kind_from_extension, Chunker, DocumentParser, Embedder};
 use perknow_storage::{MetadataRepo, SqliteKbRepo};
 
 /// 一次建库入库的统计。
@@ -34,12 +35,14 @@ pub struct IngestSummary {
 /// 入库：写 `file_node` → 解析 → 分块 → BM25 索引。
 ///
 /// `root` 是最终库目录（含 `files/` 与 `kb.sqlite3`）；调用方保证建库已完成注册。
+#[allow(clippy::too_many_arguments)]
 pub async fn ingest_files(
     kb_id: &str,
     root: &Path,
     parser: &dyn DocumentParser,
     chunker: &dyn Chunker,
     index: &dyn IndexService,
+    embedder: Option<&dyn Embedder>,
     cancel: &CancelToken,
     progress: &dyn Fn(u32, u32),
 ) -> AppResult<IngestSummary> {
@@ -49,12 +52,21 @@ pub async fn ingest_files(
     let mut files = Vec::new();
     collect_files(&files_root, &files_root, &mut files)?;
 
+    // 先确保 Tantivy（与 Qdrant）的 collection 就绪：幂等；Qdrant 未配置时只建 Tantivy。
+    let cfg = VectorCfg {
+        collection: perknow_index::collection_name(kb_id),
+        dim: settings.embedding.dim,
+        distance: Distance::Cosine,
+        on_disk: true,
+    };
+    index.ensure_collection(kb_id, &cfg).await?;
+
     let mut summary = IngestSummary::default();
     let total = files.len() as u32;
     for (position, (rel_path, abs_path)) in files.into_iter().enumerate() {
         cancel.check()?;
         match ingest_one(
-            kb_id, &repo, parser, chunker, index, &settings, &rel_path, &abs_path,
+            kb_id, &repo, parser, chunker, index, embedder, &settings, &rel_path, &abs_path,
         )
         .await
         {
@@ -90,6 +102,7 @@ async fn ingest_one(
     parser: &dyn DocumentParser,
     chunker: &dyn Chunker,
     index: &dyn IndexService,
+    embedder: Option<&dyn Embedder>,
     settings: &perknow_contracts::KbSettings,
     rel_path: &str,
     abs_path: &Path,
@@ -164,9 +177,34 @@ async fn ingest_one(
         return Ok(FileOutcome::Failed);
     }
 
+    // 嵌入：有 Embedder 就批量算向量；模型不可用/失败 → 本文件失败并写错误（明确暴露）。
+    let mut vectors: Vec<Vec<f32>> = Vec::new();
+    let mut model_id = settings.embedding.model_id.clone();
+    if let Some(embedder) = embedder {
+        match embedder.embed_chunks(&chunks).await {
+            Ok(embedded) if embedded.len() == chunks.len() => {
+                vectors = embedded.into_iter().map(|item| item.vector).collect();
+                model_id = embedder.model_id().to_owned();
+            }
+            Ok(_) => {
+                mark_failed(
+                    repo,
+                    &mut node,
+                    perknow_core::internal_error("embedder returned a mismatched vector count"),
+                )?;
+                return Ok(FileOutcome::Failed);
+            }
+            Err(error) => {
+                mark_failed(repo, &mut node, error)?;
+                return Ok(FileOutcome::Failed);
+            }
+        }
+    }
+
     let items: Vec<IndexItem> = chunks
         .iter()
-        .map(|chunk| IndexItem {
+        .enumerate()
+        .map(|(position, chunk)| IndexItem {
             chunk_id: chunk.chunk_id.clone(),
             kb_id: kb_id.to_owned(),
             file_id: file_id.clone(),
@@ -175,14 +213,15 @@ async fn ingest_one(
             chunk_type: chunk.chunk_type,
             content: chunk.content.clone(),
             content_hash: chunk.content_hash.clone(),
-            model_id: settings.embedding.model_id.clone(),
+            model_id: model_id.clone(),
             seq: chunk.seq,
             source_location: chunk.source_location.clone(),
-            vector: Vec::new(),
+            vector: vectors.get(position).cloned().unwrap_or_default(),
         })
         .collect();
     if let Err(error) = index.upsert(kb_id, &items).await {
-        mark_failed(repo, &mut node, error)?;
+        // 索引写入失败：解析是成功的，标 `index_status=stale`（契约 §3.7），不标解析失败。
+        mark_index_failed(repo, &mut node, error)?;
         return Ok(FileOutcome::Failed);
     }
 
@@ -197,6 +236,19 @@ async fn ingest_one(
 fn mark_failed(repo: &SqliteKbRepo, node: &mut FileNode, error: AppError) -> AppResult<()> {
     node.parse_status = ParseStatus::Failed;
     node.index_status = IndexStatus::Failed;
+    node.error = Some(FileError {
+        code: error.code.as_str().to_owned(),
+        message: error.message.clone(),
+    });
+    node.updated_at = now_rfc3339_ms();
+    repo.file_upsert(std::slice::from_ref(node))?;
+    Ok(())
+}
+
+/// 索引失败（解析已成功）：按契约标 `index_status=stale`，等待重试/重建。
+fn mark_index_failed(repo: &SqliteKbRepo, node: &mut FileNode, error: AppError) -> AppResult<()> {
+    node.parse_status = ParseStatus::Parsed;
+    node.index_status = IndexStatus::Stale;
     node.error = Some(FileError {
         code: error.code.as_str().to_owned(),
         message: error.message.clone(),
@@ -382,6 +434,7 @@ mod tests {
             &parser,
             &chunker,
             &index,
+            None,
             &CancelToken::new(),
             &|_, _| {},
         )

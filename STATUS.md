@@ -10,9 +10,9 @@
 |---|---|
 | 阶段 | **Phase-1 / W2：极简模式闭环** |
 | 契约版本 | `0.1.2` 已冻结（2026-12-12，W1 收尾）；下一增量走 `0.1.3`，流程见 `contracts/README.md` §2/§3 |
-| 分支 | `xty`（开发分支；`master` 稳定） |
+| 分支 | `dev-b`（B 当前开发分支；`master` 稳定） |
 | 当前里程碑 | W2：混合检索（BM25+向量+RRF）、手动增量同步、多标签/预览/跳转 |
-| 更新日期 | 2026-12-16 |
+| 更新日期 | 2026-12-19 |
 
 W1（建库 → 解析/分块 → BM25 → UI 极简检索）已完成：建库会自动解析 native 文本并建 BM25 索引；`search_minimal` 已由外壳接通。完成记录在 git、PR 与 `DEC-20261208-32`/`DEC-20261211-32`/`DEC-20261211-33`；本文件只列 W2 未完成项。
 
@@ -43,10 +43,10 @@ W1（建库 → 解析/分块 → BM25 → UI 极简检索）已完成：建库�
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W2-B1 | Qdrant 进程 + collection/向量 upsert | 未开始 | `IndexStore::with_qdrant` 可建 collection；双写失败标 `stale` |
-| W2-B2 | Hybrid：BM25 + Vector + RRF | 未开始 | 单路失败按契约降级；`SearchResult.retrieval` 统计正确 |
-| W2-B3 | `search_summary` / `search_test` / `search_cancel` 命令 | 未开始 | 三命令注册；summary 走 PromptBuilder+LLM，test 只回提示词 |
-| W2-B4 | `Embedder` 接入建库与检索 | 未开始 | 建库写向量；查询用 `embed_query`；模型不可用有明确降级 |
+| W2-B1 | Qdrant 进程 + collection/向量 upsert | 完成 | `IndexStore::with_qdrant` 建/校验 collection（HTTP REST，批 64 `wait=true`）；双写失败 → `INDEX_UNAVAILABLE`，入库标 `index_status=stale` |
+| W2-B2 | Hybrid：BM25 + Vector + RRF | 完成 | 两路各 top50 → 加权 RRF(k) → 过滤/截断；单路失败降级并置 `degraded`；`retrieval` 统计正确 |
+| W2-B3 | `search_summary` / `search_test` / `search_cancel` 命令 | 完成 | 三命令已注册；`search_test` 返回 `PromptPackage`；`search_summary` 无 LLM 网关时走契约降级（`degraded=true` + 拼接上下文 + `LLM_NOT_CONFIGURED`；W3 接 `LlmGateway`） |
+| W2-B4 | `Embedder` 接入建库与检索 | 完成 | `kb::ingest` 接入 `Embedder`（有则建库写向量，无则 BM25-only）；查询用 `embed_query`；ONNX 不可用退回 `HashingEmbedder`，Qdrant 未装退回 BM25-only |
 
 ### C — 数据管线与同步
 
@@ -84,7 +84,7 @@ W1（建库 → 解析/分块 → BM25 → UI 极简检索）已完成：建库�
 
 ## 5. 阻塞与待决
 
-- **Qdrant 二进制/collection**：W2-B1 需要确定分发方式与版本；引入 `qdrant-client` 或继续手写 HTTP 都要先写 DEC 并登记 `LICENSES/`。
+- **Qdrant 二进制/collection**：W2-B1 已落（手写 HTTP REST，无新增依赖）；二进制仍走 `<app_data>/qdrant/bin/qdrant(.exe)`（未安装时自动 BM25-only），安装/分发打包留 W5。
 - **ONNX Runtime**：CI 已有 `onnx` 作业（下载/缓存 1.17.3 + `ORT_DYLIB_PATH` 实跑 `onnx_interim`）；本机无运行库时仍按“环境缺失”跳过，属预期。
 - **本机 MSVC 已修复**：dev profile 已关闭第三方依赖的调试信息（`[profile.dev.package."*"] debug = 0`），`cargo run -p perknow-desktop` 直接编译不再触发 cl D8050；CI 仍为最终闸门。
 - **AppData 不可写**：若执行环境限制写 `%APPDATA%`，debug 构建自动退回 `<cwd>/.tmp/appdata`；也可显式设 `PERKNOW_APP_DATA`。WebView2 数据目录固定在应用数据目录下，避免再落到 AppData。

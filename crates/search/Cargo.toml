@@ -1,6 +1,6 @@
 # perknow-search — L3（owner：B）
-# 允许依赖：`contracts`、`core`、`storage`、`index`、`llm`
-# 禁止依赖：`tauri`、`pipeline`（禁止解析）、`kb`、`fs`、`sync`
+# 允许依赖：`contracts`、`core`、`storage`、`index`、`pipeline`（仅 `Embedder` 端口，按 F1 方案①）、`llm`
+# 禁止依赖：`tauri`、`pipeline` 的解析/分块端口、`kb`、`fs`、`sync`
 # 依赖方向由 scripts/check-deps.ps1 强制（contracts/architecture-boundaries.md §2）。
 [package]
 name = "perknow-search"
@@ -16,6 +16,7 @@ perknow-contracts = { workspace = true }
 perknow-core = { workspace = true }
 perknow-storage = { workspace = true }
 perknow-index = { workspace = true }
+perknow-pipeline = { workspace = true }
 async-trait = { workspace = true }
 
 [dev-dependencies]

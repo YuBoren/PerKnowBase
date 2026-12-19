@@ -2836,6 +2836,7 @@ dependencies = [
  "serde_json",
  "tantivy",
  "tantivy-jieba",
+ "tokio",
 ]
 
 [[package]]
@@ -2885,6 +2886,7 @@ dependencies = [
  "perknow-contracts",
  "perknow-core",
  "perknow-index",
+ "perknow-pipeline",
  "perknow-storage",
  "serde_json",
  "tokio",

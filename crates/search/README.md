@@ -1,6 +1,6 @@
 # perknow-search（L3）
 
-> owner：B　|　状态：W1 已落地极简模式（BM25 单路）；混合检索/RRF 在 W2，PromptBuilder/LLM 在 W3　|　契约：见下
+> owner：B　|　状态：W2 已落地混合检索（BM25+Vector+RRF）与提示词/降级总结；LLM 网关在 W3　|　契约：见下
 
 ## 职责
 
@@ -8,16 +8,19 @@
 
 ## 边界
 
-- 允许依赖：`contracts`、`core`、`storage`、`index`、`llm`
-- 禁止：`tauri`、`pipeline`（禁止解析）、`kb`、`fs`、`sync`
+- 允许依赖：`contracts`、`core`、`storage`、`index`、`pipeline`（仅 `Embedder` 端口，F1 方案①）、`llm`
+- 禁止：`tauri`、`pipeline` 的解析/分块端口、`kb`、`fs`、`sync`
 - 依赖方向与禁令：`contracts/architecture-boundaries.md` §2/§3.2；违规由 `scripts/check-deps.ps1`、`scripts/check-boundaries.ps1` 拦截。
 
-## 已实现（W1）
+## 已实现（W2）
 
 | 项 | 说明 |
 |---|---|
-| `SearchService::search` | 极简模式：BM25 → 取 `chunk.content` 补预览 → `SearchResult` |
-| 降级规则 | `Hybrid` 在 W1 降级为 BM25（`retrieval.degraded=true` + `VECTOR_CHANNEL_UNAVAILABLE`）；`VectorOnly` 返回 `INDEX_UNAVAILABLE`，不静默替换 |
+| `SearchService::search` | 极简模式：BM25 + 向量（各 top50）→ 加权 RRF → 过滤/截断 → 取 `chunk.content` 补预览 → `SearchResult` |
+| 降级规则 | `Hybrid` 任一路不可用/失败 → 单路返回并置 `retrieval.degraded=true` + 警告（`VECTOR_CHANNEL_UNAVAILABLE`/`BM25_CHANNEL_UNAVAILABLE`）；`VectorOnly` 不可用 → `INDEX_UNAVAILABLE`，不偷偷用 BM25 顶替；`Bm25Only` 只走 BM25 |
+| `SearchService::summarize` | 检索 → `PromptBuilderImpl`；W3 的 `LlmGateway` 落地前走**契约降级**：`degraded=true` + 拼接上下文 + 原样引用 + `LLM_NOT_CONFIGURED` 警告 |
+| `SearchService::build_prompt` | 测试模式：返回 `PromptPackage`（`context_blocks`/`instructions`/`rendered_prompt`/`hit_refs`/`token_estimate`/`truncated`），不调 LLM |
+| `SearchService::cancel` | 通过共享 `SearchCancels` 登记表取消在途请求；未知/已完成 id 幂等 `Ok` |
 | 预览 | 按 `preview_chars`（80..=2000）截断，尽量从首个命中词开始；`include_preview=false` 返回空串（契约要求不得为 null） |
 | 高亮 | 预览内查询串（含空白分词）的字节半开区间，最多 32 段，落在字符边界 |
 | 校验 | 查询 1..=500 字符、`top_k` 1..=50、`scope=global`、`mode` 与命令不一致、hybrid 权重和≠1(±1e-3)、`rrf_k` 越界 → `SEARCH_INVALID_REQUEST`；取消 → `SEARCH_CANCELLED` |
@@ -37,8 +40,8 @@
 cargo test -p perknow-search
 ```
 
-`tests/search_it.rs` 跑真实闭环：`SqliteKbRepo`（元数据库）+ `IndexStore`（Tantivy）+ `SearchServiceImpl`，
-断言 `rel_path`/`source_location`/`preview`/`rank`/`index_version`/降级与非法请求。
+`tests/w2_search_it.rs` 跑真实闭环：`SqliteKbRepo` + `IndexStore`（Tantivy，`PKE_QDRANT_BIN` 存在时含 Qdrant）+ `SearchServiceImpl`，
+断言 RRF 融合、向量/仅 BM25 降级、提示词包、降级总结、取消与 mode 校验。
 测试目录**不入库**（本机保留，见 `.git/info/exclude`）。
 
 ## 约定

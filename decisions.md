@@ -70,6 +70,7 @@
 
 | 编号 | 标题 | 状态 | 影响 | 契约版本 |
 |---|---|---|---|---|
+| DEC-20261219-39 | W2-B 检索与索引：手写 Qdrant HTTP REST 向量通道 + Hybrid/RRF + PromptBuilder 降级 | Proposed | B、A、C、D | 0.1.2 |
 | DEC-20261213-38 | CI 新增 `onnx` 作业：下载并缓存 ONNX Runtime 1.17.3，实跑 `onnx_interim` | Accepted | A、C、CI | — |
 | DEC-20261213-37 | W2 导入导出骨架：先不打包索引快照，回导后重建 BM25 | Accepted | A、B、C | 0.1.2 |
 | DEC-20261213-36 | 引入 `zip` 2.4 作为知识库导入导出打包格式（BAN-20） | Accepted | A、B、C、CI | 0.1.2 |
@@ -114,6 +115,35 @@
 
 ## 4. 决策详情（最新在上）
 
+
+### DEC-20261219-39 W2-B 检索与索引：手写 Qdrant HTTP REST 向量通道 + Hybrid/RRF + PromptBuilder 降级
+
+- 日期：2026-12-19　决策者：B　状态：Proposed　契约版本：0.1.2（不改字段）
+- 影响：B（`crates/index`、`crates/search`）、A（桌面装配 / 命令注册 / `crates/kb` 入库）、C（建库入库调用方）　通知：@A @C @D　确认：B 已提出，待 A 确认　关联：W2-B1~B4、`data-model.md` §3.1、`interface-contracts.md` §3.7/§3.8/§7.3、DEC-20261208-32、DEC-20261026-08
+
+**决策**：
+① **Qdrant 通道继续手写 HTTP REST，不引 `qdrant-client`**（沿用 DEC-20261208-32 ③ 的思路）：只实现本阶段需要的 5 个端点（collection 存在性/创建、points upsert `wait=true` 批 64、points delete、payload 改 `rel_path`、points search `with_payload=true`），复用 W1 的 `TcpStream` 探针方案。因此**不需要新的第三方依赖，也无需改 `LICENSES/`**；collection 快照/恢复（snapshot/restore）仍留 W4。
+② **`IndexStore::with_qdrant` 的语义**：`ensure_collection` 建/校验 collection（维度不一致 → `INDEX_VERSION_MISMATCH`）；`upsert` 批内全带向量 → 先 Qdrant 后 Tantivy 双写（任一失败返回 `INDEX_UNAVAILABLE`，由调用方 `kb::ingest` 标 `index_status=stale`）；批内全空向量 → 只写 Tantivy（嵌入不可用的 BM25-only 降级）；混批（部分有向量）→ `INDEX_UNAVAILABLE`，拒绝半写。`delete`/`update_path` 两路同步。
+③ **装配降级**：`apps/desktop` 用 `IndexStore::with_qdrant_if_installed(&app_data)` —— 仅当 `<app_data>/qdrant/bin/qdrant(.exe)` 存在才启用向量通道，否则自动退回 BM25-only（队友机器不装 Qdrant 也能跑 W1 流程）。
+④ **嵌入器装配**：优先 `OnnxEmbedder::interim()`（需 ORT 运行库），不可用时退回 `HashingEmbedder::default_768()`（确定性、768 维）—— 明确降级，不阻塞建库/检索；`kb::ingest` 在有 `Embedder` 时调用 `embed_chunks` 写 `IndexItem.vector`，`SearchServiceImpl` 用 `embed_query` 生成查询向量。模型调用失败 → 该文件标失败并写错误码（不静默）。
+⑤ **融合与降级**（§7.3）：`Hybrid` 取 BM25(top50)+Vector(top50) → 加权 RRF `w/(k+rank)`（rank 1-based，权重和=1±1e-3，`rrf_k` 10..=200，已校验）→ 过滤 → 截断 `top_k`；任一路失败 → 单路返回并置 `degraded=true` + 警告（`VECTOR_CHANNEL_UNAVAILABLE`/`BM25_CHANNEL_UNAVAILABLE`）；`VectorOnly` 且向量不可用 → `INDEX_UNAVAILABLE`（不偷偷用 BM25 顶替）。
+⑥ **search → pipeline 的依赖**：按 F1 方案①，`crates/search` 只依赖 `perknow-pipeline` 的 `Embedder` 端口；同步把 `scripts/check-deps.ps1` 的 `perknow-search` 白名单补上 `perknow-pipeline`（脚本此前漏了，与契约 `architecture-boundaries.md` §2 不一致）。
+⑦ **W2-B3 三命令**：`search_test` = 检索 + `PromptBuilderImpl`（纯函数，预算 3000 粗略 token，超限截断并 `truncated=true`）→ `PromptPackage`；`search_summary` 在 W3 的 `LlmGateway` 落地前走**契约降级路径**（`degraded=true`、`degrade_reason`、拼接上下文、原样引用、`LLM_NOT_CONFIGURED` 警告）—— 这是契约规定的未配置语义，不是占位实现；`search_cancel` 通过共享 `SearchCancels` 登记表取消在途请求（未知 id 幂等 Ok）。
+⑧ **跨模块小改**（W2-B1/B4 必须）：`crates/kb/src/ingest.rs`（`ingest_files` 增 `Option<&dyn Embedder>` 参数、先 `ensure_collection`、索引失败标 `stale` 不标解析失败）、`crates/kb/src/service.rs`（`IngestDeps.embedder` + `with_embedder`）、`apps/desktop/src-tauri/src/services.rs`（装配 embedder/`SearchCancels`/`with_qdrant_if_installed`）、`commands/search.rs`（三命令 + `dto/search.rs`）、`commands/table.rs`、`lib.rs`（注册三命令）。请 A 合并时知悉。
+
+**理由**：W2 的出口判据是「混合检索（BM25+向量+RRF）、手动增量同步、多标签与行号跳转」。B 的 4 项里 B1/B4 是链头（B1/B4 → C1/C2 → A1/A2 → D1/D2）。手写 REST 避免引入 tonic/protobuf 依赖树和许可证审批，且 `with_payload=true` 让向量命中直接带回 `rel_path`/`file_type`/`source_location`，不必新增 `file_get_by_id` 端口（W1 遗留 F2）。
+
+**影响**：
+- [x] `crates/index/src/qdrant.rs`（新，HTTP 客户端 + 5 端点）、`service.rs`（`VectorSearcher` 端口 + 双写/降级）、`model.rs`（`VectorHit`）
+- [x] `crates/search/src/service.rs`（RRF/降级/取消/三模式）、`prompt.rs`（`PromptBuilderImpl` + 降级总结）、`ports.rs`（`Retriever` 改 async、`PromptBuilder`）、`Cargo.toml`（+pipeline）
+- [x] `crates/kb/src/ingest.rs`、`service.rs`；`apps/desktop/src-tauri/src/{services.rs,commands/search.rs,commands/table.rs,lib.rs,dto/search.rs,dto/mod.rs}`；`scripts/check-deps.ps1`
+- [ ] A：`contracts/data-model.md` §2.16 登记新增的内部端口 `VectorSearcher`/`VectorHit`（与 `Bm25Searcher`/`Bm25Hit` 对称；若 A 认为应并入已有名字可改）
+- [ ] A：`search_summary`/`search_test`/`search_cancel` 三条命令的 `Status` 改为 `Implemented`（本 PR 已改 `table.rs` 与 `lib.rs`）
+- [ ] A：W3 的 `LlmGateway` 落地后，把 `summarize` 的降级分支换成真实调用（契约已写明）
+
+**回滚**：`IndexStore` 退回 `new`（BM25-only）即可断开 Qdrant 通道；search 的 RRF 退化为 `Hybrid → BM25-only` 降级路径（`degraded=true`）。不涉及 schema/字段变化。
+
+---
 
 ### DEC-20261213-38 CI 新增 `onnx` 作业：下载并缓存 ONNX Runtime 1.17.3，实跑 `onnx_interim`
 

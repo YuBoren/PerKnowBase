@@ -20,10 +20,12 @@ mod bm25;
 mod model;
 mod ports;
 mod proc;
+mod qdrant;
 mod service;
 
 pub use bm25::TantivyIndex;
-pub use model::{field_names as bm25_field_names, Bm25Fields, Bm25Hit, JIEBA_TOKENIZER};
+pub use model::{field_names as bm25_field_names, Bm25Fields, Bm25Hit, VectorHit, JIEBA_TOKENIZER};
 pub use ports::IndexService;
 pub use proc::{QdrantProcess, RuntimeInfo};
-pub use service::{Bm25Searcher, IndexStore, SharedIndex};
+pub use qdrant::collection_name;
+pub use service::{Bm25Searcher, IndexStore, SharedIndex, VectorSearcher};

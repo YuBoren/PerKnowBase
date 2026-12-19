@@ -4,7 +4,9 @@
 //! 供 `SearchService` 与测试复用。改动签名必须走契约变更（0.1.x）。
 
 use async_trait::async_trait;
-use perknow_contracts::{AppResult, SearchRequest, SearchResult, SummaryResponse};
+use perknow_contracts::{
+    AppResult, PromptPackage, SearchMode, SearchRequest, SearchResult, SummaryResponse,
+};
 use perknow_core::CancelToken;
 
 /// 检索服务：三模式的编排入口。
@@ -21,14 +23,21 @@ pub trait SearchService: Send + Sync {
         cancel: CancelToken,
     ) -> AppResult<SummaryResponse>;
     /// 测试模式：检索 → PromptBuilder → `PromptPackage`；**不调 LLM**。
-    async fn build_prompt(&self, req: SearchRequest)
-        -> AppResult<perknow_contracts::PromptPackage>;
+    async fn build_prompt(&self, req: SearchRequest) -> AppResult<PromptPackage>;
     /// 取消进行中的检索请求（幂等）；未知/已完成 id 返回 `Ok`。
     async fn cancel(&self, request_id: &str) -> AppResult<()>;
 }
 
 /// 纯检索：BM25 + Vector + RRF，返回带 `index_version` 的结果；不写历史、不发事件。
+#[async_trait]
 pub trait Retriever: Send + Sync {
     /// 执行一次检索。
-    fn retrieve(&self, req: &SearchRequest) -> AppResult<SearchResult>;
+    async fn retrieve(&self, req: &SearchRequest) -> AppResult<SearchResult>;
+}
+
+/// 提示词构造：纯函数——按 `mode` 拼上下文与指令；超预算时截断并置 `truncated=true`；
+/// 不调 LLM、不读写库。
+pub trait PromptBuilder: Send + Sync {
+    /// 由检索结果构造 `PromptPackage`。
+    fn build(&self, r: &SearchResult, mode: SearchMode) -> AppResult<PromptPackage>;
 }

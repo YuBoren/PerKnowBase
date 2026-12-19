@@ -24,7 +24,7 @@ use perknow_core::{
     io_error, new_kb_id, new_op_id, now_ms, now_rfc3339_ms, to_rfc3339_ms, CancelToken, EventSink,
 };
 use perknow_index::IndexService;
-use perknow_pipeline::{Chunker, DocumentParser};
+use perknow_pipeline::{Chunker, DocumentParser, Embedder};
 use perknow_settings::{default_kb_settings, SettingsService, APP_VERSION};
 use perknow_storage::{AppRepo, MetadataRepo, SqliteKbRepo};
 
@@ -73,6 +73,8 @@ pub struct IngestDeps {
     pub chunker: Arc<dyn Chunker>,
     /// 索引服务（B）。
     pub index: Arc<dyn IndexService>,
+    /// 嵌入器（W2-B4）：`None` 时入库只建 BM25（明确降级）。
+    pub embedder: Option<Arc<dyn Embedder>>,
 }
 
 /// 在途操作（供 `kb_list.in_flight_op` 与 `kb_cancel_op` 使用）。
@@ -146,7 +148,23 @@ impl KbServiceImpl {
             parser,
             chunker,
             index,
+            embedder: None,
         }));
+        self
+    }
+
+    /// 装配嵌入器（W2-B4）：入库时算向量写 Qdrant；不装配则 `vector=[]` 只建 BM25。
+    ///
+    /// 必须在 [`Self::with_ingest`] 之后调用。
+    pub fn with_embedder(mut self, embedder: Arc<dyn Embedder>) -> Self {
+        if let Some(deps) = self.ingest.as_ref() {
+            self.ingest = Some(Arc::new(IngestDeps {
+                parser: deps.parser.clone(),
+                chunker: deps.chunker.clone(),
+                index: deps.index.clone(),
+                embedder: Some(embedder),
+            }));
+        }
         self
     }
 
@@ -338,6 +356,7 @@ impl KnowledgeBaseService for KbServiceImpl {
                                 deps.parser.as_ref(),
                                 deps.chunker.as_ref(),
                                 deps.index.as_ref(),
+                                deps.embedder.as_deref(),
                                 &worker_cancel,
                                 &ingest_progress,
                             )) {
@@ -657,6 +676,7 @@ impl KnowledgeBaseService for KbServiceImpl {
                                 deps.parser.as_ref(),
                                 deps.chunker.as_ref(),
                                 deps.index.as_ref(),
+                                deps.embedder.as_deref(),
                                 &worker_cancel,
                                 &ingest_progress,
                             )) {

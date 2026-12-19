@@ -1,35 +1,79 @@
-//! `search_*` 命令（W1 只注册 `search_minimal`；summary/test 在 W3）。
+//! `search_*` 命令（W2：minimal / summary / test / cancel 全注册）。
 //!
-//! 命令层只做：取当前打开的库 → 取该库的 `MetadataRepo` 与共享 BM25 索引 →
+//! 命令层只做：取当前打开的库 → 取该库的 `MetadataRepo` 与共享索引 →
 //! 调 `SearchService`（BAN-06：不解析、不拼 prompt、不碰索引实现）。
 
-use std::sync::Arc;
-
-use perknow_contracts::{AppError, AppResult, ErrorCode, SearchRequest, SearchResult};
+use perknow_contracts::{
+    AppError, AppResult, ErrorCode, PromptPackage, SearchRequest, SearchResult, SummaryResponse,
+};
 use perknow_core::CancelToken;
-use perknow_index::Bm25Searcher;
 use perknow_search::{SearchService, SearchServiceImpl};
+use perknow_storage::SqliteKbRepo;
 use tauri::State;
 
+use crate::dto::search::SearchCancelPayload;
 use crate::services::Services;
 
-/// 极简模式检索（W1：BM25 单路）。
+/// 极简模式检索（W2：BM25 + 向量 + RRF；向量通道缺失时自动降级）。
 #[tauri::command]
 pub async fn search_minimal(
     payload: SearchRequest,
     services: State<'_, Services>,
 ) -> AppResult<SearchResult> {
+    ensure_open_kb(&payload.kb_id, &services)?;
+    let search = build_service(&services)?;
+    search.search(payload, CancelToken::new()).await
+}
+
+/// 总结模式检索（W2：无 LLM 网关时按契约降级返回拼接上下文）。
+#[tauri::command]
+pub async fn search_summary(
+    payload: SearchRequest,
+    services: State<'_, Services>,
+) -> AppResult<SummaryResponse> {
+    ensure_open_kb(&payload.kb_id, &services)?;
+    let search = build_service(&services)?;
+    search.summarize(payload, CancelToken::new()).await
+}
+
+/// 测试模式：返回可直接复制的增强提示词，不调 LLM。
+#[tauri::command]
+pub async fn search_test(
+    payload: SearchRequest,
+    services: State<'_, Services>,
+) -> AppResult<PromptPackage> {
+    ensure_open_kb(&payload.kb_id, &services)?;
+    let search = build_service(&services)?;
+    search.build_prompt(payload).await
+}
+
+/// 取消进行中的检索（幂等；未知/已完成 id 返回 `Ok`）。
+#[tauri::command]
+pub async fn search_cancel(
+    payload: SearchCancelPayload,
+    services: State<'_, Services>,
+) -> AppResult<()> {
+    services.search_cancels.cancel(&payload.request_id);
+    Ok(())
+}
+
+fn build_service(services: &State<'_, Services>) -> AppResult<SearchServiceImpl<SqliteKbRepo>> {
+    let repo = services.kb.current_repo().ok_or_else(no_open_kb)?;
+    Ok(
+        SearchServiceImpl::with_vector(repo, services.index.clone(), services.embedder.clone())
+            .with_cancels(services.search_cancels.clone()),
+    )
+}
+
+fn ensure_open_kb(kb_id: &str, services: &State<'_, Services>) -> AppResult<()> {
     let current = services.kb.current().ok_or_else(no_open_kb)?;
-    if current.kb_id != payload.kb_id {
+    if current.kb_id != kb_id {
         return Err(AppError::new(
             ErrorCode::KbNotFound,
             "requested knowledge base is not the one currently open",
         ));
     }
-    let repo = services.kb.current_repo().ok_or_else(no_open_kb)?;
-    let index: Arc<dyn Bm25Searcher> = services.index.clone();
-    let search = SearchServiceImpl::new(repo, index);
-    search.search(payload, CancelToken::new()).await
+    Ok(())
 }
 
 /// 未打开任何库时的统一错误（契约没有 `KB_NOT_OPEN`，用 `KB_NOT_FOUND`）。

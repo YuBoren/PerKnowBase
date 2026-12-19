@@ -21,3 +21,7 @@ serde_json = { workspace = true }
 # 版本组合见 DEC-20261208-32：tantivy 0.26.x 的 tokenizer-api 与 tantivy-jieba 0.21 对齐
 tantivy = "0.26"
 tantivy-jieba = "0.21"
+
+[dev-dependencies]
+# 仅本机集成测试用（测试文件不入库）；tokio 已在 workspace 依赖中
+tokio = { workspace = true }

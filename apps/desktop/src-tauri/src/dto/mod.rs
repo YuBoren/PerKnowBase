@@ -5,4 +5,5 @@
 //! 命令专用的“载荷外壳”（如 `{kb_id}`、`{kb_id, patch}`），避免出现两套字段。
 
 pub mod kb;
+pub mod search;
 pub mod settings;
