@@ -85,7 +85,7 @@ W2（BM25+向量+RRF 混合检索、手动增量同步、文件系统命令、�
 
 ## 5. 阻塞与待决
 
-> 已实现或已形成约定的运行事项（Qdrant/ONNX 可选依赖与降级、低完整性启动、E2E、W3 依赖许可、导出索引快照、W2 语义兜底）统一见 [`AGENTS.md`](AGENTS.md) §11，执行要点摘要见 §6；真实语义模型作为 W3-B5 进入 §3 看板。本节只保留真正未解决的阻塞。
+> 已实现或已形成约定的运行事项统一见 [`AGENTS.md`](AGENTS.md) §11，执行要点摘要见 §6。
 
 - **sidecar round-trip 本机失败**：Windows 长临时路径下 `cargo test -p perknow-pipeline --test sidecar_roundtrip` 仍失败（2026-12-19 复测：`parse failed: INTERNAL: sidecar 内部异常`；sidecar 直接调用同参数可成功）；CI Linux 该集成测试为必过项。需 C 复现并判断是缩短临时路径还是调整 sidecar 参数/工作目录传递；修复前本机以 CI 结果为准。
 
@@ -96,13 +96,12 @@ W2（BM25+向量+RRF 混合检索、手动增量同步、文件系统命令、�
 - 普通模式启动用 `powershell -ExecutionPolicy Bypass -File scripts/run-desktop.ps1`；不要直接 `cargo run`（仓库低完整性标签使进程为 Low IL，AppData 与 `ShellExecuteW` 会被拒）。
 - 完整混合检索需确认 `<app_data>/qdrant/bin/qdrant(.exe)` 存在；缺失时自动 BM25-only 属预期降级。ONNX 运行库缺失自动退回 `HashingEmbedder`（不是语义模型）。
 - W2 导出包不含索引快照（W3-A3）；语义召回目前只是词形/小概念表兜底（真实模型见 W3-B5）；新依赖按 BAN-20 先 DEC + `LICENSES/`。
-- 当前唯一未解决的本机阻塞是 sidecar round-trip，见 §5；CI Linux 该测试必过。
 
 **新会话阅读顺序**：`AGENTS.md` §1 → 本文件 → `decisions.md` §3 索引 → 与任务相关的契约/代码。
 
 **更新规则**：
 
-1. 只写未完成/进行中；完成的条目删除，不在此保留历史。
+1. 同一阶段内保留 完成 状态（便于对照进度）；阶段收尾时把本阶段完成项汇总后删除，替换为下一阶段任务，保证同一阶段看板分工一致。
 2. 每条任务一行，写“做什么 + 完成判据”，不转载契约或评审编号。
 3. 影响他人的取舍写 `decisions.md`，本文件只留一句“见 DEC-xxx”。
 4. 阻塞写清“缺什么、谁解、下一步”；新增根文件/目录同步更新 `docs/project-structure.md`（`AGENTS.md` §4.3）。
