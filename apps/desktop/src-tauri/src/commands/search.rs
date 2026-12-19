@@ -59,10 +59,13 @@ pub async fn search_cancel(
 
 fn build_service(services: &State<'_, Services>) -> AppResult<SearchServiceImpl<SqliteKbRepo>> {
     let repo = services.kb.current_repo().ok_or_else(no_open_kb)?;
-    Ok(
+    let service =
         SearchServiceImpl::with_vector(repo, services.index.clone(), services.embedder.clone())
-            .with_cancels(services.search_cancels.clone()),
-    )
+            .with_cancels(services.search_cancels.clone());
+    Ok(match services.llm.as_ref() {
+        Some(gateway) => service.with_llm(gateway.clone(), services.llm_cfg.clone()),
+        None => service,
+    })
 }
 
 fn ensure_open_kb(kb_id: &str, services: &State<'_, Services>) -> AppResult<()> {

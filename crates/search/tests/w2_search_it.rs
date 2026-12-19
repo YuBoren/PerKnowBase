@@ -1,6 +1,7 @@
-//! 集成测试（本机专用，不入库）：W2-B2 混合检索 + RRF、W2-B3 提示词/降级总结、B4 查询嵌入。
+//! 集成测试：W2 混合检索 + RRF、提示词/降级总结、查询嵌入，以及 W3 真实 LLM 总结。
 //!
-//! 混合检索用例需要真 Qdrant 二进制并设 `PKE_QDRANT_BIN`；其余用例不依赖 Qdrant。
+//! - 真 Qdrant 用例：设 `PKE_QDRANT_BIN`，否则打印 `[skip]` 跳过；
+//! - 真 LLM 用例：设 `PKE_LLM_BASE_URL` / `PKE_LLM_MODEL` / `PKE_LLM_API_KEY`，否则跳过（密钥不入库）。
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -414,6 +415,277 @@ async fn mode_and_cancel_contract() {
         .await
         .expect_err("cancelled");
     assert_eq!(error.code, perknow_contracts::ErrorCode::SearchCancelled);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ===================== W3：总结模式接 LLM 网关 =====================
+
+use perknow_contracts::LlmProbeResult;
+use perknow_llm::LlmGateway;
+
+struct FakeGateway {
+    reply: Result<String, perknow_contracts::ErrorCode>,
+    model: String,
+}
+
+#[async_trait::async_trait]
+impl LlmGateway for FakeGateway {
+    async fn complete(
+        &self,
+        _req: perknow_contracts::LlmRequest,
+    ) -> perknow_contracts::AppResult<perknow_contracts::LlmResponse> {
+        match &self.reply {
+            Ok(content) => Ok(perknow_contracts::LlmResponse {
+                model: self.model.clone(),
+                content: content.clone(),
+                usage: Some(perknow_contracts::Usage {
+                    prompt_tokens: 11,
+                    completion_tokens: 7,
+                    total_tokens: 18,
+                }),
+                finish_reason: perknow_contracts::FinishReason::Stop,
+                elapsed_ms: 5,
+            }),
+            Err(code) => Err(perknow_contracts::AppError::new(
+                *code,
+                "fake gateway failure",
+            )),
+        }
+    }
+
+    async fn probe(
+        &self,
+        cfg: &perknow_contracts::LlmCfg,
+    ) -> perknow_contracts::AppResult<LlmProbeResult> {
+        Ok(LlmProbeResult {
+            ok: true,
+            model: Some(cfg.model.clone()),
+            latency_ms: 1,
+            error: None,
+        })
+    }
+}
+
+fn llm_cfg(model: &str) -> perknow_contracts::LlmCfg {
+    perknow_contracts::LlmCfg {
+        provider: perknow_contracts::LlmProvider::OpenAiCompat,
+        base_url: "http://127.0.0.1:1".to_owned(),
+        model: model.to_owned(),
+        timeout_ms: 5_000,
+        max_tokens: Some(256),
+        has_key: true,
+    }
+}
+
+async fn seed_bm25(dir: &Path) -> (Arc<SqliteKbRepo>, Arc<IndexStore>) {
+    let repo = seed_repo(dir);
+    let chunks = [
+        chunk(
+            &c1(),
+            "file-1",
+            0,
+            "硅的折射率约为 3.5，这是半导体工艺里最常被引用的一条数据。",
+        ),
+        chunk(&c2(), "file-2", 1, "本周笔记：BM25 与向量检索的取舍。"),
+    ];
+    repo.chunk_replace_file(KB, "file-1", &chunks[0..1])
+        .expect("chunks1");
+    repo.chunk_replace_file(KB, "file-2", &chunks[1..2])
+        .expect("chunks2");
+    let store = Arc::new(IndexStore::bm25_only(dir.join("tantivy")));
+    store
+        .upsert(
+            KB,
+            &[
+                index_item(&chunks[0], "optics/silicon.md", Vec::new()),
+                index_item(&chunks[1], "notes/weekly.md", Vec::new()),
+            ],
+        )
+        .await
+        .expect("upsert");
+    (repo, store)
+}
+
+fn summary_service(
+    repo: Arc<SqliteKbRepo>,
+    store: Arc<IndexStore>,
+    gateway: Arc<dyn LlmGateway>,
+    cfg: perknow_contracts::LlmCfg,
+) -> SearchServiceImpl<SqliteKbRepo> {
+    let embedder: Arc<dyn Embedder> = Arc::new(HashingEmbedder::default_768().expect("embedder"));
+    SearchServiceImpl::with_vector(repo, store, embedder).with_llm(gateway, cfg)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn summary_uses_gateway_and_validates_citations() {
+    let dir = temp_dir("summary-llm");
+    let (repo, store) = seed_bm25(&dir).await;
+    let service = summary_service(
+        repo,
+        store,
+        Arc::new(FakeGateway {
+            reply: Ok("根据资料，硅的折射率约为 3.5 [1]。".to_owned()),
+            model: "fake-model".to_owned(),
+        }),
+        llm_cfg("fake-model"),
+    );
+    let summary = service
+        .summarize(
+            request("折射率", SearchMode::Summary, HybridSpec::Bm25Only),
+            CancelToken::new(),
+        )
+        .await
+        .expect("summary");
+    assert!(
+        !summary.degraded,
+        "unexpected degrade: {:?} {:?}",
+        summary.degrade_reason, summary.warnings
+    );
+    assert_eq!(summary.model, "fake-model");
+    assert!(summary.answer.contains("[1]"));
+    assert_eq!(summary.citations.len(), 1);
+    assert_eq!(summary.citations[0].ref_no, 1);
+    assert_eq!(summary.citations[0].rel_path, "optics/silicon.md");
+    assert!(summary.citations[0]
+        .quote
+        .as_deref()
+        .unwrap_or("")
+        .contains("折射率"));
+    assert_eq!(summary.usage.map(|usage| usage.total_tokens), Some(18));
+    assert!(summary.warnings.is_empty());
+    assert!(summary.degrade_reason.is_none());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn summary_degrades_on_out_of_range_citation() {
+    let dir = temp_dir("summary-bad-cite");
+    let (repo, store) = seed_bm25(&dir).await;
+    let service = summary_service(
+        repo,
+        store,
+        Arc::new(FakeGateway {
+            reply: Ok("答案见 [9]".to_owned()),
+            model: "fake-model".to_owned(),
+        }),
+        llm_cfg("fake-model"),
+    );
+    let summary = service
+        .summarize(
+            request("折射率", SearchMode::Summary, HybridSpec::Bm25Only),
+            CancelToken::new(),
+        )
+        .await
+        .expect("summary degrades, not errors");
+    assert!(summary.degraded);
+    assert!(summary
+        .warnings
+        .iter()
+        .any(|warning| warning.code == "LLM_CITATIONS_INVALID"));
+    assert!(!summary.answer.is_empty());
+    assert!(!summary.citations.is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn summary_degrades_when_gateway_fails() {
+    let dir = temp_dir("summary-fail");
+    let (repo, store) = seed_bm25(&dir).await;
+    let service = summary_service(
+        repo,
+        store,
+        Arc::new(FakeGateway {
+            reply: Err(perknow_contracts::ErrorCode::LlmTimeout),
+            model: "fake-model".to_owned(),
+        }),
+        llm_cfg("fake-model"),
+    );
+    let summary = service
+        .summarize(
+            request("折射率", SearchMode::Summary, HybridSpec::Bm25Only),
+            CancelToken::new(),
+        )
+        .await
+        .expect("summary degrades, not errors");
+    assert!(summary.degraded);
+    assert!(summary.warnings.iter().any(
+        |warning| warning.code == "LLM_CALL_FAILED" && warning.message.contains("LLM_TIMEOUT")
+    ));
+    assert!(summary
+        .degrade_reason
+        .as_deref()
+        .unwrap_or("")
+        .contains("LLM_TIMEOUT"));
+    assert!(!summary.answer.is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 真实 DeepSeek API 驱动的总结模式（本机设 `PKE_LLM_*` 时运行，否则跳过）。
+#[tokio::test(flavor = "current_thread")]
+async fn summary_with_real_deepseek() {
+    let base = std::env::var("PKE_LLM_BASE_URL")
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    let model = std::env::var("PKE_LLM_MODEL")
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    let key = std::env::var("PKE_LLM_API_KEY")
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    if base.is_empty() || model.is_empty() || key.is_empty() {
+        eprintln!("[skip] PKE_LLM_* not set");
+        return;
+    }
+    let dir = temp_dir("summary-real");
+    let (repo, store) = seed_bm25(&dir).await;
+    let mut cfg = llm_cfg(&model);
+    cfg.base_url = base;
+    cfg.timeout_ms = 60_000;
+    let gateway: Arc<dyn LlmGateway> =
+        Arc::new(perknow_llm::OpenAiCompatGateway::new(&cfg, key).expect("real gateway"));
+    let service = summary_service(repo, store, gateway, cfg);
+
+    let summary = service
+        .summarize(
+            request("折射率", SearchMode::Summary, HybridSpec::Bm25Only),
+            CancelToken::new(),
+        )
+        .await
+        .expect("real summary");
+    assert!(
+        !summary.degraded,
+        "real LLM degraded: {:?} {:?}",
+        summary.degrade_reason, summary.warnings
+    );
+    assert!(!summary.answer.trim().is_empty());
+    assert!(!summary.citations.is_empty());
+    assert!(summary
+        .citations
+        .iter()
+        .any(|citation| citation.ref_no == 1 && citation.rel_path == "optics/silicon.md"));
+    // DeepSeek 服务端可能返回映射后的模型名（实测 deepseek-chat -> deepseek-flash），只要求非空。
+    assert!(!summary.model.is_empty());
+    assert!(summary.usage.is_some());
+    println!(
+        "[real-summary] model={} degraded={} citations={} usage={:?} elapsed_ms={} answer_chars={}",
+        summary.model,
+        summary.degraded,
+        summary.citations.len(),
+        summary.usage,
+        summary.elapsed_ms,
+        summary.answer.chars().count()
+    );
+    println!(
+        "[real-summary] answer={}",
+        summary.answer.chars().take(120).collect::<String>()
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }

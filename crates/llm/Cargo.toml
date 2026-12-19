@@ -13,4 +13,11 @@ repository.workspace = true
 
 [dependencies]
 perknow-contracts = { workspace = true }
-perknow-core = { workspace = true }
+async-trait = { workspace = true }
+# 退避重试的异步定时（workspace 已有 tokio，features: sync/time/macros/rt）
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+# OpenAI 兼容 HTTP 客户端（DEC-20261219-40 / BAN-20）；只用 rustls，不依赖系统 OpenSSL。
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+

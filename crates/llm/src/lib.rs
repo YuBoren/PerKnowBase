@@ -1,14 +1,21 @@
-//! perknow-llm（L2）— OpenAI 兼容客户端、超时/重试/降级、Prompt 渲染工具。。
+//! # perknow-llm（L2，owner：B）
 //!
-//! Phase-0 状态：**空壳**。只有文档注释，没有实现（AGENTS.md §5：第 0 周不写业务实现）。
-//!
-//! # 契约
-//!
-//! - `contracts/interface-contracts.md` §3.8
-//! - `contracts/data-model.md` §2.9
+//! OpenAI 兼容 LLM 网关（`contracts/interface-contracts.md` §3.8）：
+//! - [`LlmGateway`]：`complete`（单次补全，含超时与退避重试）与 `probe`（连通性探测）；
+//! - [`OpenAiCompatGateway`]：DeepSeek / OpenAI / 本地 Ollama 等兼容 `/chat/completions` 的服务。
 //!
 //! # 边界
 //!
-//! - 允许依赖：`perknow-contracts`、`perknow-core`
-//! - 禁止：`tauri`、`rusqlite`、`qdrant-client`、`tantivy`、任一 L3
-//! - 公共 API 只从本文件 `pub use`（BAN-09）；错误统一 `perknow_contracts::AppError`。
+//! - 允许依赖：`perknow-contracts`、`perknow-core`；外部仅 `reqwest`（rustls）、`serde_json`。
+//! - 禁止：`tauri`、`rusqlite`、`qdrant-client`、`tantivy`、任一 L3。
+//! - 密钥只经构造函数注入，不进入 `LlmCfg`/`LlmRequest`/`LlmResponse`、日志或错误文本（BAN-16）。
+//! - 公共 API 只从本文件 `pub use`（BAN-09）。
+
+#![deny(unsafe_code)]
+#![warn(rust_2018_idioms)]
+
+mod gateway;
+mod openai;
+
+pub use gateway::LlmGateway;
+pub use openai::{OpenAiCompatGateway, MAX_ATTEMPTS};

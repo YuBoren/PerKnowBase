@@ -6,9 +6,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use perknow_contracts::{LlmCfg, LlmProvider};
 use perknow_core::EventSink;
 use perknow_index::{IndexService, IndexStore};
 use perknow_kb::KbServiceImpl;
+use perknow_llm::{LlmGateway, OpenAiCompatGateway};
 use perknow_pipeline::{
     Chunker, DocumentParser, Embedder, HashingEmbedder, OnnxEmbedder, ParserConfig,
     RecursiveChunker, SidecarConfig, SidecarParser,
@@ -86,6 +88,54 @@ fn build_embedder() -> Result<Arc<dyn Embedder>, String> {
     }
 }
 
+/// W3 开发期 LLM 装配：从本机环境变量读配置与密钥（不入库、不打印）。
+///
+/// 变量：`PKE_LLM_BASE_URL`（如 `https://api.deepseek.com`）、`PKE_LLM_MODEL`（如 `deepseek-chat`）、
+/// `PKE_LLM_API_KEY`、可选 `PKE_LLM_TIMEOUT_MS`。三者缺一回 `None`（总结模式按契约降级）。
+///
+/// A 的 `settings_set_llm_secret` 凭据库落地后，这里改为从密钥库读密钥、从 `AppSettings.llm` 读配置。
+fn build_llm() -> (Option<Arc<dyn LlmGateway>>, LlmCfg) {
+    let base_url = std::env::var("PKE_LLM_BASE_URL")
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .unwrap_or_default();
+    let model = std::env::var("PKE_LLM_MODEL")
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .unwrap_or_default();
+    let api_key = std::env::var("PKE_LLM_API_KEY")
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .unwrap_or_default();
+    let timeout_ms = std::env::var("PKE_LLM_TIMEOUT_MS")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(60_000);
+    let mut cfg = LlmCfg {
+        provider: LlmProvider::OpenAiCompat,
+        base_url,
+        model,
+        timeout_ms,
+        max_tokens: None,
+        has_key: !api_key.is_empty(),
+    };
+    if cfg.base_url.is_empty() || cfg.model.is_empty() || api_key.is_empty() {
+        if !api_key.is_empty() || !cfg.base_url.is_empty() {
+            eprintln!("[llm] incomplete PKE_LLM_* env config; gateway disabled (summary degrades)");
+        }
+        return (None, cfg);
+    }
+    match OpenAiCompatGateway::new(&cfg, api_key) {
+        Ok(gateway) => (Some(Arc::new(gateway)), cfg),
+        Err(error) => {
+            eprintln!("[llm] gateway disabled: {}", error.code.as_str());
+            cfg.has_key = false;
+            (None, cfg)
+        }
+    }
+}
+
 /// 命令层共享的服务集合（由 `setup` 创建并 `manage` 进 Tauri）。
 pub struct Services {
     /// 知识库服务。
@@ -98,6 +148,10 @@ pub struct Services {
     pub embedder: Arc<dyn Embedder>,
     /// 在途检索请求的取消登记表（`search_cancel` 用）。
     pub search_cancels: Arc<SearchCancels>,
+    /// LLM 网关（W3；未配置 env 时为 `None`，总结模式按契约降级）。
+    pub llm: Option<Arc<dyn LlmGateway>>,
+    /// 当前 LLM 配置（不含密钥）。
+    pub llm_cfg: LlmCfg,
     /// 路径。
     pub paths: AppPaths,
 }
@@ -122,6 +176,7 @@ impl Services {
         let index = Arc::new(IndexStore::with_qdrant_if_installed(&paths.app_data));
         let embedder = build_embedder()?;
         let search_cancels = Arc::new(SearchCancels::new());
+        let (llm, llm_cfg) = build_llm();
         let parser: Arc<dyn DocumentParser> = Arc::new(SidecarParser::new(ParserConfig::new(
             sidecar_config(&paths),
             paths.storage_root.clone(),
@@ -144,6 +199,8 @@ impl Services {
             index,
             embedder,
             search_cancels,
+            llm,
+            llm_cfg,
             paths,
         })
     }

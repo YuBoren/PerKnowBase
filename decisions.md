@@ -70,6 +70,7 @@
 
 | 编号 | 标题 | 状态 | 影响 | 契约版本 |
 |---|---|---|---|---|
+| DEC-20261219-40 | W3-B 引入 `reqwest`（rustls）实现 OpenAI 兼容 `LlmGateway`，总结模式接真实 LLM（DeepSeek 实测） | Proposed | B、A、C、D | 0.1.2 |
 | DEC-20261219-39 | W2-B 检索与索引：手写 Qdrant HTTP REST 向量通道 + Hybrid/RRF + PromptBuilder 降级 | Proposed | B、A、C、D | 0.1.2 |
 | DEC-20261213-38 | CI 新增 `onnx` 作业：下载并缓存 ONNX Runtime 1.17.3，实跑 `onnx_interim` | Accepted | A、C、CI | — |
 | DEC-20261213-37 | W2 导入导出骨架：先不打包索引快照，回导后重建 BM25 | Accepted | A、B、C | 0.1.2 |
@@ -115,6 +116,36 @@
 
 ## 4. 决策详情（最新在上）
 
+
+### DEC-20261219-40 W3-B 引入 `reqwest`（rustls）实现 OpenAI 兼容 `LlmGateway`，总结模式接真实 LLM（DeepSeek 实测）
+
+- 日期：2026-12-19　决策者：B　状态：Proposed　契约版本：0.1.2（不改字段）
+- 影响：B（`crates/llm`、`crates/search`）、A（`LICENSES/` 的 reqwest 行、`settings_set_llm_secret` 凭据库、desktop 装配）、CI（新增 reqwest/rustls 依赖树）　通知：@A @C @D　确认：B 已提出，待 A 确认　关联：W3-B LLM 网关、`interface-contracts.md` §3.8、BAN-20、BAN-16、DEC-20261219-39
+
+**决策**：
+① `crates/llm` 引入 `reqwest = "0.12"`（`default-features=false, features=["json","rustls-tls"]`，不依赖系统 OpenSSL），**直接声明在 crate 内**，未改根 `Cargo.toml`；其余新增依赖仅 `tokio`/`serde_json`/`async-trait`。`LICENSES/THIRD-PARTY.md` §3 的 `reqwest` 行由 A 从「待确认」改为已确认（MIT/Apache-2.0）。
+② 实现 `OpenAiCompatGateway`（`LlmGateway`）：`POST {base_url}/chat/completions`（`stream=false`，请求超时按配置/请求，连接超时 10s）；最多 4 次尝试（1 次首调 + 至多 3 次退避 250/500/1000ms，封顶 2s）；错误映射 401/403→`LLM_AUTH_FAILED`（不重试）、429→`LLM_RATE_LIMITED`（重试）、408/504/超时→`LLM_TIMEOUT`（重试）、其余/解析失败→`LLM_RESPONSE_INVALID`；`probe` 走 `GET {base_url}/models` 不重试。密钥只存于网关私有字段（不实现 `Debug`），错误详情把密钥替换成 `[redacted]` 并截断 160 字，不进日志/事件/错误文本。
+③ `SearchServiceImpl::with_llm(gateway, cfg)`：`summarize` 走真实补全（system=`PromptBuilder.instructions`，user=`rendered_prompt` 去掉 instructions 前缀，temperature 0.2）；解析回答里的 `[n]` 并校验全部落在 `context_blocks` 范围内，组装 `citations`（quote ≤200 字）、`usage`、`model`；引用缺失/越界 → 契约降级（`LLM_CITATIONS_INVALID`）；网关失败 → 契约降级（`LLM_CALL_FAILED`，只写错误码）；未挂网关 → 原 `LLM_NOT_CONFIGURED` 降级不变。
+④ **开发期密钥注入**：装配层从本机环境变量读 `PKE_LLM_BASE_URL` / `PKE_LLM_MODEL` / `PKE_LLM_API_KEY`（可选 `PKE_LLM_TIMEOUT_MS`）构造网关；**不写库、不进仓库/日志**（本机文件 `E:/dev/llm.env`，已在仓库外）。A 的 `settings_set_llm_secret` + 凭据库落地后，改为从密钥库读密钥、从 `AppSettings.llm` 读配置，环境变量路径退回为开发兜底。
+⑤ 新增 `llm_probe` 命令（Owner B）：`{cfg?}` 用当前配置或覆盖项探测；未配置网关 → `LLM_NOT_CONFIGURED`；注册到 `commands/mod.rs`、`lib.rs`、`table.rs`（置 `Implemented`），并为 `perknow-desktop` 补 `perknow-llm` 依赖（白名单已允许）。
+
+**实测（本机真实 DeepSeek API，key 不入库）**：
+- `probe` → HTTP 200，latency ≈ 232ms，返回模型 `deepseek-chat`；
+- `complete` → `finish=stop`，usage `{16, 8, 24}`，耗时 ≈ 101ms；服务端返回模型名 **`deepseek-flash`**（DeepSeek 侧映射，请求 `deepseek-chat` 仍可用）；
+- `search_summary` 端到端（真实检索 + PromptBuilder + DeepSeek）→ `degraded=false`，`citations=1`（`[1]` 对应 `optics/silicon.md`），usage `{135, 12, 147}`，≈387ms，回答「硅的折射率约为 3.5 [1]。」；
+- 错误 key → `LLM_AUTH_FAILED`，错误文本不回显 key；
+- mock 覆盖：401 不重试、429 重试后成功、超时 4 次尝试后 `LLM_TIMEOUT`、非 JSON→`LLM_RESPONSE_INVALID`、服务端回显 key 被 `[redacted]`；CI 无 `PKE_LLM_*` 时真实用例自动 `[skip]`。
+
+**影响**：
+- [x] `crates/llm`（`gateway.rs`/`openai.rs`/`tests/llm_it.rs`）、`crates/search`（`service.rs` 总结 + `Cargo.toml`）、`apps/desktop`（`services.rs`、`commands/llm.rs`、`dto/llm.rs`、`commands/search.rs`、`mod.rs`、`table.rs`、`lib.rs`、`Cargo.toml`）
+- [ ] A：`LICENSES/THIRD-PARTY.md` §3 的 `reqwest` 行改为已确认（MIT/Apache-2.0）
+- [ ] A：`settings_set_llm_secret` 与凭据库落地后，装配层改为从密钥库读密钥、从 `AppSettings.llm` 读配置
+- [ ] A：如需要，把 `reqwest` 收拢进根 `[workspace.dependencies]`（本次未改根 `Cargo.toml`）
+- [ ] CI：首次编译新增 reqwest/rustls 依赖树（约 +1–2 分钟）；CI 不发外网请求
+
+**回滚**：移除 `crates/llm` 的 reqwest 实现、`search` 的 `with_llm` 接线与 desktop 网关装配，即回到「无网关 → 总结降级」的 W2 行为；契约字段不变。
+
+---
 
 ### DEC-20261219-39 W2-B 检索与索引：手写 Qdrant HTTP REST 向量通道 + Hybrid/RRF + PromptBuilder 降级
 

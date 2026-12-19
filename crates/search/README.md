@@ -1,6 +1,6 @@
 # perknow-search（L3）
 
-> owner：B　|　状态：W2 已落地混合检索（BM25+Vector+RRF）与提示词/降级总结；LLM 网关在 W3　|　契约：见下
+> owner：B　|　状态：W3：混合检索 + 真实 LLM 总结（`with_llm`）；历史写入待接　|　契约：见下
 
 ## 职责
 
@@ -18,7 +18,7 @@
 |---|---|
 | `SearchService::search` | 极简模式：BM25 + 向量（各 top50）→ 加权 RRF → 过滤/截断 → 取 `chunk.content` 补预览 → `SearchResult` |
 | 降级规则 | `Hybrid` 任一路不可用/失败 → 单路返回并置 `retrieval.degraded=true` + 警告（`VECTOR_CHANNEL_UNAVAILABLE`/`BM25_CHANNEL_UNAVAILABLE`）；`VectorOnly` 不可用 → `INDEX_UNAVAILABLE`，不偷偷用 BM25 顶替；`Bm25Only` 只走 BM25 |
-| `SearchService::summarize` | 检索 → `PromptBuilderImpl`；W3 的 `LlmGateway` 落地前走**契约降级**：`degraded=true` + 拼接上下文 + 原样引用 + `LLM_NOT_CONFIGURED` 警告 |
+| `SearchService::summarize` | 检索 → `PromptBuilderImpl` → `LlmGateway::complete` → 解析并校验 `[n]` 引用 → `SummaryResponse`（`degraded=false`，带 `citations`/`usage`/`model`）；网关缺失 → `LLM_NOT_CONFIGURED` 降级；调用失败 → `LLM_CALL_FAILED` 降级；引用缺失/越界 → `LLM_CITATIONS_INVALID` 降级 |
 | `SearchService::build_prompt` | 测试模式：返回 `PromptPackage`（`context_blocks`/`instructions`/`rendered_prompt`/`hit_refs`/`token_estimate`/`truncated`），不调 LLM |
 | `SearchService::cancel` | 通过共享 `SearchCancels` 登记表取消在途请求；未知/已完成 id 幂等 `Ok` |
 | 预览 | 按 `preview_chars`（80..=2000）截断，尽量从首个命中词开始；`include_preview=false` 返回空串（契约要求不得为 null） |

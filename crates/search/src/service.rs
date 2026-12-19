@@ -19,12 +19,14 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 use perknow_contracts::{
-    AppError, AppResult, ErrorCode, HybridSpec, PromptPackage, RetrievalStats, RetrieverScores,
-    SearchFilters, SearchHit, SearchMode, SearchOptions, SearchRequest, SearchResult, SearchScope,
-    SearchWarning, SummaryResponse, VectorQuery,
+    AppError, AppResult, Citation, ErrorCode, HybridSpec, LlmCfg, LlmMessage, LlmRequest, LlmRole,
+    PromptPackage, RetrievalStats, RetrieverScores, SearchFilters, SearchHit, SearchMode,
+    SearchOptions, SearchRequest, SearchResult, SearchScope, SearchWarning, SummaryResponse,
+    VectorQuery,
 };
 use perknow_core::CancelToken;
 use perknow_index::{Bm25Hit, Bm25Searcher, IndexStore, VectorHit, VectorSearcher};
+use perknow_llm::LlmGateway;
 use perknow_pipeline::Embedder;
 use perknow_storage::MetadataRepo;
 
@@ -101,6 +103,8 @@ pub struct SearchServiceImpl<R: MetadataRepo> {
     index: Arc<dyn Bm25Searcher>,
     /// 向量通道：`(searcher, embedder)`，两者都就绪才启用。
     vector: Option<(Arc<dyn VectorSearcher>, Arc<dyn Embedder>)>,
+    /// LLM 网关与配置；未挂载时总结模式按契约降级。
+    llm: Option<(Arc<dyn LlmGateway>, LlmCfg)>,
     cancels: Option<Arc<SearchCancels>>,
     prompt: PromptBuilderImpl,
 }
@@ -112,6 +116,7 @@ impl<R: MetadataRepo> SearchServiceImpl<R> {
             repo,
             index,
             vector: None,
+            llm: None,
             cancels: None,
             prompt: PromptBuilderImpl::default(),
         }
@@ -125,9 +130,16 @@ impl<R: MetadataRepo> SearchServiceImpl<R> {
             repo,
             index: bm25,
             vector: Some((vectors, embedder)),
+            llm: None,
             cancels: None,
             prompt: PromptBuilderImpl::default(),
         }
+    }
+
+    /// 挂上 LLM 网关与配置：`summarize` 走真实补全；未挂载时按契约降级。
+    pub fn with_llm(mut self, gateway: Arc<dyn LlmGateway>, cfg: LlmCfg) -> Self {
+        self.llm = Some((gateway, cfg));
+        self
     }
 
     /// 挂上在途请求登记表（由命令层共享同一个实例）。
@@ -574,12 +586,72 @@ impl<R: MetadataRepo> SearchService for SearchServiceImpl<R> {
         if cancel.is_cancelled() {
             return Err(cancelled());
         }
-        // 校验提示词可构造；W3 接入 LlmGateway 后在这里换成真实调用，当前走契约降级路径。
-        let _package = self.prompt.build(&result, SearchMode::Summary)?;
-        Ok(degraded_summary(
-            &result,
-            started.elapsed().as_millis() as u64,
-        ))
+        let package = self.prompt.build(&result, SearchMode::Summary)?;
+        let elapsed = || started.elapsed().as_millis() as u64;
+        let Some((gateway, cfg)) = self.llm.as_ref() else {
+            // 契约降级：未配置 LLM 网关 → 拼接上下文 + `LLM_NOT_CONFIGURED`。
+            return Ok(degraded_summary(&result, elapsed()));
+        };
+        if cancel.is_cancelled() {
+            return Err(cancelled());
+        }
+        // `rendered_prompt` 首部就是 instructions；系统消息已带 instructions，用户消息去掉重复段。
+        let user_prompt = package
+            .rendered_prompt
+            .strip_prefix(&package.instructions)
+            .unwrap_or(&package.rendered_prompt)
+            .trim_start()
+            .to_owned();
+        let request = LlmRequest {
+            model: cfg.model.clone(),
+            messages: vec![
+                LlmMessage {
+                    role: LlmRole::System,
+                    content: package.instructions.clone(),
+                },
+                LlmMessage {
+                    role: LlmRole::User,
+                    content: user_prompt,
+                },
+            ],
+            temperature: SUMMARY_TEMPERATURE,
+            max_tokens: cfg.max_tokens,
+            stream: false,
+            timeout_ms: cfg.timeout_ms,
+        };
+        let response = match gateway.complete(request).await {
+            Ok(response) => response,
+            Err(error) => {
+                // 契约降级：调用失败 → 拼接上下文，错误码进 warnings（不含密钥/正文）。
+                let mut degraded = degraded_summary(&result, elapsed());
+                degraded.degrade_reason = Some(format!(
+                    "LLM 调用失败（{}），已降级为拼接上下文",
+                    error.code.as_str()
+                ));
+                degraded.warnings = vec![SearchWarning {
+                    code: "LLM_CALL_FAILED".to_owned(),
+                    message: format!("llm call failed: {}", error.code.as_str()),
+                }];
+                return Ok(degraded);
+            }
+        };
+        if cancel.is_cancelled() {
+            return Err(cancelled());
+        }
+        match summary_from_answer(&result, &package, cfg, response, elapsed()) {
+            Some(summary) => Ok(summary),
+            None => {
+                let mut degraded = degraded_summary(&result, elapsed());
+                degraded.degrade_reason =
+                    Some("LLM 回答的 [n] 引用缺失或越界，已降级为拼接上下文".to_owned());
+                degraded.warnings = vec![SearchWarning {
+                    code: "LLM_CITATIONS_INVALID".to_owned(),
+                    message: "llm answer has missing or out-of-range [n] citations; returned concatenated context"
+                        .to_owned(),
+                }];
+                Ok(degraded)
+            }
+        }
     }
 
     async fn build_prompt(&self, req: SearchRequest) -> AppResult<PromptPackage> {
@@ -615,6 +687,89 @@ impl<R: MetadataRepo> SearchService for SearchServiceImpl<R> {
         // 未知/已完成 id 幂等返回 Ok（契约 §3.8）。
         Ok(())
     }
+}
+
+/// 总结模式温度（偏低，减少自由发挥）。
+const SUMMARY_TEMPERATURE: f32 = 0.2;
+
+/// 从 LLM 回答里解析 `[n]` 引用号（按首次出现顺序去重）。
+fn extract_refs(answer: &str) -> Vec<u32> {
+    let bytes = answer.as_bytes();
+    let mut refs = Vec::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'[' {
+            let mut end = index + 1;
+            while end < bytes.len() && bytes[end].is_ascii_digit() {
+                end += 1;
+            }
+            if end > index + 1 && end < bytes.len() && bytes[end] == b']' {
+                if let Ok(text) = std::str::from_utf8(&bytes[index + 1..end]) {
+                    if let Ok(value) = text.parse::<u32>() {
+                        if !refs.contains(&value) {
+                            refs.push(value);
+                        }
+                    }
+                }
+                index = end + 1;
+                continue;
+            }
+        }
+        index += 1;
+    }
+    refs
+}
+
+/// 校验 LLM 回答里的 `[n]` 引用并组装 `SummaryResponse`。
+///
+/// 引用缺失或越界一律返回 `None`（调用方降级为拼接上下文）；`quote` 截断到 200 字（契约 §2.8）。
+fn summary_from_answer(
+    result: &SearchResult,
+    package: &PromptPackage,
+    cfg: &LlmCfg,
+    response: perknow_contracts::LlmResponse,
+    elapsed_ms: u64,
+) -> Option<SummaryResponse> {
+    let refs = extract_refs(&response.content);
+    if refs.is_empty() {
+        return None;
+    }
+    let total_blocks = package.context_blocks.len() as u32;
+    let mut citations = Vec::with_capacity(refs.len());
+    for ref_no in refs {
+        if ref_no == 0 || ref_no > total_blocks {
+            return None;
+        }
+        let block = package
+            .context_blocks
+            .iter()
+            .find(|block| block.ref_no == ref_no)?;
+        let chunk_id = package.hit_refs.get((ref_no - 1) as usize)?;
+        let hit = result.hits.iter().find(|hit| &hit.chunk_id == chunk_id)?;
+        citations.push(Citation {
+            ref_no,
+            chunk_id: hit.chunk_id.clone(),
+            file_id: hit.file_id.clone(),
+            rel_path: hit.rel_path.clone(),
+            source_location: hit.source_location.clone(),
+            quote: Some(block.text.chars().take(200).collect()),
+        });
+    }
+    Some(SummaryResponse {
+        request_id: result.request_id.clone(),
+        answer: response.content.trim().to_owned(),
+        citations,
+        degraded: false,
+        degrade_reason: None,
+        usage: response.usage,
+        elapsed_ms,
+        model: if response.model.trim().is_empty() {
+            cfg.model.clone()
+        } else {
+            response.model
+        },
+        warnings: Vec::new(),
+    })
 }
 
 fn invalid(message: &'static str) -> AppError {

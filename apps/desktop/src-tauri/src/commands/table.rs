@@ -77,7 +77,7 @@ pub const COMMANDS: [CommandSpec; 39] = [
     spec("sync_trigger", Owner::C, Status::Pending),
     spec("sync_status", Owner::C, Status::Pending),
     spec("sync_set_interval", Owner::C, Status::Pending),
-    spec("llm_probe", Owner::B, Status::Pending),
+    spec("llm_probe", Owner::B, Status::Implemented),
     spec("app_info", Owner::A, Status::Implemented),
 ];
 
