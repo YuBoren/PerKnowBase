@@ -186,7 +186,7 @@ apps/desktop/
 
 规则：`commands/*.rs` 每个函数 ≤ 20 行；不允许出现循环、hash、解析、prompt 拼接；新增命令必须同步 `contracts/interface-contracts.md` §4 与生成 client。
 
-本地运行：普通模式推荐 `powershell -ExecutionPolicy Bypass -File scripts/run-desktop.ps1`（先 build UI 与桌面、复制 exe 到 `%LOCALAPPDATA%\PerKnowBase\PerKnowBase.exe` 以 Medium 完整性启动；仓库目录若带 Low Mandatory Level，直接 `cargo run` 的进程会是 Low IL，AppData 不可写且 ShellExecute 打开/定位返回 ACCESS_DENIED）。等价手动步骤：`pnpm --dir apps/ui build` → `cargo build -p perknow-desktop` → 复制 `target\debug\perknow-desktop.exe` 到普通目录后启动副本。`tauri.conf.json` 只配置 `frontendDist`（无 `devUrl`），直接加载 `apps/ui/dist`，不会去连 `localhost:1420`；改前端后需重新 build。若执行环境禁止写 `%APPDATA%`，debug 构建会把应用数据退回 `<cwd>/.tmp/appdata` 并打印 warning；也可显式设 `PERKNOW_APP_DATA`。WebView2 用户数据固定在 `<app_data>/webview2`，与 AppData 解耦。
+本地运行：普通模式用 `powershell -ExecutionPolicy Bypass -File scripts/run-desktop.ps1`；启动、低完整性与数据目录约定见 [`AGENTS.md`](../AGENTS.md) §11。`tauri.conf.json` 只配置 `frontendDist`（无 `devUrl`），直接加载 `apps/ui/dist`，不会去连 `localhost:1420`；改前端后需重新 build。
 
 ### 4.2 `apps/ui`（React 19 + TS，D 主）
 
@@ -291,6 +291,7 @@ tests/
 | `check-licenses.ps1` | 声明的依赖都已登记 `LICENSES/THIRD-PARTY.md` | A | 新增依赖时 |
 | `gen-types.ps1` / `.sh` | Rust→TS 类型与 command client 生成 | D（A 评审） | 改契约后 |
 | `dev.*` | 一键起 Tauri + Vite + sidecar（开发态） | D | 本地 |
+| `run-desktop.ps1` | 构建 UI/桌面，复制 exe 到普通目录并以 Medium 完整性启动（普通模式验收） | A | 本地普通模式 |
 
 **Phase-0 现状**：前五个脚本已可跑（用法与降级行为见 `scripts/README.md`）；`gen-types` 与 `dev` 由 D 在 Phase-1 提供。
 
@@ -348,18 +349,3 @@ CI 作业（`.github/workflows/ci.yml`）：`rust`（fmt+clippy+test）→ `cont
 | 命名 | Rust `snake_case` 模块/函数、`CamelCase` 类型；TS 组件 `PascalCase`、hooks `useXxx`；文件 `kebab-case` |
 | 禁止 | 在 `apps/ui` 里手写 IPC 类型；在 `crates/*` 里 `unwrap`；提交 `.env`/密钥/大样例 |
 | 依赖新增 | 先 `DEC` → 再 `LICENSES/` → 再 `Cargo.toml`/`package.json` |
-
-## 10. 运行约定与本机限制（非阻塞）
-
-以下事项已经实现或已形成约定，**不作为 W3 阻塞项**；W3 计划中的工作项见 [`STATUS.md`](../STATUS.md) §3，只有仍真正阻塞的事项留在 [`STATUS.md`](../STATUS.md) §5。
-
-| 项 | 约定 / 现状 | 归属 / 计划 |
-|---|---|---|
-| Qdrant 二进制 | W2 已支持手写 HTTP REST 向量通道；仅当 `<app_data>/qdrant/bin/qdrant(.exe)` 存在时启用，否则自动降级 BM25-only（界面/结果给出降级说明）。二进制不随仓库分发。 | 安装/打包集成留 W5（STATUS §4）；本机普通/管理员数据目录已分别放过二进制，仅作验收便利 |
-| ONNX Runtime | 本机缺运行库时 `OnnxEmbedder` 自动退回 `HashingEmbedder`（仍可跑通向量通道）；CI 的 `onnx` 作业下载并缓存 ONNX Runtime 1.17.3，实跑 `onnx_interim`。 | GitHub 分支保护把 `onnx` 设为 required check 需人工在仓库设置确认，已登记 W3-X2；其余见 DEC-20261211-34 / DEC-20261213-38 |
-| 本机 MSVC / 低完整性 / 前端加载 | dev profile 关闭第三方调试信息解决 cl D8050。仓库目录若带 `Low Mandatory Level`，直接 `cargo run` 的普通进程为 Low IL：AppData 不可写会退回 `<cwd>/.tmp/appdata`，进程内 `ShellExecuteW` 也会被拒（os error 5），仅管理员可用。普通模式用 [`scripts/run-desktop.ps1`](../scripts/run-desktop.ps1)：构建后复制 exe 到 `%LOCALAPPDATA%\PerKnowBase\PerKnowBase.exe`（Medium IL）启动，默认沿用 `.tmp\appdata` 数据。`cargo run`/构建产物直接加载 `apps/ui/dist`（改前端后先 build），但仍受低完整性影响；详见 §4.1 与 DEC-20261219-46。 | A/D 开发环境约定；不是产品权限缺陷 |
-| sidecar round-trip 本机限制 | Windows 长临时路径下 `cargo test -p perknow-pipeline --test sidecar_roundtrip` 失败（`parse failed: INTERNAL: sidecar 内部异常`；sidecar 直接调用同参数可成功）；CI Linux 该测试为必过项。 | 当前未解决、保留在 STATUS §5：C 复现并判断缩短临时路径或调整 sidecar 参数/工作目录传递；修复前本机以 CI 为准 |
-| E2E | 本机无 Chromium，E2E 未实跑；tests/e2e 已建（Playwright 配置 + 壳冒烟）。 | W5 前由 D 安装浏览器并跑通（STATUS §4 W5） |
-| W3 新依赖许可 | `reqwest`（B 的 LLM 网关）、`notify`（C 的 watcher）、`keyring`/加密库（A/D 密钥）等一律按 BAN-20：先写 DEC → 登记 `LICENSES/THIRD-PARTY.md` → 再改 `Cargo.toml`/`package.json`。MinerU 保持独立进程 + JSON-RPC，AGPL 边界不变。 | 全员流程约定；已写入 §9 与 `contracts/architecture-boundaries.md` BAN-20 |
-| W2 导出包与索引快照 | `kb_export` 暂只含 `kb.sqlite3` + `files/**`（+可选 cache），`manifest.index.tantivy=false`；回导后重建 BM25。属于已接受的阶段性约定（DEC-20261213-37），不是缺陷。 | 索引快照由 W3-A3 接入（STATUS §3） |
-| W2 语义检索兜底 | `EmbeddingGemma` 目前仅占位；本机无 ONNX Runtime 时用 `HashingEmbedder`（词面哈希），不是语义模型。`search::expand` 提供英文复数与小型双语概念表的确定性召回兜底（doctors↔doctor、apple↔苹果），**不是通用语义理解**。 | 真实多语种 embedding 接入与重建索引登记为 W3-B5（DEC-20261219-44） |

@@ -12,10 +12,10 @@
 | 契约版本 | `0.1.4` 已冻结（2026-12-19，W2 验收修复：内置文本预览 `fs_read_text`）；下一增量走 `0.1.5`，流程见 `contracts/README.md` §2/§3 |
 | 分支 | `ybr`（开发分支；`master` 稳定） |
 | 当前里程碑 | W3：LLM 总结/测试模式、历史服务、自动监听与引用跳转 |
-| 本地启动 | 普通模式用 `powershell -ExecutionPolicy Bypass -File scripts/run-desktop.ps1`；低完整性/数据目录约定见 [`docs/project-structure.md`](docs/project-structure.md) §4.1、§10 |
+| 本地启动 | 普通模式用 `powershell -ExecutionPolicy Bypass -File scripts/run-desktop.ps1`；约定见 [`AGENTS.md`](AGENTS.md) §11，执行要点见 §6 |
 | 更新日期 | 2026-12-19 |
 
-W2（BM25+向量+RRF 混合检索、手动增量同步、文件系统命令、多标签/预览/跳转）已完成并收尾：0.1.3 落地 `FileNode.is_dir`、`sync_task` 持久化、`kb::ingest` 目录节点与空任务终态修复；混合检索实测 `degraded=false`（`bm25_candidates=1`、`vector_candidates=2`）。**2026-12-19 验收修复（0.1.4）**：知识依据页目录树、默认混合检索请求、知识库页手动更新/刷新反馈、内置文本查看器按命中行高亮（不依赖管理员或系统默认应用）；`fs_read_text` 新增。**2026-12-19 浏览器操作补齐（DEC-20261219-43）**：文件夹行图标（导入文件/文件夹、删除、打开位置、刷新该文件夹）、拖拽移动、顶部“刷新”合并对账/打开知识库位置/导入；文件预览增加删除/打开位置/手动更新；引入 Tauri dialog 插件（仅 `dialog:allow-open`）；Windows 系统应用打开/定位改为进程内 `ShellExecuteW`（`windows-sys`；`open` 仅非 Windows），普通模式需以 Medium 完整性启动（见 §10）；窗口 `dragDropEnabled=false` 让目录树 HTML5 拖拽在管理员模式也可用；拖到文件=同级目录、拖到页面空白/边缘=根目录。
+W2（BM25+向量+RRF 混合检索、手动增量同步、文件系统命令、多标签/预览/跳转）已完成并收尾：0.1.3 落地 `FileNode.is_dir`、`sync_task` 持久化、`kb::ingest` 目录节点与空任务终态修复；混合检索实测 `degraded=false`（`bm25_candidates=1`、`vector_candidates=2`）。**2026-12-19 验收修复（0.1.4）**：知识依据页目录树、默认混合检索请求、知识库页手动更新/刷新反馈、内置文本查看器按命中行高亮（不依赖管理员或系统默认应用）；`fs_read_text` 新增。**2026-12-19 浏览器操作补齐（DEC-20261219-43）**：文件夹行图标（导入文件/文件夹、删除、打开位置、刷新该文件夹）、拖拽移动、顶部“刷新”合并对账/打开知识库位置/导入；文件预览增加删除/打开位置/手动更新；引入 Tauri dialog 插件（仅 `dialog:allow-open`）；Windows 系统应用打开/定位改为进程内 `ShellExecuteW`（`windows-sys`；`open` 仅非 Windows），普通模式需以 Medium 完整性启动（见 [`AGENTS.md`](AGENTS.md) §11）；窗口 `dragDropEnabled=false` 让目录树 HTML5 拖拽在管理员模式也可用；拖到文件=同级目录、拖到页面空白/边缘=根目录。
 
 ## 2. Phase-1 里程碑
 
@@ -85,11 +85,18 @@ W2（BM25+向量+RRF 混合检索、手动增量同步、文件系统命令、�
 
 ## 5. 阻塞与待决
 
-> 已实现或已形成约定的运行事项（Qdrant/ONNX 可选依赖与降级、低完整性启动、E2E、W3 依赖许可、导出索引快照、W2 语义兜底）统一见 [`docs/project-structure.md`](docs/project-structure.md) §10；真实语义模型作为 W3-B5 进入 §3 看板。本节只保留真正未解决的阻塞。
+> 已实现或已形成约定的运行事项（Qdrant/ONNX 可选依赖与降级、低完整性启动、E2E、W3 依赖许可、导出索引快照、W2 语义兜底）统一见 [`AGENTS.md`](AGENTS.md) §11，执行要点摘要见 §6；真实语义模型作为 W3-B5 进入 §3 看板。本节只保留真正未解决的阻塞。
 
 - **sidecar round-trip 本机失败**：Windows 长临时路径下 `cargo test -p perknow-pipeline --test sidecar_roundtrip` 仍失败（2026-12-19 复测：`parse failed: INTERNAL: sidecar 内部异常`；sidecar 直接调用同参数可成功）；CI Linux 该集成测试为必过项。需 C 复现并判断是缩短临时路径还是调整 sidecar 参数/工作目录传递；修复前本机以 CI 结果为准。
 
 ## 6. 交接约定
+
+**接手执行要点**（完整约定见 [`AGENTS.md`](AGENTS.md) §11）：
+
+- 普通模式启动用 `powershell -ExecutionPolicy Bypass -File scripts/run-desktop.ps1`；不要直接 `cargo run`（仓库低完整性标签使进程为 Low IL，AppData 与 `ShellExecuteW` 会被拒）。
+- 完整混合检索需确认 `<app_data>/qdrant/bin/qdrant(.exe)` 存在；缺失时自动 BM25-only 属预期降级。ONNX 运行库缺失自动退回 `HashingEmbedder`（不是语义模型）。
+- W2 导出包不含索引快照（W3-A3）；语义召回目前只是词形/小概念表兜底（真实模型见 W3-B5）；新依赖按 BAN-20 先 DEC + `LICENSES/`。
+- 当前唯一未解决的本机阻塞是 sidecar round-trip，见 §5；CI Linux 该测试必过。
 
 **新会话阅读顺序**：`AGENTS.md` §1 → 本文件 → `decisions.md` §3 索引 → 与任务相关的契约/代码。
 

@@ -159,7 +159,7 @@
 ### DEC-20261219-44 W2 验收续修：向量统计、删除级联、查询扩展与系统打开
 
 - 日期：2026-12-19　决策者：A　状态：Accepted　契约版本：—（0.1.4 实现修复，无接口变化）
-- 影响：A（`kb_service.list`、SQLite 连接）、B（`search` 查询扩展）、C（`sync::delete_node`、`fs::system`）、D（无 UI 变化）　通知：@B @C @D　确认：用户 W2 新问题清单　关联：`STATUS.md` §3（W3-B5）、`docs/project-structure.md` §10、`crates/search/src/expand.rs`
+- 影响：A（`kb_service.list`、SQLite 连接）、B（`search` 查询扩展）、C（`sync::delete_node`、`fs::system`）、D（无 UI 变化）　通知：@B @C @D　确认：用户 W2 新问题清单　关联：`STATUS.md` §3（W3-B5）、`AGENTS.md` §11、`crates/search/src/expand.rs`
 
 **决策**：
 ① `kb_list` 每次从各库 `kb_meta` 回读 `stats_files/chunks/vectors/failed`（不覆盖注册表缓存），避免同步/入库后界面长期显示“向量 0”。`stats_vectors` 为已解析且已索引文件对应的 chunk 数（无向量通道时是上界，UI 仅展示该估算）。
@@ -397,7 +397,7 @@
 - [x] `crates/pipeline/models/`（`text-projection-64-768.onnx` + 生成脚本 + 说明）
 - [x] `crates/pipeline/tests/onnx_interim.rs`（无运行库时打印 skip）
 - [ ] A：W5 打包 ONNX Runtime 动态库（版本 ≥1.17，许可 MIT）并设置 `ORT_DYLIB_PATH`/`PERKNOW_ORT_DYLIB`
-- [x] CI：`onnx` 作业下载并缓存 ONNX Runtime 1.17.3，实跑 `onnx_interim`（DEC-20261213-38；见 `docs/project-structure.md` §10）
+- [x] CI：`onnx` 作业下载并缓存 ONNX Runtime 1.17.3，实跑 `onnx_interim`（DEC-20261213-38；见 `AGENTS.md` §11）
 - [ ] C：W2 换语义模型（embeddinggemma-2-768 或更小模型）前补 DEC（体积、许可、量化方案）
 
 **回滚**：删除 `ort` 依赖与 `src/onnx.rs`（`lib.rs` 的 `mod onnx` 一并删）、模型目录与测试即可；`HashingEmbedder` 保持可用，`Cargo.lock` 回退到不含 ort 的版本。
