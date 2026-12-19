@@ -105,6 +105,7 @@ pub fn run() {
     }
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(state::AppState::default())
         .setup(|app| {
             // 事件出口只在这里构造一次：其他层拿 `Arc<dyn EventSink>`（BAN-05）。
@@ -162,6 +163,18 @@ pub fn run() {
             commands::settings::settings_update_kb,
             commands::settings::settings_export,
             commands::settings::settings_import,
+            commands::fs::fs_list_children,
+            commands::fs::fs_add_files,
+            commands::fs::fs_add_folder,
+            commands::fs::fs_remove,
+            commands::fs::fs_move,
+            commands::fs::fs_open,
+            commands::fs::fs_reveal,
+            commands::fs::fs_refresh,
+            commands::fs::fs_read_text,
+            commands::sync::sync_trigger,
+            commands::sync::sync_status,
+            commands::sync::sync_set_interval,
         ])
         .run(tauri::generate_context!())
         .expect("failed to run the PerKnowBase desktop shell");

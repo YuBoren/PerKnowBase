@@ -38,8 +38,8 @@ pub struct CommandSpec {
     pub status: Status,
 }
 
-/// 全部 39 条命令（顺序与契约表一致）。
-pub const COMMANDS: [CommandSpec; 39] = [
+/// 全部 40 条命令（顺序与契约表一致）。
+pub const COMMANDS: [CommandSpec; 40] = [
     spec("kb_list", Owner::A, Status::Implemented),
     spec("kb_create", Owner::A, Status::Implemented),
     spec("kb_open", Owner::A, Status::Implemented),
@@ -51,14 +51,15 @@ pub const COMMANDS: [CommandSpec; 39] = [
     spec("kb_merge", Owner::A, Status::Pending),
     spec("kb_rebuild", Owner::A, Status::Pending),
     spec("kb_cancel_op", Owner::A, Status::Implemented),
-    spec("fs_list_children", Owner::C, Status::Pending),
-    spec("fs_add_files", Owner::C, Status::Pending),
-    spec("fs_add_folder", Owner::C, Status::Pending),
-    spec("fs_remove", Owner::C, Status::Pending),
-    spec("fs_move", Owner::C, Status::Pending),
-    spec("fs_open", Owner::C, Status::Pending),
-    spec("fs_reveal", Owner::C, Status::Pending),
-    spec("fs_refresh", Owner::C, Status::Pending),
+    spec("fs_list_children", Owner::C, Status::Implemented),
+    spec("fs_add_files", Owner::C, Status::Implemented),
+    spec("fs_add_folder", Owner::C, Status::Implemented),
+    spec("fs_remove", Owner::C, Status::Implemented),
+    spec("fs_move", Owner::C, Status::Implemented),
+    spec("fs_open", Owner::C, Status::Implemented),
+    spec("fs_reveal", Owner::C, Status::Implemented),
+    spec("fs_refresh", Owner::C, Status::Implemented),
+    spec("fs_read_text", Owner::C, Status::Implemented),
     spec("search_minimal", Owner::B, Status::Implemented),
     spec("search_summary", Owner::B, Status::Implemented),
     spec("search_test", Owner::B, Status::Implemented),
@@ -74,9 +75,9 @@ pub const COMMANDS: [CommandSpec; 39] = [
     spec("settings_export", Owner::A, Status::Implemented),
     spec("settings_import", Owner::A, Status::Implemented),
     spec("settings_set_llm_secret", Owner::A, Status::Pending),
-    spec("sync_trigger", Owner::C, Status::Pending),
-    spec("sync_status", Owner::C, Status::Pending),
-    spec("sync_set_interval", Owner::C, Status::Pending),
+    spec("sync_trigger", Owner::C, Status::Implemented),
+    spec("sync_status", Owner::C, Status::Implemented),
+    spec("sync_set_interval", Owner::C, Status::Implemented),
     spec("llm_probe", Owner::B, Status::Implemented),
     spec("app_info", Owner::A, Status::Implemented),
 ];

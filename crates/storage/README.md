@@ -28,11 +28,10 @@ SQLite 连接与 PRAGMA、迁移执行与账本、`MetadataRepo`/`AppRepo` 端�
 | `app_repo` | `app_settings` 单行读写、`kb_registry` 列表/读取/upsert/状态/最近打开/删除 |
 | `kb_repo` | `kb_meta` 读写与 `index_version` 自增、`file_node` upsert/get/delete/children、`file_hash`、`chunk` 替换/读取、库级 `settings` 读写、`tx`；导入导出辅助：`checkpoint_wal`（WAL 打包）、`rekey`（导入换主键）、`reset_files`/`stats_refresh`（重建索引前后） |
 
-**尚未实现**（返回 `INTERNAL`，随调用方在 W2/W3 落地）：`sync_task_create/update`、`history_*`、
-`journal_append`、`merge_op_put`、`rebuild_state_put`。
+**尚未实现**（返回 `INTERNAL`，随 W3/W4 调用方落地）：`history_*`、`journal_append`、`merge_op_put`、`rebuild_state_put`。
+`sync_task_create/update` 已在 0.1.3 实现（INSERT/UPDATE 按契约）。migration 链：kb `0001_init` + `0002_file_is_dir`，`SCHEMA_VERSION=2`。
 
-**已知偏差**：`file_children` 目前按 `rel_path` 排序；契约要求的“目录在前、名称排序”需要 `FileNode.is_dir`，
-已登记为 `0.1.2` 候选（DEC-20261206-31）。
+**排序（0.1.3）**：`file_children` 按 `is_dir DESC, rel_path` 返回，目录在前、同组按相对路径稳定排序（DEC-20261206-31）。
 
 ## 测试
 

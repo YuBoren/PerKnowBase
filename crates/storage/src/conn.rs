@@ -21,15 +21,18 @@ pub fn open(path: &Path) -> AppResult<Connection> {
 pub fn open_readonly(path: &Path) -> AppResult<Connection> {
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|_| AppError::new(ErrorCode::PathNotFound, "database file is missing"))?;
-    conn.execute_batch("PRAGMA busy_timeout=5000;")
+    conn.execute_batch("PRAGMA busy_timeout=5000; PRAGMA temp_store=MEMORY;")
         .map_err(error::db)?;
     Ok(conn)
 }
 
-/// 写前设置：WAL + 外键 + 5s 忙等待。
+/// 写前设置：WAL + 外键 + 5s 忙等待 + 临时表/排序走内存
+/// （受限环境下系统 TEMP 不可写，级联删除排序会报 `unable to open database file`）。
 fn configure(conn: &Connection) -> AppResult<()> {
-    conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;")
-        .map_err(error::db)
+    conn.execute_batch(
+        "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA temp_store=MEMORY;",
+    )
+    .map_err(error::db)
 }
 
 /// 单事务执行闭包：闭包返回 `Err` 时整体回滚（`Transaction` drop 即回滚）。

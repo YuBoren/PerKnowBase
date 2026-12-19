@@ -34,6 +34,10 @@ name: string,
  */
 kind: FileKind, 
 /**
+ * 是否为目录节点（0.1.3 新增；旧库迁移后按 legacy 约定回填）。
+ */
+is_dir: boolean, 
+/**
  * 小写扩展名（不含点）；目录为 `null`。
  */
 ext: string | null, 

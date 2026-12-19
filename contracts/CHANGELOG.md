@@ -3,6 +3,20 @@
 > 记录 `contract_version` 变化；每次变更只在顶部新增一条（版本、日期、级别、影响面、DEC），不在此重述字段。
 > 版本号须与 `README.md` 顶部、`crates/contracts/src/version.rs`、生成的 `lib/tauri-api/version.ts` 一致。
 
+## [0.1.4] - 2026-12-19 - MINOR（W2 验收修复：内置文本预览）
+
+- `interface-contracts.md` §3.4/§4：新增 `FileSystemService::read_text` 与命令 `fs_read_text`（`{kb_id, rel_path, max_bytes?}` → `TextPreview{content,size,truncated}`），供前端内置查看器定位命中行（DEC-20261219-42）。
+- `data-model.md` §2.16 登记内部类型 `TextPreview`。
+- **无表结构/已有命令/事件变化**；命令数 39 → 40；`contract_version` 0.1.3 → 0.1.4，TS 重新生成命令 client/类型与 `version.ts`。
+
+## [0.1.3] - 2026-12-19 - MINOR（W2 收尾：`FileNode.is_dir` 与 W2 内部端口对齐）
+
+- `data-model.md` §2.2/§4.2：`FileNode` 与 `file_node` 新增 `is_dir`（JSON 缺省 false）；migration `kb/0002_file_is_dir.sql` 新增列并按 W2 目录约定回填旧库；`SCHEMA_VERSION` 1 → 2（DEC-20261206-31）。
+- `interface-contracts.md` §3.3：`file_children` 改为目录优先（`is_dir=true` 在前）、同组按 `rel_path` 排序。
+- `data-model.md` §2.16：登记 `VectorSearcher`/`VectorHit` 内部端口（DEC-20261219-39）；§3.7 的 W1 临时边界更新为 W2 装配说明（Qdrant 可选、BM25-only 降级）。
+- `sync_task` 持久化与 `kb::ingest` 目录节点/`parent_id` 属实现补齐，不新增字段。
+- **无命令、事件、表（除新增列）或 DTO 删除**；`contract_version` 0.1.2 → 0.1.3，TS 重新生成 `FileNode` 与 `version.ts`。
+
 ## [0.1.2] - 2026-12-12 - MINOR（W1 收尾：管线/索引端口与 sidecar 字段对齐）
 
 - `interface-contracts.md` §3.5：`Chunker::chunk` 增 `kb_id`；`Embedder` 改为 `embed_chunks`/`embed_image_chunks`/`embed_query`，返回 `EmbeddedChunk{record, vector}`（DEC-20261211-32）。

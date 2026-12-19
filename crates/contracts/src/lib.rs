@@ -54,6 +54,7 @@ pub use export::{
 pub use file::{
     AddFailure, AddResult, ChildPage, FileError, FileKind, FileNode, IndexStatus, MoveFailure,
     MoveOp, MoveResult, Page, ParseStatus, RemoveFailure, RemoveResult, SourceLocation,
+    TextPreview,
 };
 pub use history::{HistoryFilter, HistoryHit, HistoryPage, HistoryRecord};
 pub use ids::{ChunkId, CorrelationId, FileId, KbId, OpId, RequestId, Timestamp};

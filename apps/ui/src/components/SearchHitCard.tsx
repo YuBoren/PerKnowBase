@@ -1,21 +1,39 @@
 import { useState } from "react";
 
-import { useOpenAt } from "../features/search/use-open-at";
+import { TextPreviewModal } from "./TextPreviewModal";
+import { toAppError } from "../lib/errors";
+import { useAppStore } from "../lib/store/app-store";
+import { commands } from "../lib/tauri-api";
+import type { SearchHit, TextPreview } from "../lib/tauri-api";
 import { formatSourceLocation } from "../lib/format/format";
 import { highlightSegments } from "../lib/format/highlight";
-import type { SearchHit } from "../lib/tauri-api";
 import { t } from "../locales/zh-CN";
 
-/** 单条检索命中卡片：路径/定位可点击跳转，预览（带关键词高亮）+ 排名 + 来源类型。 */
+/** 单条检索命中卡片：点击先在内置查看器打开并定位到命中行；可再用系统应用打开。 */
 export function SearchHitCard({ hit }: { hit: SearchHit }) {
-  const openAt = useOpenAt();
+  const kbId = useAppStore((state) => state.kbId);
   const [openError, setOpenError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [preview, setPreview] = useState<TextPreview | null>(null);
 
   async function handleOpen() {
+    if (!kbId) {
+      setOpenError("KB_NOT_FOUND");
+      return;
+    }
     setOpenError(null);
-    const result = await openAt(hit);
-    if (!result.ok) {
-      setOpenError(result.code);
+    setLoading(true);
+    try {
+      const result = await commands.fs_read_text({
+        kb_id: kbId,
+        rel_path: hit.rel_path,
+        max_bytes: 512 * 1024,
+      });
+      setPreview(result);
+    } catch (error) {
+      setOpenError(toAppError(error).code);
+    } finally {
+      setLoading(false);
     }
   }
 
@@ -23,7 +41,7 @@ export function SearchHitCard({ hit }: { hit: SearchHit }) {
 
   return (
     <article className="hit-card">
-      <button type="button" className="hit-card__open" onClick={() => void handleOpen()}>
+      <button type="button" className="hit-card__open" onClick={() => void handleOpen()} disabled={loading}>
         <span className="hit-card__path">{hit.rel_path}</span>
         <span className="hit-card__loc">{formatSourceLocation(hit.source_location)}</span>
       </button>
@@ -31,7 +49,7 @@ export function SearchHitCard({ hit }: { hit: SearchHit }) {
         <p className="hit-card__warn">
           {openError === "PATH_NOT_FOUND"
             ? t("search.openFailedPathChanged")
-            : t("search.openFailed")}
+            : `${t("search.openFailed")} [${openError}]`}
         </p>
       ) : null}
       {hit.preview ? (
@@ -54,6 +72,14 @@ export function SearchHitCard({ hit }: { hit: SearchHit }) {
         <span>{hit.file_type}</span>
         <span>{hit.chunk_type}</span>
       </div>
+      {preview ? (
+        <TextPreviewModal
+          relPath={hit.rel_path}
+          preview={preview}
+          location={hit.source_location}
+          onClose={() => setPreview(null)}
+        />
+      ) : null}
     </article>
   );
 }

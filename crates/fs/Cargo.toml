@@ -14,3 +14,12 @@ repository.workspace = true
 [dependencies]
 perknow-contracts = { workspace = true }
 perknow-core = { workspace = true }
+perknow-storage = { workspace = true }
+async-trait = { workspace = true }
+open = "5"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Foundation"] }
+
+[dev-dependencies]
+tokio = { workspace = true }

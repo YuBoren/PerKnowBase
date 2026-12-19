@@ -1,13 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import {
-  buildMinimalSearchRequest,
-  DEFAULT_BM25_WEIGHT,
-  DEFAULT_PREVIEW_CHARS,
-  DEFAULT_RRF_K,
-  DEFAULT_TOP_K,
-  DEFAULT_VECTOR_WEIGHT,
-} from "./search-request";
+import { buildMinimalSearchRequest, DEFAULT_PREVIEW_CHARS, DEFAULT_TOP_K } from "./search-request";
 
 describe("buildMinimalSearchRequest", () => {
   it("builds a minimal hybrid request with fixed defaults", () => {
@@ -19,10 +12,9 @@ describe("buildMinimalSearchRequest", () => {
     expect(request.top_k).toBe(DEFAULT_TOP_K);
     expect(request.hybrid).toEqual({
       kind: "hybrid",
-      weights: { bm25: DEFAULT_BM25_WEIGHT, vector: DEFAULT_VECTOR_WEIGHT },
-      rrf_k: DEFAULT_RRF_K,
+      weights: { bm25: 0.5, vector: 0.5 },
+      rrf_k: 60,
     });
-    expect(DEFAULT_BM25_WEIGHT + DEFAULT_VECTOR_WEIGHT).toBeCloseTo(1);
     expect(request.filters).toBeNull();
     expect(request.tab_id).toBe("tab-1");
     expect(request.options).toEqual({ include_preview: true, preview_chars: DEFAULT_PREVIEW_CHARS });

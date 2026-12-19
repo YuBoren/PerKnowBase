@@ -21,16 +21,17 @@ use crate::migrations;
 use crate::ports::{HashRecord, MetadataRepo, RepoTx};
 use crate::wire;
 
-const FILE_COLUMNS: &str = "file_id, kb_id, parent_id, rel_path, name, kind, ext, size, mtime, \
+const FILE_COLUMNS: &str = "file_id, kb_id, parent_id, rel_path, name, kind, is_dir, ext, size, mtime, \
      content_hash, parse_status, index_status, error_code, error_message, metadata, created_at, updated_at";
 
 const FILE_UPSERT_SQL: &str = "INSERT INTO file_node \
-       (file_id, kb_id, parent_id, rel_path, name, kind, ext, size, mtime, content_hash, \
+       (file_id, kb_id, parent_id, rel_path, name, kind, is_dir, ext, size, mtime, content_hash, \
         parse_status, index_status, error_code, error_message, metadata, created_at, updated_at) \
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17) \
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18) \
      ON CONFLICT(file_id) DO UPDATE SET \
         parent_id = excluded.parent_id, rel_path = excluded.rel_path, name = excluded.name, \
-        kind = excluded.kind, ext = excluded.ext, size = excluded.size, mtime = excluded.mtime, \
+        kind = excluded.kind, is_dir = excluded.is_dir, ext = excluded.ext, \
+        size = excluded.size, mtime = excluded.mtime, \
         content_hash = excluded.content_hash, parse_status = excluded.parse_status, \
         index_status = excluded.index_status, error_code = excluded.error_code, \
         error_message = excluded.error_message, metadata = excluded.metadata, \
@@ -208,7 +209,8 @@ impl SqliteKbRepo {
                 "UPDATE kb_meta SET \
                    stats_files = (SELECT COUNT(*) FROM file_node WHERE kb_id = ?1), \
                    stats_chunks = (SELECT COUNT(*) FROM chunk WHERE kb_id = ?1), \
-                   stats_vectors = 0, \
+                   stats_vectors = (SELECT COUNT(*) FROM chunk c JOIN file_node f ON f.file_id = c.file_id \
+                                    WHERE c.kb_id = ?1 AND f.index_status = 'indexed' AND f.parse_status = 'parsed'), \
                    stats_failed = (SELECT COUNT(*) FROM file_node WHERE kb_id = ?1 \
                                    AND (parse_status = 'failed' OR index_status = 'failed')), \
                    updated_at = ?2 \
@@ -340,6 +342,7 @@ struct RawFile {
     rel_path: String,
     name: String,
     kind: String,
+    is_dir: i64,
     ext: Option<String>,
     size: i64,
     mtime: i64,
@@ -362,17 +365,18 @@ impl RawFile {
             rel_path: row.get(3)?,
             name: row.get(4)?,
             kind: row.get(5)?,
-            ext: row.get(6)?,
-            size: row.get(7)?,
-            mtime: row.get(8)?,
-            content_hash: row.get(9)?,
-            parse_status: row.get(10)?,
-            index_status: row.get(11)?,
-            error_code: row.get(12)?,
-            error_message: row.get(13)?,
-            metadata: row.get(14)?,
-            created_at: row.get(15)?,
-            updated_at: row.get(16)?,
+            is_dir: row.get(6)?,
+            ext: row.get(7)?,
+            size: row.get(8)?,
+            mtime: row.get(9)?,
+            content_hash: row.get(10)?,
+            parse_status: row.get(11)?,
+            index_status: row.get(12)?,
+            error_code: row.get(13)?,
+            error_message: row.get(14)?,
+            metadata: row.get(15)?,
+            created_at: row.get(16)?,
+            updated_at: row.get(17)?,
         })
     }
 
@@ -399,6 +403,7 @@ impl RawFile {
             rel_path: self.rel_path,
             name: self.name,
             kind: wire::enum_from_string(&self.kind)?,
+            is_dir: self.is_dir != 0,
             ext: self.ext,
             size: self.size.max(0) as u64,
             mtime: wire::ts(self.mtime),
@@ -565,6 +570,7 @@ impl MetadataRepo for SqliteKbRepo {
                         node.rel_path,
                         node.name,
                         kind,
+                        node.is_dir as i64,
                         node.ext,
                         node.size as i64,
                         wire::ts_ms(&node.mtime)?,
@@ -643,7 +649,7 @@ impl MetadataRepo for SqliteKbRepo {
             Some(parent_id) => {
                 let sql = format!(
                     "SELECT {FILE_COLUMNS} FROM file_node \
-                     WHERE kb_id = ?1 AND parent_id = ?2 ORDER BY rel_path LIMIT ?3 OFFSET ?4"
+                     WHERE kb_id = ?1 AND parent_id = ?2 ORDER BY is_dir DESC, rel_path LIMIT ?3 OFFSET ?4"
                 );
                 let mut statement = guard.prepare(&sql).map_err(error::db)?;
                 let rows = statement
@@ -659,7 +665,7 @@ impl MetadataRepo for SqliteKbRepo {
             None => {
                 let sql = format!(
                     "SELECT {FILE_COLUMNS} FROM file_node \
-                     WHERE kb_id = ?1 AND parent_id IS NULL ORDER BY rel_path LIMIT ?2 OFFSET ?3"
+                     WHERE kb_id = ?1 AND parent_id IS NULL ORDER BY is_dir DESC, rel_path LIMIT ?2 OFFSET ?3"
                 );
                 let mut statement = guard.prepare(&sql).map_err(error::db)?;
                 let rows = statement
@@ -818,12 +824,85 @@ impl MetadataRepo for SqliteKbRepo {
         Ok(ids)
     }
 
-    fn sync_task_create(&self, _task: &SyncTask) -> AppResult<()> {
-        Err(error::pending("sync_task_create"))
+    fn sync_task_create(&self, task: &SyncTask) -> AppResult<()> {
+        let guard = self.lock()?;
+        let exists: Option<i64> = guard
+            .query_row(
+                "SELECT 1 FROM sync_task WHERE task_id = ?1",
+                params![task.task_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(error::db)?;
+        if exists.is_some() {
+            return Err(AppError::new(
+                ErrorCode::Internal,
+                "sync task id already exists",
+            ));
+        }
+        let status = wire::enum_to_string(&task.status)?;
+        let trigger = wire::enum_to_string(&task.trigger)?;
+        let scope = wire::to_json(&task.scope)?;
+        let errors = wire::to_json(&task.errors)?;
+        let started_at = task.started_at.as_deref().map(wire::ts_ms).transpose()?;
+        let finished_at = task.finished_at.as_deref().map(wire::ts_ms).transpose()?;
+        guard
+            .execute(
+                "INSERT INTO sync_task \
+                   (task_id, kb_id, status, trigger, scope, total, done, failed, errors, \
+                    created_at, started_at, finished_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                params![
+                    task.task_id,
+                    task.kb_id,
+                    status,
+                    trigger,
+                    scope,
+                    task.total as i64,
+                    task.done as i64,
+                    task.failed as i64,
+                    errors,
+                    wire::ts_ms(&task.created_at)?,
+                    started_at,
+                    finished_at,
+                ],
+            )
+            .map_err(error::db)?;
+        Ok(())
     }
 
-    fn sync_task_update(&self, _task: &SyncTask) -> AppResult<()> {
-        Err(error::pending("sync_task_update"))
+    fn sync_task_update(&self, task: &SyncTask) -> AppResult<()> {
+        let guard = self.lock()?;
+        let status = wire::enum_to_string(&task.status)?;
+        let scope = wire::to_json(&task.scope)?;
+        let errors = wire::to_json(&task.errors)?;
+        let started_at = task.started_at.as_deref().map(wire::ts_ms).transpose()?;
+        let finished_at = task.finished_at.as_deref().map(wire::ts_ms).transpose()?;
+        let changed = guard
+            .execute(
+                "UPDATE sync_task SET status = ?2, scope = ?3, total = ?4, done = ?5, \
+                    failed = ?6, errors = ?7, started_at = ?8, finished_at = ?9 \
+                 WHERE task_id = ?1",
+                params![
+                    task.task_id,
+                    status,
+                    scope,
+                    task.total as i64,
+                    task.done as i64,
+                    task.failed as i64,
+                    errors,
+                    started_at,
+                    finished_at,
+                ],
+            )
+            .map_err(error::db)?;
+        if changed == 0 {
+            return Err(AppError::new(
+                ErrorCode::Internal,
+                "sync task id does not exist",
+            ));
+        }
+        Ok(())
     }
 
     fn history_insert(&self, _record: &HistoryRecord) -> AppResult<()> {
@@ -905,6 +984,7 @@ mod tests {
             rel_path: rel_path.to_owned(),
             name: rel_path.to_owned(),
             kind: FileKind::Markdown,
+            is_dir: false,
             ext: Some("md".to_owned()),
             size: 12,
             mtime: TS.to_owned(),
@@ -1043,5 +1123,70 @@ mod tests {
 
         assert_eq!(repo.kb_meta_incr_index_version("kb-test").expect("incr"), 1);
         assert_eq!(repo.kb_meta_incr_index_version("kb-test").expect("incr"), 2);
+    }
+
+    #[test]
+    fn file_children_puts_directories_first() {
+        let repo = repo();
+        let mut dir = node("dir-1", "z-dir");
+        dir.is_dir = true;
+        dir.kind = FileKind::Other;
+        dir.ext = None;
+        dir.size = 0;
+        dir.content_hash = None;
+        dir.parse_status = ParseStatus::Skipped;
+        let file = node("file-1", "a.md");
+        repo.file_upsert(&[dir, file]).expect("seed nodes");
+        let children = repo.file_children("kb-test", "", 0, 10).expect("children");
+        assert_eq!(children.len(), 2);
+        assert!(children[0].is_dir);
+        assert_eq!(children[0].rel_path, "z-dir");
+        assert!(!children[1].is_dir);
+    }
+
+    #[test]
+    fn sync_task_create_and_update_roundtrip() {
+        use perknow_contracts::{SyncScope, SyncTask, SyncTaskStatus, SyncTrigger};
+        let repo = repo();
+        let mut task = SyncTask {
+            task_id: "task-1".to_owned(),
+            kb_id: "kb-test".to_owned(),
+            status: SyncTaskStatus::Queued,
+            scope: SyncScope::All,
+            total: 0,
+            done: 0,
+            failed: 0,
+            errors: Vec::new(),
+            created_at: TS.to_owned(),
+            started_at: None,
+            finished_at: None,
+            trigger: SyncTrigger::Manual,
+        };
+        repo.sync_task_create(&task).expect("create task");
+        task.status = SyncTaskStatus::Running;
+        task.started_at = Some(TS.to_owned());
+        repo.sync_task_update(&task).expect("update task");
+        {
+            let guard = repo.lock().expect("lock");
+            let row: (String, String, Option<i64>) = guard
+                .query_row(
+                    "SELECT status, trigger, started_at FROM sync_task WHERE task_id = 'task-1'",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .expect("read task");
+            assert_eq!(row.0, "running");
+            assert_eq!(row.1, "manual");
+            assert!(row.2.is_some());
+        }
+        task.status = SyncTaskStatus::Succeeded;
+        task.finished_at = Some(TS.to_owned());
+        repo.sync_task_update(&task).expect("finish task");
+        assert!(repo
+            .sync_task_update(&SyncTask {
+                task_id: "missing".to_owned(),
+                ..task
+            })
+            .is_err());
     }
 }

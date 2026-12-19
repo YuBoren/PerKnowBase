@@ -38,7 +38,10 @@ export const useSyncStatusStore = create<SyncStatusState>((set) => ({
       state: event.state,
     }),
   applySyncProgress: (event) =>
-    // `total=0` 表示总数未知，视为仍在途；`done >= total` 视为本轮结束。
-    set({ syncing: !(event.total > 0 && event.done >= event.total) }),
+    // `phase=done` 是终态（空任务 finalize 时 total=0，不能只看计数）；已知总数时 done>=total 也视为结束。
+    set({
+      syncing:
+        event.phase !== "done" && !(event.total > 0 && event.done >= event.total),
+    }),
   reset: () => set(INITIAL),
 }));

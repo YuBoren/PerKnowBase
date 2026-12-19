@@ -151,6 +151,9 @@ pub struct FileNode {
     pub name: String,
     /// 类型。
     pub kind: FileKind,
+    /// 是否为目录节点（0.1.3 新增；旧库迁移后按 legacy 约定回填）。
+    #[serde(default)]
+    pub is_dir: bool,
     /// 小写扩展名（不含点）；目录为 `null`。
     pub ext: Option<String>,
     /// 字节数；目录为 0。
@@ -171,6 +174,19 @@ pub struct FileNode {
     pub created_at: Timestamp,
     /// 更新时间。
     pub updated_at: Timestamp,
+}
+
+/// 文本预览（`fs_read_text` 返回，0.1.4 新增）。内容按 UTF-8 有损解码，超限截断。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct TextPreview {
+    /// 文件文本（最多 `max_bytes` 字节解码；二进制以替换字符显示）。
+    pub content: String,
+    /// 文件完整字节数。
+    pub size: u64,
+    /// 是否因超过 `max_bytes` 而截断。
+    pub truncated: bool,
 }
 
 /// 分页参数（`limit <= 200`，`interface-contracts.md` §1.6）。

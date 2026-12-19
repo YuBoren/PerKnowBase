@@ -1,0 +1,904 @@
+//! `perknow-sync` 集成测试：真实 SQLite（`SqliteKbRepo`/`SqliteAppRepo`）+ 真实 Tantivy（BM25）
+//! + 真实 `RecursiveChunker`；只有 parser 用可计数的替身（不启动 sidecar），嵌入器用 `None`（BM25-only）。
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use perknow_contracts::{
+    AppError, AppResult, AppSettings, Block, BlockType, ErrorCode, FileKind, FileRef, IndexStatus,
+    KbMetaRow, KbSettings, KbStats, KbStatus, KbSummary, MoveOp, ParseOptions, ParseStatus,
+    ParsedDocument, ParserHealth, ParserInfo, SourceLocation, SyncActionKind, SyncEvent,
+    SyncEventKind, SyncScope, SyncSource, SyncTaskStatus, SyncTrigger, SCHEMA_VERSION,
+};
+use perknow_core::{now_rfc3339_ms, CancelToken, RecordingEventSink};
+use perknow_fs::{
+    FileSystemService, FsServiceImpl, KbHandle, KbLocator, RefreshScheduler, SyncEventSink,
+};
+use perknow_index::{Bm25Searcher, IndexService, IndexStore};
+use perknow_pipeline::{Chunker, DocumentParser, RecursiveChunker};
+use perknow_storage::{AppRepo, MetadataRepo, SqliteAppRepo, SqliteKbRepo};
+use perknow_sync::{SyncService, SyncServiceImpl};
+
+struct TestLocator {
+    kb_id: String,
+    root: PathBuf,
+    repo: Arc<SqliteKbRepo>,
+}
+
+impl KbLocator for TestLocator {
+    fn locate(&self, kb_id: &str) -> AppResult<KbHandle> {
+        if kb_id != self.kb_id {
+            return Err(AppError::new(ErrorCode::KbNotFound, "no such kb"));
+        }
+        Ok(KbHandle {
+            kb_id: self.kb_id.clone(),
+            root_dir: self.root.clone(),
+            files_root: self.root.join("files"),
+            repo: self.repo.clone(),
+        })
+    }
+}
+
+struct FakeParser {
+    calls: AtomicUsize,
+    paths: Mutex<Vec<String>>,
+    delay_ms: AtomicU64,
+}
+
+impl FakeParser {
+    fn new() -> Self {
+        Self {
+            calls: AtomicUsize::new(0),
+            paths: Mutex::new(Vec::new()),
+            delay_ms: AtomicU64::new(0),
+        }
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+
+    fn take_paths(&self) -> Vec<String> {
+        std::mem::take(&mut *self.paths.lock().expect("paths lock"))
+    }
+}
+
+#[async_trait]
+impl DocumentParser for FakeParser {
+    async fn parse(
+        &self,
+        file: FileRef,
+        _opts: ParseOptions,
+        _cancel: CancelToken,
+    ) -> AppResult<ParsedDocument> {
+        let delay = self.delay_ms.load(Ordering::SeqCst);
+        if delay > 0 {
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+        }
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.paths
+            .lock()
+            .expect("paths lock")
+            .push(file.rel_path.clone());
+        let content = std::fs::read_to_string(&file.abs_path)
+            .map_err(|error| perknow_core::io_error("read fake source", &error))?;
+        if content.contains("BOOM") {
+            return Err(AppError::new(ErrorCode::ParseFailed, "fake parser failed"));
+        }
+        Ok(ParsedDocument {
+            file_id: file.file_id,
+            rel_path: file.rel_path,
+            kind: file.kind,
+            parser: ParserInfo {
+                name: "fake".to_owned(),
+                version: "1".to_owned(),
+                mode: "native".to_owned(),
+            },
+            blocks: vec![Block {
+                block_id: "b0".to_owned(),
+                order: 0,
+                block_type: BlockType::Text,
+                text: Some(content),
+                source_location: SourceLocation::Text {
+                    line_start: 1,
+                    line_end: 1,
+                    col_start: 0,
+                    col_end: 0,
+                },
+                level: None,
+                table: None,
+                image: None,
+                metadata: None,
+            }],
+            warnings: Vec::new(),
+            page_count: None,
+            cache_path: None,
+            parsed_at: now_rfc3339_ms(),
+            elapsed_ms: 0,
+        })
+    }
+
+    fn supports(&self, kind: FileKind, _ext: &str) -> bool {
+        matches!(kind, FileKind::Markdown | FileKind::Text)
+    }
+
+    async fn health(&self) -> AppResult<ParserHealth> {
+        Ok(ParserHealth {
+            ok: true,
+            protocol_version: "1".to_owned(),
+            mineru_version: "fake".to_owned(),
+            inflight: 0,
+            supported_formats: vec!["text".to_owned(), "markdown".to_owned()],
+            uptime_ms: None,
+        })
+    }
+}
+
+struct Fixture {
+    base: PathBuf,
+    kb_id: String,
+    root: PathBuf,
+    files_root: PathBuf,
+    kb_repo: Arc<SqliteKbRepo>,
+    app_repo: Arc<SqliteAppRepo>,
+    parser: Arc<FakeParser>,
+    index: Arc<IndexStore>,
+    events: Arc<RecordingEventSink>,
+    sync: Arc<SyncServiceImpl>,
+}
+
+fn fixture(name: &str) -> Fixture {
+    let base = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("sync_service_{name}"));
+    let _ = std::fs::remove_dir_all(&base);
+    let kb_id = "kb-sync-test".to_owned();
+    let root = base.join("kbs").join(&kb_id);
+    let files_root = root.join("files");
+    std::fs::create_dir_all(&files_root).expect("create files dir");
+
+    let kb_repo =
+        Arc::new(SqliteKbRepo::open(&kb_id, &root.join("kb.sqlite3")).expect("open kb sqlite"));
+    let kb_settings: KbSettings = serde_json::from_str(include_str!(
+        "../../../contracts/schemas/examples/kb-settings.default.json"
+    ))
+    .expect("kb settings example");
+    kb_repo.settings_put(&kb_settings).expect("put kb settings");
+    let now: i64 = 1_700_000_000_000;
+    kb_repo
+        .meta_put(&KbMetaRow {
+            kb_id: kb_id.clone(),
+            name: "Sync Test".to_owned(),
+            root_dir: root.to_string_lossy().to_string(),
+            status: KbStatus::Ready,
+            created_at: now,
+            updated_at: now,
+            schema_version: SCHEMA_VERSION,
+            contract_version: "0.1.2".to_owned(),
+            app_version: "0.1.0".to_owned(),
+            index_version: 0,
+            vector_model: kb_settings.embedding.model_id.clone(),
+            vector_dim: kb_settings.embedding.dim,
+            settings_snapshot: kb_settings.clone(),
+            stats_files: 0,
+            stats_chunks: 0,
+            stats_vectors: 0,
+            stats_failed: 0,
+        })
+        .expect("put kb meta");
+
+    let app_repo = Arc::new(SqliteAppRepo::open(&base.join("app.sqlite3")).expect("open app repo"));
+    // 示例 JSON 里的 LLM provider 用了旧拼写（openai_compat），Rust 枚举是 open_ai_compat；测试里就地纠正。
+    let app_settings_text =
+        include_str!("../../../contracts/schemas/examples/app-settings.default.json")
+            .replace("openai_compat", "open_ai_compat");
+    let mut app_settings: AppSettings =
+        serde_json::from_str(&app_settings_text).expect("app settings example");
+    app_settings.storage.storage_root = base.join("kbs").to_string_lossy().to_string();
+    app_repo
+        .app_settings_put(&app_settings)
+        .expect("put app settings");
+    app_repo
+        .registry_put(&KbSummary {
+            kb_id: kb_id.clone(),
+            name: "Sync Test".to_owned(),
+            root_dir: root.to_string_lossy().to_string(),
+            status: KbStatus::Ready,
+            last_opened_at: None,
+            stats: KbStats::default(),
+            app_version: "0.1.0".to_owned(),
+            schema_version: SCHEMA_VERSION,
+            in_flight_op: None,
+        })
+        .expect("put registry");
+
+    let parser = Arc::new(FakeParser::new());
+    let index = Arc::new(IndexStore::bm25_only(base.join("tantivy")));
+    let events = Arc::new(RecordingEventSink::new());
+    let locator: Arc<dyn KbLocator> = Arc::new(TestLocator {
+        kb_id: kb_id.clone(),
+        root: root.clone(),
+        repo: kb_repo.clone(),
+    });
+    let parser_trait: Arc<dyn DocumentParser> = parser.clone();
+    let chunker: Arc<dyn Chunker> = Arc::new(RecursiveChunker);
+    let index_trait: Arc<dyn IndexService> = index.clone();
+    let sync = Arc::new(SyncServiceImpl::new(
+        locator,
+        app_repo.clone(),
+        parser_trait,
+        chunker,
+        None,
+        index_trait,
+        events.clone(),
+    ));
+    Fixture {
+        base,
+        kb_id,
+        root,
+        files_root,
+        kb_repo,
+        app_repo,
+        parser,
+        index,
+        events,
+        sync,
+    }
+}
+
+impl Fixture {
+    fn write(&self, rel_path: &str, content: &str) {
+        let path = self.files_root.join(rel_path);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("create parent");
+        }
+        std::fs::write(path, content).expect("write source");
+    }
+}
+
+async fn wait_idle(sync: &SyncServiceImpl, kb_id: &str) {
+    for _ in 0..2000 {
+        let status = sync.status(kb_id).await.expect("status");
+        if status.running_task_id.is_none() && status.pending_events == 0 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            let again = sync.status(kb_id).await.expect("status");
+            if again.running_task_id.is_none() && again.pending_events == 0 {
+                return;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!("sync did not become idle in time");
+}
+
+#[tokio::test]
+async fn manual_sync_is_incremental_and_skips_unchanged_files() {
+    let f = fixture("manual_incremental");
+    f.write("notes/a.md", "alpha needleword");
+    f.write("b.txt", "beta haystackword");
+
+    let task = f
+        .sync
+        .trigger(&f.kb_id, SyncScope::All)
+        .await
+        .expect("trigger");
+    assert_eq!(task.status, SyncTaskStatus::Queued);
+    assert_eq!(task.trigger, SyncTrigger::Manual);
+    assert!(task.started_at.is_none());
+    wait_idle(&f.sync, &f.kb_id).await;
+
+    let status = f.sync.status(&f.kb_id).await.expect("status");
+    assert!(status.running_task_id.is_none());
+    assert_eq!(status.pending_events, 0);
+    assert!(status.last_success_at.is_some());
+    assert!(
+        status.last_error.is_none(),
+        "last_error: {:?}",
+        status.last_error
+    );
+    assert_eq!(f.parser.calls(), 2);
+
+    let a = f
+        .kb_repo
+        .file_get(&f.kb_id, "notes/a.md")
+        .expect("file_get")
+        .expect("a.md node");
+    assert_eq!(a.parse_status, ParseStatus::Parsed);
+    assert_eq!(a.index_status, IndexStatus::Indexed);
+    assert_eq!(a.kind, FileKind::Markdown);
+    assert!(a.content_hash.is_some());
+    let dir = f
+        .kb_repo
+        .file_get(&f.kb_id, "notes")
+        .expect("file_get")
+        .expect("notes dir node");
+    assert_eq!(a.parent_id.as_deref(), Some(dir.file_id.as_str()));
+    let b = f
+        .kb_repo
+        .file_get(&f.kb_id, "b.txt")
+        .expect("file_get")
+        .expect("b.txt node");
+    assert_eq!(b.parent_id, None);
+    let root_children = f
+        .kb_repo
+        .file_children(&f.kb_id, "", 0, 50)
+        .expect("root children");
+    let root_paths: Vec<&str> = root_children
+        .iter()
+        .map(|node| node.rel_path.as_str())
+        .collect();
+    assert_eq!(root_paths, vec!["b.txt", "notes"]);
+    let notes_children = f
+        .kb_repo
+        .file_children(&f.kb_id, "notes", 0, 50)
+        .expect("notes children");
+    assert_eq!(notes_children.len(), 1);
+    assert_eq!(notes_children[0].rel_path, "notes/a.md");
+    assert!(!f
+        .kb_repo
+        .chunk_ids_by_file(&f.kb_id, &a.file_id)
+        .expect("chunks")
+        .is_empty());
+    let hits = f
+        .index
+        .search_bm25_hits(&f.kb_id, "needleword", 10)
+        .expect("bm25");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].rel_path, "notes/a.md");
+
+    // 再扫全库：hash 未变 → 不调用 parser（no-op）。
+    f.parser.take_paths();
+    f.sync
+        .trigger(&f.kb_id, SyncScope::All)
+        .await
+        .expect("trigger again");
+    wait_idle(&f.sync, &f.kb_id).await;
+    assert_eq!(f.parser.calls(), 2);
+    assert!(f.parser.take_paths().is_empty());
+
+    // 改一个文件（目录 scope）：只有该文件重解析；旧块/旧索引被替换。
+    f.write("notes/a.md", "alpha zebraword");
+    f.parser.take_paths();
+    f.sync
+        .trigger(
+            &f.kb_id,
+            SyncScope::Paths {
+                rel_paths: vec!["notes".to_owned()],
+            },
+        )
+        .await
+        .expect("trigger path");
+    wait_idle(&f.sync, &f.kb_id).await;
+    assert_eq!(f.parser.calls(), 3);
+    assert_eq!(f.parser.take_paths(), vec!["notes/a.md".to_owned()]);
+    let a2 = f
+        .kb_repo
+        .file_get(&f.kb_id, "notes/a.md")
+        .expect("file_get")
+        .expect("a.md node");
+    assert_eq!(a2.file_id, a.file_id, "file_id is stable across modify");
+    assert_ne!(a2.content_hash, a.content_hash);
+    assert_eq!(a2.index_status, IndexStatus::Indexed);
+    assert!(f
+        .index
+        .search_bm25_hits(&f.kb_id, "needleword", 10)
+        .expect("bm25")
+        .is_empty());
+    let hits = f
+        .index
+        .search_bm25_hits(&f.kb_id, "zebraword", 10)
+        .expect("bm25");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].rel_path, "notes/a.md");
+
+    // 只改 mtime（内容相同）→ hash 相同 → 不重解析。
+    f.write("notes/a.md", "alpha zebraword");
+    f.sync
+        .trigger(
+            &f.kb_id,
+            SyncScope::Paths {
+                rel_paths: vec!["notes/a.md".to_owned()],
+            },
+        )
+        .await
+        .expect("trigger mtime only");
+    wait_idle(&f.sync, &f.kb_id).await;
+    assert_eq!(f.parser.calls(), 3);
+
+    // 外部新增文件（手动按路径触发）→ create。
+    f.write("c.md", "gamma cometword");
+    f.sync
+        .trigger(
+            &f.kb_id,
+            SyncScope::Paths {
+                rel_paths: vec!["c.md".to_owned()],
+            },
+        )
+        .await
+        .expect("trigger new file");
+    wait_idle(&f.sync, &f.kb_id).await;
+    assert_eq!(f.parser.calls(), 4);
+    let c = f
+        .kb_repo
+        .file_get(&f.kb_id, "c.md")
+        .expect("file_get")
+        .expect("c.md node");
+    assert_eq!(c.index_status, IndexStatus::Indexed);
+    assert_eq!(
+        f.index
+            .search_bm25_hits(&f.kb_id, "cometword", 10)
+            .expect("bm25")
+            .len(),
+        1
+    );
+
+    // 外部删除文件（按路径触发）→ 删索引点 + 删元数据。
+    std::fs::remove_file(f.files_root.join("b.txt")).expect("remove b.txt");
+    f.sync
+        .trigger(
+            &f.kb_id,
+            SyncScope::Paths {
+                rel_paths: vec!["b.txt".to_owned()],
+            },
+        )
+        .await
+        .expect("trigger deleted file");
+    wait_idle(&f.sync, &f.kb_id).await;
+    assert!(f
+        .kb_repo
+        .file_get(&f.kb_id, "b.txt")
+        .expect("file_get")
+        .is_none());
+    assert!(f
+        .index
+        .search_bm25_hits(&f.kb_id, "haystackword", 10)
+        .expect("bm25")
+        .is_empty());
+    assert!(f
+        .kb_repo
+        .chunk_ids_by_file(&f.kb_id, &b.file_id)
+        .expect("chunks")
+        .is_empty());
+
+    // 外部删除整个目录 → 全量对账递归删除节点（含目录节点）与索引点。
+    std::fs::remove_dir_all(f.files_root.join("notes")).expect("remove notes dir");
+    f.sync
+        .trigger(&f.kb_id, SyncScope::All)
+        .await
+        .expect("trigger reconcile");
+    wait_idle(&f.sync, &f.kb_id).await;
+    assert!(f
+        .kb_repo
+        .file_get(&f.kb_id, "notes/a.md")
+        .expect("file_get")
+        .is_none());
+    assert!(f
+        .kb_repo
+        .file_get(&f.kb_id, "notes")
+        .expect("file_get")
+        .is_none());
+    assert!(f
+        .index
+        .search_bm25_hits(&f.kb_id, "zebraword", 10)
+        .expect("bm25")
+        .is_empty());
+
+    let final_status = f.sync.status(&f.kb_id).await.expect("status");
+    assert!(
+        final_status.last_error.is_none(),
+        "last_error: {:?}",
+        final_status.last_error
+    );
+    // 有进度事件发出（scanning / indexing / done）。
+    let events = f.events.events();
+    assert!(events.len() >= 3);
+    assert!(events
+        .iter()
+        .any(|event| event.name_str() == "sync://progress"));
+
+    let _ = std::fs::remove_dir_all(&f.base);
+}
+
+#[tokio::test]
+async fn parser_failure_marks_partial_failed_and_continues_with_other_files() {
+    let f = fixture("partial_failure");
+    f.write("bad.md", "BOOM bad content");
+    f.write("good.md", "good finecontent");
+
+    f.sync
+        .trigger(&f.kb_id, SyncScope::All)
+        .await
+        .expect("trigger");
+    wait_idle(&f.sync, &f.kb_id).await;
+
+    let status = f.sync.status(&f.kb_id).await.expect("status");
+    assert!(status.running_task_id.is_none());
+    let last_error = status.last_error.unwrap_or_default();
+    assert!(last_error.contains("1 item"), "last_error: {last_error}");
+    assert!(status.last_success_at.is_none());
+
+    let bad = f
+        .kb_repo
+        .file_get(&f.kb_id, "bad.md")
+        .expect("file_get")
+        .expect("bad node");
+    assert_eq!(bad.parse_status, ParseStatus::Failed);
+    assert_eq!(bad.index_status, IndexStatus::Failed);
+    let error = bad.error.expect("file error");
+    assert_eq!(error.code, "PARSE_FAILED");
+    assert_eq!(f.parser.calls(), 2, "both files were attempted");
+
+    let good = f
+        .kb_repo
+        .file_get(&f.kb_id, "good.md")
+        .expect("file_get")
+        .expect("good node");
+    assert_eq!(good.parse_status, ParseStatus::Parsed);
+    assert_eq!(good.index_status, IndexStatus::Indexed);
+    let hits = f
+        .index
+        .search_bm25_hits(&f.kb_id, "finecontent", 10)
+        .expect("bm25");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].rel_path, "good.md");
+
+    let _ = std::fs::remove_dir_all(&f.base);
+}
+
+#[tokio::test]
+async fn single_running_task_queued_events_and_interval_settings() {
+    let f = fixture("concurrency_settings");
+    f.write("slow.md", "slow delta content");
+    f.parser.delay_ms.store(120, Ordering::SeqCst);
+
+    let first = f
+        .sync
+        .trigger(&f.kb_id, SyncScope::All)
+        .await
+        .expect("first trigger");
+    assert_eq!(first.status, SyncTaskStatus::Queued);
+    let busy = f
+        .sync
+        .trigger(&f.kb_id, SyncScope::All)
+        .await
+        .expect_err("second trigger while running");
+    assert_eq!(busy.code, ErrorCode::SyncInProgress);
+
+    let snapshot = f.sync.status(&f.kb_id).await.expect("status");
+    assert_eq!(
+        snapshot.running_task_id.as_deref(),
+        Some(first.task_id.as_str())
+    );
+    assert_eq!(snapshot.pending_events, 0);
+
+    // 运行中提交 active 事件 → 入队（pending_events），当前任务结束后自动消费。
+    f.write("queued.md", "queued epsilon content");
+    f.sync.submit(SyncEvent {
+        event_id: "ev-queued".to_owned(),
+        kb_id: f.kb_id.clone(),
+        rel_path: "queued.md".to_owned(),
+        kind: SyncEventKind::Create,
+        old_rel_path: None,
+        is_dir: false,
+        detected_at: now_rfc3339_ms(),
+        source: SyncSource::Passive,
+    });
+    let queued = f.sync.status(&f.kb_id).await.expect("status");
+    assert_eq!(queued.pending_events, 1);
+    assert_eq!(
+        queued.running_task_id.as_deref(),
+        Some(first.task_id.as_str())
+    );
+
+    wait_idle(&f.sync, &f.kb_id).await;
+    let after = f.sync.status(&f.kb_id).await.expect("status");
+    assert!(after.running_task_id.is_none());
+    assert_eq!(after.pending_events, 0);
+    assert!(
+        after.last_error.is_none(),
+        "last_error: {:?}",
+        after.last_error
+    );
+    let queued_node = f
+        .kb_repo
+        .file_get(&f.kb_id, "queued.md")
+        .expect("file_get")
+        .expect("queued file indexed by active task");
+    assert_eq!(queued_node.index_status, IndexStatus::Indexed);
+    assert_eq!(f.parser.calls(), 2);
+
+    // 周期：10..=3600，越界 SETTINGS_INVALID；写入 AppSettings。
+    for invalid in [0u32, 9, 3601, u32::MAX] {
+        let error = f
+            .sync
+            .set_interval(&f.kb_id, invalid)
+            .await
+            .expect_err("out of range interval");
+        assert_eq!(error.code, ErrorCode::SettingsInvalid);
+    }
+    f.sync
+        .set_interval(&f.kb_id, 10)
+        .await
+        .expect("min interval");
+    assert_eq!(
+        f.app_repo
+            .app_settings_get()
+            .expect("app settings")
+            .expect("row")
+            .watch
+            .interval_secs,
+        10
+    );
+    f.sync
+        .set_interval(&f.kb_id, 3600)
+        .await
+        .expect("max interval");
+    assert_eq!(
+        f.sync.status(&f.kb_id).await.expect("status").interval_secs,
+        3600
+    );
+    f.sync.set_interval(&f.kb_id, 120).await.expect("interval");
+    assert_eq!(
+        f.sync.status(&f.kb_id).await.expect("status").interval_secs,
+        120
+    );
+
+    // start/stop 幂等（W2 只维护期望的监听状态）。
+    assert!(!f.sync.status(&f.kb_id).await.expect("status").watched);
+    f.sync.start(&f.kb_id).await.expect("start");
+    f.sync.start(&f.kb_id).await.expect("start idempotent");
+    assert!(f.sync.status(&f.kb_id).await.expect("status").watched);
+    f.sync.stop(&f.kb_id).await.expect("stop");
+    f.sync.stop(&f.kb_id).await.expect("stop idempotent");
+    assert!(!f.sync.status(&f.kb_id).await.expect("status").watched);
+
+    // 未注册知识库 → KB_NOT_FOUND。
+    assert_eq!(
+        f.sync
+            .status("missing-kb")
+            .await
+            .expect_err("status unknown")
+            .code,
+        ErrorCode::KbNotFound
+    );
+    assert_eq!(
+        f.sync
+            .trigger("missing-kb", SyncScope::All)
+            .await
+            .expect_err("trigger unknown")
+            .code,
+        ErrorCode::KbNotFound
+    );
+    assert_eq!(
+        f.sync
+            .set_interval("missing-kb", 60)
+            .await
+            .expect_err("interval unknown")
+            .code,
+        ErrorCode::KbNotFound
+    );
+
+    let _ = std::fs::remove_dir_all(&f.base);
+}
+
+struct DummyScheduler;
+
+#[async_trait]
+impl RefreshScheduler for DummyScheduler {
+    async fn schedule(
+        &self,
+        _kb_id: &str,
+        _scope: SyncScope,
+    ) -> AppResult<perknow_contracts::SyncTask> {
+        Err(AppError::new(ErrorCode::Internal, "not used in this test"))
+    }
+}
+
+#[tokio::test]
+async fn fs_active_events_drive_create_move_modify_delete() {
+    let f = fixture("active_events");
+    let locator: Arc<dyn KbLocator> = Arc::new(TestLocator {
+        kb_id: f.kb_id.clone(),
+        root: f.root.clone(),
+        repo: f.kb_repo.clone(),
+    });
+    let fs = FsServiceImpl::new(locator, f.sync.clone(), Arc::new(DummyScheduler));
+    let external = f.base.join("external");
+    std::fs::create_dir_all(&external).expect("external dir");
+    std::fs::write(external.join("a.md"), "alpha needlecontent").expect("source");
+
+    // fs_add_files → active create → sync 自动消费并索引。
+    let added = fs
+        .add_files(&f.kb_id, "", &[external.join("a.md")])
+        .await
+        .expect("add_files");
+    assert_eq!(added.added, 1);
+    wait_idle(&f.sync, &f.kb_id).await;
+    assert_eq!(f.parser.calls(), 1);
+    let node = f
+        .kb_repo
+        .file_get(&f.kb_id, "a.md")
+        .expect("file_get")
+        .expect("indexed node");
+    assert_eq!(node.parse_status, ParseStatus::Parsed);
+    assert_eq!(node.index_status, IndexStatus::Indexed);
+    assert_eq!(
+        f.index
+            .search_bm25_hits(&f.kb_id, "needlecontent", 10)
+            .expect("bm25")
+            .len(),
+        1
+    );
+
+    // fs_move → active move → 只改路径（不再解析），索引里 rel_path 也更新。
+    std::fs::create_dir_all(f.files_root.join("notes")).expect("notes dir");
+    let moved = fs
+        .move_entries(
+            &f.kb_id,
+            &[MoveOp {
+                from: "a.md".to_owned(),
+                to_parent: "notes".to_owned(),
+            }],
+        )
+        .await
+        .expect("move");
+    assert_eq!(moved.moved, 1, "failed: {:?}", moved.failed);
+    wait_idle(&f.sync, &f.kb_id).await;
+    assert_eq!(f.parser.calls(), 1, "move must not re-parse");
+    assert!(f
+        .kb_repo
+        .file_get(&f.kb_id, "a.md")
+        .expect("file_get")
+        .is_none());
+    let moved_node = f
+        .kb_repo
+        .file_get(&f.kb_id, "notes/a.md")
+        .expect("file_get")
+        .expect("moved node");
+    assert_eq!(moved_node.file_id, node.file_id);
+    assert_eq!(moved_node.index_status, IndexStatus::Indexed);
+    let hits = f
+        .index
+        .search_bm25_hits(&f.kb_id, "needlecontent", 10)
+        .expect("bm25");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].rel_path, "notes/a.md");
+
+    // 模拟 watcher 的 modify 事件：内容变了 → 单文件重解析 + 替换索引点。
+    std::fs::write(f.files_root.join("notes/a.md"), "alpha zebracontent").expect("modify");
+    f.sync.submit(SyncEvent {
+        event_id: "ev-modify".to_owned(),
+        kb_id: f.kb_id.clone(),
+        rel_path: "notes/a.md".to_owned(),
+        kind: SyncEventKind::Modify,
+        old_rel_path: None,
+        is_dir: false,
+        detected_at: now_rfc3339_ms(),
+        source: SyncSource::Passive,
+    });
+    wait_idle(&f.sync, &f.kb_id).await;
+    assert_eq!(f.parser.calls(), 2);
+    assert!(f
+        .index
+        .search_bm25_hits(&f.kb_id, "needlecontent", 10)
+        .expect("bm25")
+        .is_empty());
+    let hits = f
+        .index
+        .search_bm25_hits(&f.kb_id, "zebracontent", 10)
+        .expect("bm25");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].rel_path, "notes/a.md");
+
+    // fs_remove → active delete → 索引点与元数据都删除。
+    let removed = fs
+        .remove(&f.kb_id, &["notes/a.md".to_owned()])
+        .await
+        .expect("remove");
+    assert_eq!(removed.removed, 1);
+    wait_idle(&f.sync, &f.kb_id).await;
+    assert!(f
+        .kb_repo
+        .file_get(&f.kb_id, "notes/a.md")
+        .expect("file_get")
+        .is_none());
+    assert!(f
+        .kb_repo
+        .chunk_ids_by_file(&f.kb_id, &moved_node.file_id)
+        .expect("chunks")
+        .is_empty());
+    assert!(f
+        .index
+        .search_bm25_hits(&f.kb_id, "zebracontent", 10)
+        .expect("bm25")
+        .is_empty());
+    assert_eq!(f.parser.calls(), 2);
+
+    // 目录级 active create（add_folder）：按文件事件逐个索引，目录树正确。
+    let folder = external.join("bundle");
+    std::fs::create_dir_all(folder.join("sub")).expect("bundle sub");
+    std::fs::write(folder.join("one.md"), "one sunflower").expect("one");
+    std::fs::write(folder.join("sub/two.txt"), "two moonflower").expect("two");
+    let added = fs
+        .add_folder(&f.kb_id, "", &folder)
+        .await
+        .expect("add_folder");
+    assert_eq!(added.added, 2, "failed: {:?}", added.failed);
+    wait_idle(&f.sync, &f.kb_id).await;
+    assert_eq!(f.parser.calls(), 4);
+    let one = f
+        .kb_repo
+        .file_get(&f.kb_id, "bundle/one.md")
+        .expect("file_get")
+        .expect("one indexed");
+    assert_eq!(one.index_status, IndexStatus::Indexed);
+    let bundle = f
+        .kb_repo
+        .file_get(&f.kb_id, "bundle")
+        .expect("file_get")
+        .expect("bundle dir");
+    assert_eq!(one.parent_id.as_deref(), Some(bundle.file_id.as_str()));
+    assert_eq!(
+        f.index
+            .search_bm25_hits(&f.kb_id, "moonflower", 10)
+            .expect("bm25")
+            .len(),
+        1
+    );
+
+    // 目录级 active delete：remove 目录 → 递归删除子节点与索引点。
+    let removed_dir = fs
+        .remove(&f.kb_id, &["bundle".to_owned()])
+        .await
+        .expect("remove dir");
+    assert_eq!(removed_dir.removed, 1);
+    wait_idle(&f.sync, &f.kb_id).await;
+    assert!(f
+        .kb_repo
+        .file_get(&f.kb_id, "bundle/one.md")
+        .expect("file_get")
+        .is_none());
+    assert!(f
+        .kb_repo
+        .file_get(&f.kb_id, "bundle")
+        .expect("file_get")
+        .is_none());
+    assert!(f
+        .index
+        .search_bm25_hits(&f.kb_id, "sunflower", 10)
+        .expect("bm25")
+        .is_empty());
+    assert!(f
+        .index
+        .search_bm25_hits(&f.kb_id, "moonflower", 10)
+        .expect("bm25")
+        .is_empty());
+
+    let _ = std::fs::remove_dir_all(&f.base);
+}
+
+#[tokio::test]
+async fn route_via_service_maps_delete_actions() {
+    let f = fixture("route_service");
+    let actions = f
+        .sync
+        .route(SyncEvent {
+            event_id: "ev-route".to_owned(),
+            kb_id: f.kb_id.clone(),
+            rel_path: "gone.md".to_owned(),
+            kind: SyncEventKind::Delete,
+            old_rel_path: None,
+            is_dir: false,
+            detected_at: now_rfc3339_ms(),
+            source: SyncSource::Passive,
+        })
+        .await
+        .expect("route");
+    let kinds: Vec<SyncActionKind> = actions.iter().map(|action| action.kind).collect();
+    assert_eq!(
+        kinds,
+        vec![SyncActionKind::IndexDelete, SyncActionKind::MetaDelete]
+    );
+    let _ = std::fs::remove_dir_all(&f.base);
+}

@@ -149,6 +149,7 @@ export type { SyncTask } from "./SyncTask";
 export type { SyncTaskStatus } from "./SyncTaskStatus";
 export type { SyncTrigger } from "./SyncTrigger";
 export type { TableData } from "./TableData";
+export type { TextPreview } from "./TextPreview";
 export type { UiSettings } from "./UiSettings";
 export type { UiSettingsPatch } from "./UiSettingsPatch";
 export type { UpdateKbSettingsResult } from "./UpdateKbSettingsResult";

@@ -33,7 +33,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// 错误详情最多保留的字符数。
 const MAX_DETAIL_CHARS: usize = 160;
 
-/// OpenAI 兼容网关（DeepSeek 实测通过，见 `DEC-20261219-40`）。
+/// OpenAI 兼容网关（DeepSeek 实测通过，见 `DEC-20261219-47`）。
 pub struct OpenAiCompatGateway {
     client: reqwest::Client,
     base_url: String,

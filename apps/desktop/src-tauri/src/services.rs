@@ -6,8 +6,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use perknow_contracts::{LlmCfg, LlmProvider};
+use perknow_contracts::{
+    AppError, AppResult, ErrorCode, LlmCfg, LlmProvider, SyncScope, SyncTask,
+};
 use perknow_core::EventSink;
+use perknow_fs::{FsServiceImpl, KbHandle, KbLocator, RefreshScheduler};
 use perknow_index::{IndexService, IndexStore};
 use perknow_kb::KbServiceImpl;
 use perknow_llm::{LlmGateway, OpenAiCompatGateway};
@@ -18,6 +21,7 @@ use perknow_pipeline::{
 use perknow_search::SearchCancels;
 use perknow_settings::SettingsServiceImpl;
 use perknow_storage::{AppRepo, SqliteAppRepo};
+use perknow_sync::{SyncService, SyncServiceImpl};
 
 /// 应用数据目录下的标准位置（`contracts/data-model.md` §1.1）。
 pub struct AppPaths {
@@ -136,6 +140,49 @@ fn build_llm() -> (Option<Arc<dyn LlmGateway>>, LlmCfg) {
     }
 }
 
+/// 外壳适配（fs/sync 的 `KbLocator`）：只暴露“当前打开的知识库”。
+struct OpenKbLocator {
+    kb: Arc<KbServiceImpl>,
+}
+
+impl KbLocator for OpenKbLocator {
+    fn locate(&self, kb_id: &str) -> AppResult<KbHandle> {
+        let current = self.kb.current().ok_or_else(|| {
+            AppError::new(ErrorCode::KbNotFound, "no knowledge base is currently open")
+        })?;
+        if current.kb_id != kb_id {
+            return Err(AppError::new(
+                ErrorCode::KbNotFound,
+                "requested knowledge base is not the currently open one",
+            ));
+        }
+        let repo = self.kb.current_repo().ok_or_else(|| {
+            AppError::new(
+                ErrorCode::KbNotFound,
+                "the open knowledge base has no metadata repository",
+            )
+        })?;
+        Ok(KbHandle {
+            kb_id: kb_id.to_owned(),
+            root_dir: PathBuf::from(&current.root_dir),
+            files_root: PathBuf::from(&current.files_root),
+            repo,
+        })
+    }
+}
+
+/// 外壳适配（`fs_refresh` 的 `RefreshScheduler`）：把目录对账交给同步任务。
+struct SyncRefreshScheduler {
+    sync: Arc<SyncServiceImpl>,
+}
+
+#[async_trait::async_trait]
+impl RefreshScheduler for SyncRefreshScheduler {
+    async fn schedule(&self, kb_id: &str, scope: SyncScope) -> AppResult<SyncTask> {
+        self.sync.trigger(kb_id, scope).await
+    }
+}
+
 /// 命令层共享的服务集合（由 `setup` 创建并 `manage` 进 Tauri）。
 pub struct Services {
     /// 知识库服务。
@@ -148,6 +195,10 @@ pub struct Services {
     pub embedder: Arc<dyn Embedder>,
     /// 在途检索请求的取消登记表（`search_cancel` 用）。
     pub search_cancels: Arc<SearchCancels>,
+    /// 文件系统服务（W2-C2：`fs_*` 命令；写入后发 `SyncEvent{active}`）。
+    pub fs: Arc<FsServiceImpl>,
+    /// 同步服务（W2-C1/C3：手动触发/状态/周期 + 增量执行）。
+    pub sync: Arc<SyncServiceImpl>,
     /// LLM 网关（W3；未配置 env 时为 `None`，总结模式按契约降级）。
     pub llm: Option<Arc<dyn LlmGateway>>,
     /// 当前 LLM 配置（不含密钥）。
@@ -185,20 +236,41 @@ impl Services {
         let index_service: Arc<dyn IndexService> = index.clone();
         let kb = Arc::new(
             KbServiceImpl::new(
-                repo,
+                repo.clone(),
                 settings.clone(),
-                event_sink,
+                event_sink.clone(),
                 paths.storage_root.clone(),
             )
-            .with_ingest(parser, chunker, index_service)
+            .with_ingest(parser.clone(), chunker.clone(), index_service)
             .with_embedder(embedder.clone()),
         );
+        // W2-C1/C2：fs 发出 active 事件、sync 消费；fs_refresh 复用 sync 任务（进度走 sync://progress）。
+        let locator: Arc<dyn KbLocator> = Arc::new(OpenKbLocator { kb: kb.clone() });
+        let sync_service = Arc::new(SyncServiceImpl::new(
+            locator.clone(),
+            repo,
+            parser,
+            chunker,
+            Some(embedder.clone()),
+            index.clone(),
+            event_sink,
+        ));
+        let refresh_scheduler: Arc<dyn RefreshScheduler> = Arc::new(SyncRefreshScheduler {
+            sync: sync_service.clone(),
+        });
+        let fs_service = Arc::new(FsServiceImpl::new(
+            locator,
+            sync_service.clone(),
+            refresh_scheduler,
+        ));
         Ok(Self {
             kb,
             settings,
             index,
             embedder,
             search_cancels,
+            fs: fs_service,
+            sync: sync_service,
             llm,
             llm_cfg,
             paths,

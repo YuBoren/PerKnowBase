@@ -113,7 +113,7 @@ crates/storage/migrations/
 
 **不需要迁移的场景**：用户创建/删除/融合知识库、修改设置、切换 LLM——这些是数据或文件操作，结构不变。
 
-**硬规则**：只追加、不改已合入脚本；空库必须能顺序跑通（`scripts/check-migrations`）；只有 A 写脚本，B/C 提表需求（PR）。**当前状态（2026-10-31）**：两条链的 `0001_init.sql` 已建（app 3 表；kb 12 表 17 索引），由 `scripts/check-migrations.ps1` 在空库上顺序执行并校验，`SCHEMA_VERSION=1` 与 kb 链最高版本一致。
+**硬规则**：只追加、不改已合入脚本；空库必须能顺序跑通（`scripts/check-migrations`）；只有 A 写脚本，B/C 提表需求（PR）。**当前状态（2026-12-19）**：app 链 `0001_init.sql`（3 表）；kb 链 `0001_init.sql`（12 表 17 索引）+ `0002_file_is_dir.sql`（`file_node.is_dir`，0.1.3）；`SCHEMA_VERSION=2` 与 kb 链最高版本一致。
 
 ---
 
@@ -186,7 +186,7 @@ apps/desktop/
 
 规则：`commands/*.rs` 每个函数 ≤ 20 行；不允许出现循环、hash、解析、prompt 拼接；新增命令必须同步 `contracts/interface-contracts.md` §4 与生成 client。
 
-本地运行：先 `pnpm --dir apps/ui build`，再 `cargo run -p perknow-desktop`。`tauri.conf.json` 只配置 `frontendDist`（无 `devUrl`），因此 `cargo run` 直接加载 `apps/ui/dist`，不会去连 `localhost:1420`；改前端后需重新 build。若执行环境禁止写 `%APPDATA%`，debug 构建会把应用数据退回 `<cwd>/.tmp/appdata` 并打印 warning；也可显式设 `PERKNOW_APP_DATA`。WebView2 用户数据固定在 `<app_data>/webview2`，与 AppData 解耦。
+本地运行：普通模式用 `powershell -ExecutionPolicy Bypass -File scripts/run-desktop.ps1`；启动、低完整性与数据目录约定见 [`AGENTS.md`](../AGENTS.md) §11。`tauri.conf.json` 只配置 `frontendDist`（无 `devUrl`），直接加载 `apps/ui/dist`，不会去连 `localhost:1420`；改前端后需重新 build。
 
 ### 4.2 `apps/ui`（React 19 + TS，D 主）
 
@@ -291,6 +291,7 @@ tests/
 | `check-licenses.ps1` | 声明的依赖都已登记 `LICENSES/THIRD-PARTY.md` | A | 新增依赖时 |
 | `gen-types.ps1` / `.sh` | Rust→TS 类型与 command client 生成 | D（A 评审） | 改契约后 |
 | `dev.*` | 一键起 Tauri + Vite + sidecar（开发态） | D | 本地 |
+| `run-desktop.ps1` | 构建 UI/桌面，复制 exe 到普通目录并以 Medium 完整性启动（普通模式验收） | A | 本地普通模式 |
 
 **Phase-0 现状**：前五个脚本已可跑（用法与降级行为见 `scripts/README.md`）；`gen-types` 与 `dev` 由 D 在 Phase-1 提供。
 

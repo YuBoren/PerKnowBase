@@ -50,6 +50,7 @@ fn file_node(file_id: &str, rel_path: &str, seq: u32) -> FileNode {
         file_id: file_id.to_owned(),
         kb_id: KB.to_owned(),
         parent_id: None,
+        is_dir: false,
         rel_path: rel_path.to_owned(),
         name: rel_path.rsplit('/').next().unwrap_or(rel_path).to_owned(),
         kind: FileKind::Markdown,

@@ -27,7 +27,7 @@ A 的 `settings_set_llm_secret` 凭据库落地后改为从密钥库读取。
 
 - `contracts/interface-contracts.md` §3.8
 - `contracts/data-model.md` §2.9
-- 外部依赖：`reqwest 0.12`（rustls，见 `DEC-20261219-40`）、`tokio`、`serde_json`、`async-trait`。
+- 外部依赖：`reqwest 0.12`（rustls，见 `DEC-20261219-47`）、`tokio`、`serde_json`、`async-trait`。
 
 ## 测试
 

@@ -18,6 +18,7 @@ perknow-storage = { workspace = true }
 perknow-settings = { workspace = true }
 perknow-pipeline = { workspace = true }
 perknow-index = { workspace = true }
+perknow-fs = { workspace = true }
 async-trait = { workspace = true }
 # 导入导出：ZIP 读写 + 流式 SHA-256（DEC-20261213-36）
 zip = { workspace = true }

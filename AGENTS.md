@@ -1,6 +1,6 @@
 # AGENTS.md — 智能体入口
 
-> **先读这里，再动手。** 本文件只负责“**去哪儿找规则**”，不复制规则正文；规则以被指向的文件为准。你的角色在 §3 确认。
+> **先读这里，再动手。** 本文件负责入口与执行约定；领域规则以被指向的文件为准。你的角色在 §3 确认。
 > 项目：**PerKnowBase** — 本地优先、离线运行的个人语义知识库桌面应用（Tauri 2.x + Rust + React 19）。
 > 当前阶段：**Phase-0 契约冻结**（第 0 周）。只写骨架和文档，不写业务实现。
 
@@ -73,6 +73,7 @@
 | 文件/目录该放哪 | `docs/project-structure.md` |
 | 契约版本现在是多少 | `contracts/README.md` 顶部、`contracts/CHANGELOG.md` |
 | 新增依赖怎么登记 | `contracts/architecture-boundaries.md` §3.2 的 BAN-20；登记到 `LICENSES/`（清单格式见 `docs/project-structure.md` §7） |
+| 运行/启动约定、本机已知限制 | 本文 §11；交接执行要点见 [`STATUS.md`](STATUS.md) §6 |
 
 ---
 
@@ -252,5 +253,20 @@ python/parsers         MinerU sidecar（C）
 tests/integration, tests/e2e     集成 / 端到端
 scripts/, LICENSES/    校验生成（A/D）/ 第三方许可（A）
 ```
+
+## 11. 运行约定与已知限制
+
+本节是日常执行约定；真正阻塞开发/验证的事项只记 [`STATUS.md`](STATUS.md) §5，W3 计划工作项记 STATUS §3。背景决策见 `decisions.md`。
+
+| 项 | 约定 |
+|---|---|
+| 本地启动 | 普通模式用 `powershell -ExecutionPolicy Bypass -File scripts/run-desktop.ps1`。脚本先 build UI/桌面，再把 exe 复制到 `%LOCALAPPDATA%\PerKnowBase\PerKnowBase.exe` 并以 Medium 完整性启动；默认 `PERKNOW_APP_DATA=<repo>/.tmp/appdata`（已显式设置则沿用）。仓库目录若带 `Low Mandatory Level`，直接 `cargo run` 是 Low IL：AppData 不可写回退 `.tmp/appdata`，`ShellExecuteW` 返回 `ACCESS_DENIED`，仅管理员可用；**不要用 `cargo run` 做普通模式验收**（DEC-20261219-46）。 |
+| 前端加载 | `tauri.conf.json` 只配置 `frontendDist=apps/ui/dist`（无 `devUrl`），不连 `localhost:1420`；改前端后先 `pnpm --dir apps/ui build`（`run-desktop.ps1` 每次都会 build）。 |
+| Qdrant | 可选：仅当 `<app_data>/qdrant/bin/qdrant(.exe)` 存在时启用手写 HTTP REST 向量通道，否则自动降级 BM25-only；二进制不进仓库，安装/打包归 W5。 |
+| ONNX Runtime | 缺运行库时 `OnnxEmbedder` 自动退回 `HashingEmbedder`（仍可跑通向量通道）；CI 的 `onnx` 作业下载并缓存 ORT 1.17.3 实跑；GitHub 分支保护勾选 `onnx` required check 归 W3-X2（DEC-20261211-34 / DEC-20261213-38）。 |
+| W2 导出范围 | `kb_export` 暂只含 `kb.sqlite3` + `files/**`（+可选 cache），`manifest.index.tantivy=false`，不含索引快照；回导后重建 BM25；索引快照归 W3-A3（DEC-20261213-37）。 |
+| W2 语义检索兜底 | `EmbeddingGemma` 目前仅占位；无真实模型时用 `HashingEmbedder`（词面哈希），`search::expand` 只做英文复数与小型双语概念表的确定性召回兜底（doctors↔doctor、apple↔苹果），**不是通用语义理解**；真实多语种 embedding 与重建索引归 W3-B5（DEC-20261219-44）。 |
+| 新依赖与边界 | W3 的 `reqwest`、`notify`、`keyring`/加密库等新依赖一律先 DEC → 登记 `LICENSES/THIRD-PARTY.md` → 再改 `Cargo.toml`/`package.json`（BAN-20）；MinerU 保持独立进程 + JSON-RPC，AGPL 边界不变。 |
+| E2E 与本机测试 | 本机无 Chromium，E2E 未实跑，W5 前由 D 安装并跑通；sidecar round-trip 本机长临时路径失败、CI Linux 必过（当前未解决，见 STATUS §5）。 |
 
 本文属共享模块，改动走 PR + `[shared]` 并在 `decisions.md` 留痕（见 DEC-20261030-23）；保持简短，规则正文留在被指文件。

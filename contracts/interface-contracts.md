@@ -1,6 +1,6 @@
 # 接口契约（interface-contracts）
 
-> 版本：`contract_version = 0.1.2`　|　状态：**已冻结（2026-12-12，W1 收尾）**　|　owner：A（sidecar 段 C，检索/索引段 B）
+> 版本：`contract_version = 0.1.4`　|　状态：**已冻结（2026-12-19，W2 验收修复）**　|　owner：A（sidecar 段 C，检索/索引段 B）
 > 本文件规定：模块间 Rust 接口、前端↔后端命令与事件、Rust↔Python sidecar 协议、错误码与关键时序。
 > 字段级定义在 `data-model.md`；分层与禁令在 `architecture-boundaries.md`。**本文件与 `data-model.md` 冲突时，以 `data-model.md` 的字段定义为准，并立即提 PR 修正本文件。**
 
@@ -164,7 +164,7 @@ pub trait MetadataRepo: Send + Sync {
     fn file_get(&self, kb_id: &str, rel_path: &str) -> Result<Option<FileNode>>;
     /// 删除文件/目录（FK 级联 `file_hash`/`chunk`）；返回删除的 `file_node` 行数；不存在返回 0。
     fn file_delete(&self, kb_id: &str, paths: &[String]) -> Result<usize>;
-    /// 只返回**直接子节点**（不递归）；W1 按 `rel_path` 稳定排序，0.1.3 补 `FileNode.is_dir` 后改目录优先；`offset/limit` 作用于子节点。
+    /// 只返回**直接子节点**（不递归）；目录优先（`FileNode.is_dir=true` 在前），同组按 `rel_path` 稳定排序；`offset/limit` 作用于子节点。
     fn file_children(&self, kb_id: &str, rel_dir: &str, offset: u32, limit: u32) -> Result<Vec<FileNode>>;
     // 哈希
     /// 读文件级哈希；不存在返回 `None`。
@@ -224,6 +224,8 @@ pub trait FileSystemService: Send + Sync {
     async fn open_external(&self, kb_id: &str, rel_path: &str, at: Option<SourceLocation>) -> Result<()>;
     /// 在系统资源管理器中定位；任一路径缺失 → `PATH_NOT_FOUND`（不做部分成功）。
     async fn reveal(&self, kb_id: &str, rel_paths: &[String]) -> Result<()>;
+    /// 读取文件文本预览（只读；最多 `max_bytes`，超限截断；0.1.4）。不允许越出 `files/`。
+    async fn read_text(&self, kb_id: &str, rel_path: &str, max_bytes: u32) -> Result<TextPreview>;
     /// 对指定目录（`None`=全库）做一次全量对账，返回长任务句柄；不直接写索引。
     async fn refresh(&self, kb_id: &str, rel_dir: Option<String>) -> Result<OperationHandle>;
 }
@@ -320,7 +322,7 @@ pub trait IndexService: Send + Sync {
 ```
 
 - 双写顺序：先 Qdrant upsert，再 Tantivy commit；任一失败标记 `index_status=stale` 并返回 `INDEX_UNAVAILABLE`（可重试），**不得**只写一半后报告成功。
-- **W1 临时边界**：`ensure_collection` 只建 Tantivy、`upsert` 只收 `vector=[]`，`search_vector`/`snapshot`/`restore` 返回 `INDEX_UNAVAILABLE`；Qdrant collection 与向量通道在 W2 按本条补齐（DEC-20261208-32）。
+- **W2 装配边界**：配置了 Qdrant（`IndexStore::with_qdrant_if_installed`）时 `ensure_collection` 建/校验 collection，`upsert` 对全带向量批双写、全空向量批只写 Tantivy；未安装 Qdrant 的装配自动退回 BM25-only。`snapshot`/`restore` 仍属 W4（DEC-20261219-39）。
 - `search_vector`/`search_bm25` 只返回 `ScoredChunk{chunk_id, score, retriever}`，**不返回预览文本**；预览由 `MetadataRepo.chunk_get` 补齐（避免两套文本源）。
 
 ### 3.8 检索与 AI（B）
@@ -419,6 +421,7 @@ pub trait CommandRouter: Send + Sync {
 | `fs_open` | `{kb_id, rel_path, at?}` | `()` | C | `PATH_NOT_FOUND` |
 | `fs_reveal` | `{kb_id, rel_paths[]}` | `()` | C | `PATH_NOT_FOUND` |
 | `fs_refresh` | `{kb_id, rel_dir?}` | `OperationHandle` | C | `KB_BUSY` |
+| `fs_read_text` | `{kb_id, rel_path, max_bytes?}` | `TextPreview` | C | `PATH_NOT_FOUND` |
 | `search_minimal` | `SearchRequest` | `SearchResult` | B | `SEARCH_INVALID_REQUEST`、`INDEX_UNAVAILABLE` |
 | `search_summary` | `SearchRequest` | `SummaryResponse` | B | 上述 + `LLM_*`（可降级） |
 | `search_test` | `SearchRequest` | `PromptPackage` | B | `SEARCH_INVALID_REQUEST` |

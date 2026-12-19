@@ -1,7 +1,7 @@
 # 决策日志（decisions.md）
 
 > **作用**：异步、版本化的上下文沉淀。会影响对方模块的决定，先写这里，再改契约，再改代码；聊天里的结论不算数。
-> **日志版本**：`v1.6`　|　**基线**：`contract_version = 0.1.2`　|　**最近更新**：2026-12-13
+> **日志版本**：`v1.12`　|　**基线**：`contract_version = 0.1.4`　|　**最近更新**：2026-12-19
 > **追加式**：条目只允许改 `状态` 与追加 `后续` 行，不删除、不改写既成事实。历史版本由 git 提供。
 > 阅读方式：先看 §3 索引，找与自己模块相关的 `Accepted` 条目，按“影响”执行。
 
@@ -70,8 +70,15 @@
 
 | 编号 | 标题 | 状态 | 影响 | 契约版本 |
 |---|---|---|---|---|
-| DEC-20261219-40 | W3-B 引入 `reqwest`（rustls）实现 OpenAI 兼容 `LlmGateway`，总结模式接真实 LLM（DeepSeek 实测） | Proposed | B、A、C、D | 0.1.2 |
-| DEC-20261219-39 | W2-B 检索与索引：手写 Qdrant HTTP REST 向量通道 + Hybrid/RRF + PromptBuilder 降级 | Proposed | B、A、C、D | 0.1.2 |
+| DEC-20261219-47 | W3-B 引入 `reqwest`（rustls）实现 OpenAI 兼容 `LlmGateway`，总结模式接真实 LLM（DeepSeek 实测） | Proposed | B、A、C、D | 0.1.2 |
+| DEC-20261219-46 | 系统打开/定位改为进程内 `ShellExecuteW`（windows-sys）；修复 `open::that` 仍派生子进程的问题 | Accepted | C、A | — |
+| DEC-20261219-45 | 系统打开/定位改用 `open` crate（ShellExecute，无子进程）；拖拽目标放宽到文件/空白=根目录 | Accepted（实现由 46 修订） | C、D、A | — |
+| DEC-20261219-44 | W2 验收续修：向量统计回读、删除级联（temp_store=MEMORY）、查询扩展兜底、系统打开/reveal 走 shell start | Accepted | A、B、C、D | — |
+| DEC-20261219-43 | 知识依据浏览器图标操作/拖拽/导入：引入 Tauri dialog 插件（BAN-20） | Accepted | D、A、CI | — |
+| DEC-20261219-42 | W2 验收修复：内置文本预览命令 `fs_read_text`（0.1.4） | Accepted | C、D、A | 0.1.4 |
+| DEC-20261219-41 | W2 收尾：`is_dir` 0.1.3 落地、sync_task 持久化、ingest 目录节点与 D 空任务修复 | Accepted | 全员 | 0.1.3 |
+| DEC-20261219-40 | W2-C 同步/文件系统接入：目录节点约定、fs_refresh 复用 sync 任务、sync_task 持久化待 storage | Accepted | C、A、D | 0.1.3 |
+| DEC-20261219-39 | W2-B 检索与索引：手写 Qdrant HTTP REST 向量通道 + Hybrid/RRF + PromptBuilder 降级 | Accepted | B、A、C、D | 0.1.3 |
 | DEC-20261213-38 | CI 新增 `onnx` 作业：下载并缓存 ONNX Runtime 1.17.3，实跑 `onnx_interim` | Accepted | A、C、CI | — |
 | DEC-20261213-37 | W2 导入导出骨架：先不打包索引快照，回导后重建 BM25 | Accepted | A、B、C | 0.1.2 |
 | DEC-20261213-36 | 引入 `zip` 2.4 作为知识库导入导出打包格式（BAN-20） | Accepted | A、B、C、CI | 0.1.2 |
@@ -80,7 +87,7 @@
 | DEC-20261211-33 | sidecar 0.1.2 小项（options 映射 / cancel 参数名 / 标准错误码 / format 取值） | Accepted | A、C、B | 0.1.2 |
 | DEC-20261211-32 | 管线端口签名与嵌入数据类型（Chunker kb_id、Embedder 产出向量） | Accepted | C、B、A | 0.1.2 |
 | DEC-20261208-32 | 索引/检索引入 `tantivy` 0.26.2 + `tantivy-jieba` 0.21.0（BAN-20） | Accepted | B、A、C | 0.1.2 |
-| DEC-20261206-31 | `FileNode` 缺 `is_dir`：`file_children` 排序暂按 `rel_path` | Proposed | C、D、A、B | 0.1.3 |
+| DEC-20261206-31 | `FileNode` 增 `is_dir`（0.1.3 落地） | Accepted | C、D、A、B | 0.1.3 |
 | DEC-20261206-30 | 接口契约补方法级行为语义（0.1.1） | Accepted | 全员 | 0.1.1 |
 | DEC-20261205-29 | A 对 0.1.0 评审意见的裁决与冻结 | Accepted | 全员 | 0.1.0 |
 | DEC-20261205-28 | 前端依赖集合与命令 client 生成链（PD-02/PD-03） | Accepted | D、A、CI | 0.1.0 |
@@ -117,7 +124,7 @@
 ## 4. 决策详情（最新在上）
 
 
-### DEC-20261219-40 W3-B 引入 `reqwest`（rustls）实现 OpenAI 兼容 `LlmGateway`，总结模式接真实 LLM（DeepSeek 实测）
+### DEC-20261219-47 W3-B 引入 `reqwest`（rustls）实现 OpenAI 兼容 `LlmGateway`，总结模式接真实 LLM（DeepSeek 实测）
 
 - 日期：2026-12-19　决策者：B　状态：Proposed　契约版本：0.1.2（不改字段）
 - 影响：B（`crates/llm`、`crates/search`）、A（`LICENSES/` 的 reqwest 行、`settings_set_llm_secret` 凭据库、desktop 装配）、CI（新增 reqwest/rustls 依赖树）　通知：@A @C @D　确认：B 已提出，待 A 确认　关联：W3-B LLM 网关、`interface-contracts.md` §3.8、BAN-20、BAN-16、DEC-20261219-39
@@ -147,9 +154,155 @@
 
 ---
 
+### DEC-20261219-46 系统打开/定位改为进程内 `ShellExecuteW`（修正 DEC-45）
+
+- 日期：2026-12-19　决策者：A　状态：Accepted　契约版本：—（实现修复）
+- 影响：C（`crates/fs::system`、`LICENSES`）、A（验证）　通知：@C　确认：用户反馈 `open::that` 仍返回 `cannot open the file with the system application`　关联：DEC-20261219-45
+
+**根因（2026-12-19 实测确认）**：
+- 仓库目录带 `Low Mandatory Level:(OI)(CI)(NW)`，`cargo run` 生成的 `target\debug\perknow-desktop.exe` 继承该标签；以普通终端启动时应用进程完整性为 **Low (RID 4096)**（普通 PowerShell 是 Medium 8192）。低完整性进程调用 `ShellExecuteW` 打开文件/资源管理器被 Windows 以 `ERROR_ACCESS_DENIED (5)` 拒绝，AppData 也不可写而退回 `.tmp/appdata`。管理员终端提升后不再受低完整性限制，所以管理员模式正常；Obsidian 作为 Medium 桌面进程调用 ShellExecute 正常。
+- `open = 5.4.5` 默认 Windows 实现（`open::that`）实际派生 `powershell.exe`/`explorer.exe`；启用 `shellexecute-on-windows` 的 `that_detached` 在应用 Tokio 线程上实测阻塞且未打开。`open::that` 返回的泛化错误也掩盖了真实原因。
+
+**决策**：
+- Windows 下 `crates/fs::system::system_open` 直接调用 `windows_sys::Win32::UI::Shell::ShellExecuteW`（`lpVerb="open"`、`lpFile=UTF-16 路径`、`lpDirectory=父目录`、`SW_SHOWNORMAL`）；返回值 `>32` 成功，否则转 `io::Error` 并把 Win32 错误文本放进错误消息（不含路径，便于诊断）。不创建任何子进程；非 Windows 继续 `open::that`。
+- 应用启动必须保证进程为 **Medium 完整性**：`scripts/run-desktop.ps1` 构建后把 `target\debug\perknow-desktop.exe` 复制到 `%LOCALAPPDATA%\PerKnowBase\PerKnowBase.exe`（普通目录，无低完整性标签），以普通进程启动；默认设 `PERKNOW_APP_DATA=<repo>/.tmp/appdata` 以延续之前普通模式的数据，已显式设置则尊重。直接 `cargo run` 在带低标签的仓库仍会以 Low IL 运行，不能用于普通权限验收。
+- 实测：`%LOCALAPPDATA%` 副本进程 Medium；`fs_open`/`fs_reveal` 返回 `OK`，Notepad/Explorer 正常打开；原 `target` exe 低完整性下 `ShellExecuteW` 返回 os error 5。
+- 依赖按 BAN-20 登记：`windows-sys 0.59.0`（MIT OR Apache-2.0，Windows 目标限定）；`open` 仅非 Windows。
+
+**回滚**：恢复 `open::that` 并移除 windows-sys 依赖；不影响文件/索引数据。**运维注意**：不要用 `icacls target\debug\perknow-desktop.exe /setintegritylevel Medium`（Medium 进程对低标签文件会 Access denied）；复制到普通目录即可得到 Medium 文件；或由管理员清理仓库/目标的低完整性标签。
+
+---
+
+### DEC-20261219-45 系统打开/定位改用 `open` crate；拖拽目标为文件/空白时归并到同级/根目录
+
+- 日期：2026-12-19　决策者：A　状态：Accepted　契约版本：—（实现/交互修复，无接口变化）
+- 影响：C（`crates/fs::system`、`LICENSES`）、D（KnowledgeBrowserPage 拖拽）　通知：@C @D　确认：用户 W2 反馈“普通模式打开/定位仍被拒”与“无法拖回根目录”　关联：DEC-20261219-43/44
+
+**决策**：
+① `open_default`/`reveal` 改用 `open = 5.4.5` crate（Windows 走 ShellExecute，与 Electron/Obsidian 的默认打开同一系统入口），不再派生 `cmd.exe`/`explorer.exe` 子进程。根因判断：普通模式若是受限终端，`Command::spawn` 子进程会被拒绝/静默；Obsidian 作为正常桌面应用调用 ShellExecute 可直接经 shell 关联打开。`reveal` 打开文件父目录/文件夹本身。
+② `open_default`/`reveal` 仍为尽力而为；`fs_open`/`fs_reveal` 成功/失败都在内置查看器显示。新增依赖按 BAN-20 登记 `LICENSES/THIRD-PARTY.md`（MIT）。
+③ 知识依据树拖拽：悬停/拖到**文件夹**→移入该文件夹；拖到**文件**→移到该文件的同级目录（其父目录）；拖到目录树外/页面空白→移动到根目录。使用 HTML5 事件，`dragDropEnabled=false` 配合管理员模式；`moveEntry` 对已位于目标父目录的 no-op 给出“无需移动”提示。
+
+**回滚**：恢复 `system.rs` 旧实现并移除 `open` 依赖；拖拽回退仅影响 UI 目标计算，不改变 `fs_move` 契约。
+
+---
+
+### DEC-20261219-44 W2 验收续修：向量统计、删除级联、查询扩展与系统打开
+
+- 日期：2026-12-19　决策者：A　状态：Accepted　契约版本：—（0.1.4 实现修复，无接口变化）
+- 影响：A（`kb_service.list`、SQLite 连接）、B（`search` 查询扩展）、C（`sync::delete_node`、`fs::system`）、D（无 UI 变化）　通知：@B @C @D　确认：用户 W2 新问题清单　关联：`STATUS.md` §3（W3-B5）、`AGENTS.md` §11、`crates/search/src/expand.rs`
+
+**决策**：
+① `kb_list` 每次从各库 `kb_meta` 回读 `stats_files/chunks/vectors/failed`（不覆盖注册表缓存），避免同步/入库后界面长期显示“向量 0”。`stats_vectors` 为已解析且已索引文件对应的 chunk 数（无向量通道时是上界，UI 仅展示该估算）。
+② SQLite 写连接与只读连接增加 `PRAGMA temp_store=MEMORY`：受限环境下系统 TEMP 不可写，删除 `file_node` 时外键级联排序需要临时 B 树，原先报 `sqlite: unable to open database file`，导致“磁盘已删、目录树仍在”。
+③ `sync::delete_node` 先尽力删索引点，无论索引是否失败都执行 `file_delete`（元数据/块/哈希）；索引失败仍计入任务 `partial_failed`，残留点在检索时被 `chunk_get` 过滤。
+④ `search` 增加确定性查询变体兜底（`expand.rs`）：英文常见复数双向扩展（doctors↔doctor）、小型双语概念表（apple↔苹果 等）。BM25 与向量两路都按变体召回并按 chunk_id 取最高分合并；原始查询失败仍如实上报。**这是 W2 无真实多语种 embedding 模型时的召回兜底，不是通用语义理解**；真实模型接入登记为 W3 缺口。
+⑤ Windows `fs_open`/`fs_reveal` 尝试过 `cmd /C start`，最终由 DEC-20261219-46 修订为进程内 `ShellExecuteW`（并确认根因是 Low Mandatory Level 导致的 Low IL）；结果仍在查看器中反馈。
+⑥ 窗口配置 `dragDropEnabled: false`：关闭 Tauri/WebView2 的原生文件拖放拦截，让浏览器 HTML5 `dragstart/dragover/drop` 事件可接收；目录树拖拽移动改由这些事件调用 `fs_move`（管理员模式下原生拦截被 UIPI 拒绝的现象随之消除）。
+
+**回滚**：各修复相互独立；回退 `expand.rs` 只影响查询扩展召回；`temp_store=MEMORY` 仅影响 SQLite 临时存储位置。
+
+---
+
+### DEC-20261219-43 知识依据浏览器图标操作/拖拽/导入：引入 Tauri dialog 插件（BAN-20）
+
+- 日期：2026-12-19　决策者：A　状态：Accepted　契约版本：—（不新增命令/字段）
+- 影响：D（KnowledgeBrowserPage/TextPreviewModal）、A（Cargo/权限/许可）、CI（新增 Rust/JS 依赖）　通知：@D　确认：用户 W2 补充验收要求　关联：`LICENSES/THIRD-PARTY.md`、`apps/desktop/src-tauri/capabilities/default.json`、W2 验收修复
+
+**决策**：
+① 引入官方 `tauri-plugin-dialog = "2"`（解析到 2.9.0）与 `@tauri-apps/plugin-dialog = 2.9.0`，仅在 capability 增加 `dialog:allow-open`；用于导入文件/文件夹的原生图形选择，不开放任意文件读写插件权限。
+② 知识依据浏览页：顶部“刷新”合并同步/对账（唯一刷新入口）+ 打开知识库位置 + 导入文件 + 导入文件夹（根目录）；文件夹行增加图标操作（导入文件/导入文件夹/删除/打开位置/刷新该文件夹），带 `title` 悬浮说明；文件预览增加删除/打开位置/手动更新；文件与文件夹支持 HTML5 拖拽移动到目标目录/根目录。
+③ 知识库页“刷新”合并为唯一入口：有当前库时同步并刷新列表，无当前库时仅刷新列表；都显示反馈。
+④ 复用既有 `fs_add_files`/`fs_add_folder`/`fs_remove`/`fs_move`/`fs_refresh`/`fs_reveal`，不改契约字段与命令表。
+⑤ Windows `open_default` 从直接 `explorer path` 改为 `cmd /C start "" "path"`，避免普通权限下 explorer DDE/上下文导致静默不打开；`fs_open` 结果始终在查看器内给出反馈。
+
+**理由**：原生图形选择需要 Tauri dialog 插件；拖拽/图标操作只编排既有 `FileSystemService` 命令，避免重复实现文件系统逻辑。只给 `dialog:allow-open` 最小权限。
+
+**回滚**：移除插件初始化、capability 权限、两个依赖及 UI 操即可；不影响既有文件/索引数据。
+
+---
+
+### DEC-20261219-42 W2 验收修复：内置文本预览命令 `fs_read_text`（0.1.4）
+
+- 日期：2026-12-19　决策者：A　状态：Accepted　契约版本：**0.1.3 → 0.1.4（MINOR，新增命令/类型）**
+- 影响：C（`FileSystemService` 增加 `read_text`）、D（内置查看器定位命中行）、A（命令表/注册/生成物）　通知：@C @D　确认：用户 W2 手动验收要求修复“只能打开文件、不能跳转到行”与普通权限打开失败　关联：`STATUS.md` §5、`interface-contracts.md` §3.4/§4、W2 验收问题
+
+**决策**：
+① 新增只读端口 `FileSystemService::read_text(kb_id, rel_path, max_bytes) -> TextPreview` 与命令 `fs_read_text`，不依赖外部默认应用；`max_bytes` 缺省 512 KiB、夹到 1 B..=2 MiB，UTF-8 有损解码，`truncated` 表示截断。
+② 前端命中卡片点击先打开内置文本查看器：按 `SourceLocation::Text` 高亮并滚动到命中行；仍提供“用系统应用打开”调用既有 `fs_open`（`at` 仅提示）。
+③ 命令表 39→40；`TextPreview{content,size,truncated}` 为契约公开 DTO；版本升 0.1.4，TS 重新生成。
+④ 验收问题同时修复：知识库页/检索页发混合检索（BM25+向量+RRF）；知识依据页提供目录树；知识库页“刷新”总有反馈并新增“手动更新”（`sync_trigger` all）；`stats_refresh` 统计已索引块的向量条目数。
+
+**理由**：OS 默认应用没有统一的“打开到第 N 行”协议，且普通权限下 explorer 关联可能静默失败；内置查看器让定位与错误反馈在应用内确定可控。
+
+**影响**：
+- [x] `contracts/*` 0.1.4、`CHANGELOG`、`crates/contracts` `TextPreview`
+- [x] `crates/fs` `read_text` + `apps/desktop` DTO/命令/注册/命令表
+- [x] D：内置文本查看器、知识依据目录树、混合检索请求、手动更新与刷新反馈
+- [ ] W3 起可再提供“在编辑器中打开到行”的平台适配（不阻塞）
+
+**回滚**：移除 `fs_read_text` 与查看器即可回到 0.1.3；不影响已有命令/表。
+
+---
+
+### DEC-20261219-41 W2 收尾：`is_dir` 0.1.3、sync_task 持久化、ingest 目录节点与空任务修复
+
+- 日期：2026-12-19　决策者：A　状态：Accepted　契约版本：**0.1.2 → 0.1.3（MINOR）**
+- 影响：全员（契约、storage、kb/fs/sync、UI 生成物）　通知：@B @C @D　确认：用户要求 W2 各角色任务收尾　关联：DEC-20261206-31、DEC-20261219-39、DEC-20261219-40、`STATUS.md` W2/W3
+
+**决策**：
+① 接受 B 的 DEC-39 与 C 的 DEC-40；W2 剩余跨角色项由 A 在本轮收尾。
+② `FileNode.is_dir` 以可选布尔（serde default=false）进入 `0.1.3`；`file_node` 新列由 `kb/0002_file_is_dir.sql` 添加，并按 W2 目录约定回填旧库；`SCHEMA_VERSION` 升 2；`file_children` 按 `is_dir DESC, rel_path` 排序。
+③ `MetadataRepo::sync_task_create/update` 落地：create 插入（重复 id → `INTERNAL`），update 更新状态/范围/计数/错误/时间（不存在 → `INTERNAL`）。
+④ `kb::ingest` 改用 `perknow_fs::tree::ensure_dir_node` 建目录节点与 parent_id；文件节点 `is_dir=false`；目录节点 `is_dir=true`。
+⑤ D 的 `sync-status-store` 以 `phase==="done"` 判定结束（空任务 done=0,total=0 不再卡“同步中”）。
+⑥ 版本 0.1.2 → 0.1.3；重新生成 `FileNode.ts`/`version.ts`；`search_summary/test/cancel` 状态已为 Implemented；`data-model.md` §2.16 登记 `VectorSearcher`/`VectorHit`。
+
+**理由**：W2 出口要求混合检索、手动增量同步与多文件树可用；旧的目录启发式与 sync_task 占位会让浏览器、同步历史依赖未定义的约定。`is_dir` 为兼容旧 JSON 的 MINOR 新增，migration 回填保证旧库可读。
+
+**影响**：
+- [x] `contracts/*`、`CHANGELOG`、`crates/contracts`、`version.ts`、`FileNode.ts`
+- [x] `crates/storage` migration 0002 + storage 读写/排序 + sync_task 持久化
+- [x] `crates/fs/src/tree.rs`、`crates/sync/src/worker.rs`、`crates/kb/src/ingest.rs`
+- [x] `apps/ui/src/features/sync-status/sync-status-store.ts` + 测试
+- [x] `STATUS.md` 切到 W3 看板
+
+**回滚**：删除 migration 0002 与 `is_dir` 字段/排序即可回到 0.1.2 的 W2 行为；已写入新列的库不能降级打开（schema_version=2 → `KB_SCHEMA_TOO_NEW`）。
+
+---
+
+### DEC-20261219-40 W2-C 同步/文件系统落地：目录节点暂用 skipped 约定、fs_refresh 复用 sync 任务、sync_task 持久化待 storage
+
+- 日期：2026-12-19　决策者：C　状态：Accepted　契约版本：0.1.2/0.1.3（W2 收尾）
+- 影响：C（`crates/fs`、`crates/sync`）、A（desktop 装配/命令注册、`crates/storage`、`crates/kb` ingest）、D（浏览器目录树、sync-status store）　通知：@A @D　确认：C 提出，**A/D 2026-12-19 W2 收尾确认**（A 已实现 sync_task 与 ingest 目录节点；D 已修空任务终态；`is_dir` 已随 0.1.3 落地）　关联：W2-C1/C2/C3、W2-X2、DEC-20261206-31、interface-contracts.md §3.4/§3.6/§4/§5、data-model.md §2.2/§5.4
+
+**决策**：
+① **fs/sync 的外壳注入点（不改依赖方向）**：fs 不依赖 kb/sync；`perknow-fs` 定义 `KbLocator`（按 kb_id 取当前打开库的 root/files_root/共享 `Arc<SqliteKbRepo>`）、`SyncEventSink::submit(SyncEvent)`、`RefreshScheduler::schedule(kb_id, scope) -> SyncTask`。desktop 的 `services.rs` 用 `OpenKbLocator`（`KbServiceImpl::current/current_repo`）与 `SyncRefreshScheduler`（`SyncServiceImpl::trigger`）适配；`SyncServiceImpl` 实现 `SyncEventSink`。desktop `Cargo.toml` 增加 `perknow-fs`/`perknow-sync`/`async-trait`（后者已在 LICENSES）。
+② **W2 目录节点表示（`is_dir` 未落地前）**：`file_node` 写目录行：`kind=other, ext=null, size=0, content_hash=null, parse_status=skipped`（`perknow_fs::tree::is_dir_node` 判定）；文件行一律带 `parent_id`。fs 的 add/move 与 sync 的 create/modify/对账经 `tree::ensure_dir_node` 补建目录行并修正 `parent_id`；`fs_list_children` 只读，按 `rel_path` 的父目录分组（不依赖 parent_id 链）。0.1.3 落地后 C 改为写/读 `is_dir=true` 并恢复“目录在前”排序，D 重跑 gen-types。
+③ **W1 扁平数据自愈 & A 的 ingest**：W1 `kb::ingest` 给所有文件写 `parent_id=null` 且不建目录行；C 的第一次 `fs_refresh`/`sync_trigger`（All 或目录 Paths）会补目录行并修正父指针。**首次 refresh 之前**只由嵌套文件隐含的目录不出现在根列表（`list_children` 是只读方法，不能自愈写入）。请 A 在 `kb::ingest` 里复用 `perknow_fs::tree::ensure_dir_node` 建目录行与 parent_id（或 create 完成后调度一次 sync 任务），否则 W4 浏览器需先触发 `fs_refresh`。
+④ **`fs_refresh` 的句柄与进度**：`fs_refresh(kb_id, rel_dir)` → `RefreshScheduler` → `SyncServiceImpl::trigger`；返回 `OperationHandle{ op_id = SyncTask.task_id, kind=fs_refresh, started_at=task.created_at }`；进度只发 `sync://progress`（`phase=scanning/indexing/done`），**不**发 `kb://op-progress`/`kb://op-done`（§5 规定这两事件发布者是 A 的 kb 操作；fs_refresh 的任务状态用 `sync_status`/`sync://progress` 查）。`kb_cancel_op` 取消 fs_refresh 不在 W2 范围（sync 取消随 W3/W4）。
+⑤ **`sync_*` W2 范围**：`trigger` 返回 queued 任务并后台执行；同库运行中再触发 → `SYNC_IN_PROGRESS`；`status` 读内存快照（running_task_id/pending_events/watched/interval_secs/last_success_at/last_error）；`set_interval` 只校验 10..=3600 并写 `AppSettings.watch.interval_secs`（W2 不启定时器）；`start/stop` 只维护期望的 `watched`（真实 `notify` watcher 属 W3，须先走 BAN-20 DEC + LICENSES）。`fs_*` 的 active 事件经 `SyncEventSink::submit` 入队，空闲时起 `trigger=active` 任务消费；运行中到达的排队，当前任务结束后自动消费。
+⑥ **增量执行口径**：`content_hash` 未变且 `parsed+indexed` → 不调 parser（no-op，仅修正漂移字段）；否则 `parser.parse`（`SidecarParser` 自带缓存，命中不启 sidecar）→ `RecursiveChunker` → `Option<Embedder>`（None 时 vector=[] 走 BM25-only；Some 则 `embed_chunks` 后整批带向量写）→ 先 `index.delete` 旧 chunk_id 再 `index.upsert` 新点 → `chunk_replace_file` → `file_node`/`file_hash`。move 不解析不嵌入：只改 `rel_path`/`name`/`parent_id`/`file_hash.rel_path` + `index.update_path`；delete：先 `index.delete` 再 `file_delete`（目录按 DB 子树递归、最深优先）。任务开始时先 `ensure_collection`（与 A 的 ingest 同 cfg）。单文件失败写 `file_node.error` + `index_status=failed/stale`，记 `task.errors`（≤100）并继续 → `partial_failed`；`status.last_error` 只放摘要。W2 单文件串行（≤2 并发上限满足）。
+⑦ **`sync_task` 持久化待 A**：`MetadataRepo::sync_task_create/update` 现在是 storage 占位（返回 `INTERNAL`）。C 已按契约调用（create → running → 终态 update）但**尽力而为**：失败只 `tracing::debug!`，不阻断同步；当前任务历史只在内存（`status` 快照/`sync://progress`），`sync_task` 表为空。请 A 按 data-model §4.2 的 `sync_task` DDL 实现这两个方法；落地后 C 无需再改代码即自动落库。
+⑧ **空任务最终帧**：`finalize` 恒发 `phase=done,done=total`；`total=0`（空库/无事可做）时最终帧是 `done=0,total=0`。D 的 `sync-status-store.applySyncProgress` 目前只按 `total>0 && done>=total` 判定结束 → 空任务会卡在“同步中”，请 D 改为（或同时）按 `phase==="done"` 判结束。
+
+**理由**：W2 要求 `fs_*`/`sync_*` 命令可用、写盘后发 active 事件、增量四类路由且缓存命中不重解析；fs 不能依赖 sync/kb（§2 依赖矩阵），只能由外壳注入。`is_dir` 尚未进 0.1.2（DEC-20261206-31 仍待 A），目录行必须有可判定的 W2 约定；storage 的 sync_task 占位与 `kb::ingest` 的扁平节点属 A 的目录，C 不能直接改，只能按上述口径兜底并留协作项。
+
+**影响**：
+- [x] C：`crates/fs`（ports/service/tree/system + tests 7）、`crates/sync`（ports/router/service/worker + tests 5+5）、两个 README
+- [x] C：`apps/desktop/src-tauri/src/{commands/fs.rs,commands/sync.rs,dto/fs.rs,dto/sync.rs,services.rs,commands/mod.rs,dto/mod.rs,commands/table.rs,lib.rs,Cargo.toml}`、`Cargo.lock`（注册 8 条 fs_* + 3 条 sync_*、装配 fs/sync）
+- [x] A：实现 `MetadataRepo::sync_task_create/update`（crates/storage；已落 INSERT/UPDATE，任务历史可持久化）
+- [x] A：`kb::ingest` 补目录行/parent_id（复用 `perknow_fs::tree::ensure_dir_node`；0.1.3 目录节点 `is_dir=true`）
+- [x] D：`sync-status-store` 以 `phase==="done"` 判定空任务结束（含 done=0/total=0 用例）
+- [x] A/D：确认本 DEC；W2-X2（0.1.3 `is_dir` + migration + 排序 + gen-types）已落地
+
+**回滚**：`services.rs` 不装配 `fs`/`sync` 两个字段并移除 `invoke_handler` 的 11 条命令即可回到 W2 前状态（`perknow-fs`/`perknow-sync` 的依赖与代码可保留）；不改任何表结构/契约字段/生成物。
+
+---
+
 ### DEC-20261219-39 W2-B 检索与索引：手写 Qdrant HTTP REST 向量通道 + Hybrid/RRF + PromptBuilder 降级
 
-- 日期：2026-12-19　决策者：B　状态：Proposed　契约版本：0.1.2（不改字段）
+- 日期：2026-12-19　决策者：B　状态：Accepted　契约版本：0.1.2/0.1.3（W2 收尾）
 - 影响：B（`crates/index`、`crates/search`）、A（桌面装配 / 命令注册 / `crates/kb` 入库）、C（建库入库调用方）　通知：@A @C @D　确认：B 已提出，待 A 确认　关联：W2-B1~B4、`data-model.md` §3.1、`interface-contracts.md` §3.7/§3.8/§7.3、DEC-20261208-32、DEC-20261026-08
 
 **决策**：
@@ -168,8 +321,8 @@
 - [x] `crates/index/src/qdrant.rs`（新，HTTP 客户端 + 5 端点）、`service.rs`（`VectorSearcher` 端口 + 双写/降级）、`model.rs`（`VectorHit`）
 - [x] `crates/search/src/service.rs`（RRF/降级/取消/三模式）、`prompt.rs`（`PromptBuilderImpl` + 降级总结）、`ports.rs`（`Retriever` 改 async、`PromptBuilder`）、`Cargo.toml`（+pipeline）
 - [x] `crates/kb/src/ingest.rs`、`service.rs`；`apps/desktop/src-tauri/src/{services.rs,commands/search.rs,commands/table.rs,lib.rs,dto/search.rs,dto/mod.rs}`；`scripts/check-deps.ps1`
-- [ ] A：`contracts/data-model.md` §2.16 登记新增的内部端口 `VectorSearcher`/`VectorHit`（与 `Bm25Searcher`/`Bm25Hit` 对称；若 A 认为应并入已有名字可改）
-- [ ] A：`search_summary`/`search_test`/`search_cancel` 三条命令的 `Status` 改为 `Implemented`（本 PR 已改 `table.rs` 与 `lib.rs`）
+- [x] A：`contracts/data-model.md` §2.16 登记新增的内部端口 `VectorSearcher`/`VectorHit`（与 `Bm25Searcher`/`Bm25Hit` 对称；若 A 认为应并入已有名字可改）
+- [x] A：`search_summary`/`search_test`/`search_cancel` 三条命令的 `Status` 改为 `Implemented`（本 PR 已改 `table.rs` 与 `lib.rs`）
 - [ ] A：W3 的 `LlmGateway` 落地后，把 `summarize` 的降级分支换成真实调用（契约已写明）
 
 **回滚**：`IndexStore` 退回 `new`（BM25-only）即可断开 Qdrant 通道；search 的 RRF 退化为 `Hybrid → BM25-only` 降级路径（`degraded=true`）。不涉及 schema/字段变化。
@@ -275,7 +428,7 @@
 - [x] `crates/pipeline/models/`（`text-projection-64-768.onnx` + 生成脚本 + 说明）
 - [x] `crates/pipeline/tests/onnx_interim.rs`（无运行库时打印 skip）
 - [ ] A：W5 打包 ONNX Runtime 动态库（版本 ≥1.17，许可 MIT）并设置 `ORT_DYLIB_PATH`/`PERKNOW_ORT_DYLIB`
-- [ ] CI：提供 ORT 运行库后，`onnx_interim` 用例从 skip 转为实跑（见 `STATUS.md` §5）
+- [x] CI：`onnx` 作业下载并缓存 ONNX Runtime 1.17.3，实跑 `onnx_interim`（DEC-20261213-38；见 `AGENTS.md` §11）
 - [ ] C：W2 换语义模型（embeddinggemma-2-768 或更小模型）前补 DEC（体积、许可、量化方案）
 
 **回滚**：删除 `ort` 依赖与 `src/onnx.rs`（`lib.rs` 的 `mod onnx` 一并删）、模型目录与测试即可；`HashingEmbedder` 保持可用，`Cargo.lock` 回退到不含 ort 的版本。
@@ -362,7 +515,7 @@
 
 ### DEC-20261206-31 `FileNode` 缺 `is_dir`：`file_children` 排序暂按 `rel_path`
 
-- 日期：2026-12-06　决策者：A　状态：Proposed　契约版本：**target 0.1.3（MINOR，W2 落地）**
+- 日期：2026-12-06　决策者：A　状态：Accepted　契约版本：**0.1.3（MINOR，已落地）**
 - 影响：C（`fs` 写入文件树）、D（目录树 UI）、B/A（读取方）　通知：@C @D @A @B　确认：A 已提出，待 C/D 确认 → **C 2026-12-11 同意**（fs 写入时置 `is_dir`；目录树按 `is_dir` 分组，W2 落地）→ **D 2026-12-16 同意**（前端目录树按 `is_dir` 分组渲染；`FileNode.is_dir` 为可选布尔，生成类型由 `scripts/gen-types` 重跑、无需手改）　关联：`contracts/interface-contracts.md` §3.3、`contracts/data-model.md` §2.2/§4.2、W1-A2
 
 **决策**：① 契约 §3.3 要求 `file_children` “目录在前、名称排序”，但 `FileNode` 与 `file_node` 表**没有目录标记**（`kind` 是 12 种文件类型，不含目录）；用 `ext IS NULL`/`content_hash IS NULL` 推断不可靠。② `0.1.2` 给 `FileNode` 增可选字段 `is_dir: bool`（默认 `false`）并给 `file_node` 增列（新增 migration）。③ 在此之前，`MetadataRepo::file_children` 按 `rel_path` 升序稳定排序返回；UI/调用方**不得**假设“目录在前”，需要分组时按自身数据判断。④ W1 不阻塞：`create` 阶段还不写 `file_node`，目录树由 `fs` 落地时统一写。
@@ -370,11 +523,13 @@
 **理由**：排序规则依赖一个契约里不存在的字段，先按稳定序返回能保证快照可复现（§3.0 规则 7），也不会让实现自创一套“目录判定”；补字段属于 MINOR（新增可选 + 新增列），成本低于改 `kind` 枚举（MAJOR）。
 
 **影响**：
-- [ ] `contracts/data-model.md` §2.2/§4.2 增 `is_dir`，`CHANGELOG` 记 0.1.3
-- [ ] `crates/contracts` `FileNode.is_dir`（默认 false；ts-rs 重新生成）
-- [ ] `crates/storage` 新增 migration `0002_file_is_dir.sql` + 查询/写入列
-- [ ] C：`fs` 写入时置 `is_dir`；D：目录树按 `is_dir` 分组
-- [x] W1-A2 以 `rel_path` 排序并在 `ports.rs` 注明偏差
+- [x] `contracts/data-model.md` §2.2/§4.2 增 `is_dir`，`CHANGELOG` 记 0.1.3
+- [x] `crates/contracts` `FileNode.is_dir`（默认 false；ts-rs 重新生成）
+- [x] `crates/storage` 新增 migration `0002_file_is_dir.sql` + 查询/写入列 + 目录优先排序
+- [x] C：`fs` 写入时置 `is_dir`；D：目录树按 `is_dir` 分组
+- [x] W1-A2 以 `rel_path` 排序并在 `ports.rs` 注明偏差（W1 临时口径，0.1.3 已替换）
+
+**后续更新（2026-12-19）**：0.1.3 落地；`SCHEMA_VERSION=2`，旧库 migration 按 legacy 约定回填 `is_dir=1`；`file_children` 改为 `ORDER BY is_dir DESC, rel_path`。D 重跑 `scripts/gen-types` 即可获得 `FileNode.is_dir`。
 
 **回滚**：若 0.1.2 不采纳该字段，保持 `rel_path` 排序即可，调用方不受影响；不要用启发式规则替代。
 

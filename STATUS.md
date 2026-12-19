@@ -8,100 +8,100 @@
 
 | 项 | 值 |
 |---|---|
-| 阶段 | **Phase-1 / W2：极简模式闭环** |
-| 契约版本 | `0.1.2` 已冻结（2026-12-12，W1 收尾）；下一增量走 `0.1.3`，流程见 `contracts/README.md` §2/§3 |
-| 分支 | `dev-b`（B 当前开发分支；`master` 稳定） |
-| 当前里程碑 | W2：混合检索（BM25+向量+RRF）、手动增量同步、多标签/预览/跳转 |
+| 阶段 | **Phase-1 / W3：总结、测试与自动同步** |
+| 契约版本 | `0.1.4` 已冻结（2026-12-19，W2 验收修复：内置文本预览 `fs_read_text`）；下一增量走 `0.1.5`，流程见 `contracts/README.md` §2/§3 |
+| 分支 | `ybr`（开发分支；`master` 稳定） |
+| 当前里程碑 | W3：LLM 总结/测试模式、历史服务、自动监听与引用跳转 |
+| 本地启动 | 普通模式用 `powershell -ExecutionPolicy Bypass -File scripts/run-desktop.ps1`；约定见 [`AGENTS.md`](AGENTS.md) §11，执行要点见 §6 |
 | 更新日期 | 2026-12-19 |
 
-W1（建库 → 解析/分块 → BM25 → UI 极简检索）已完成：建库会自动解析 native 文本并建 BM25 索引；`search_minimal` 已由外壳接通。完成记录在 git、PR 与 `DEC-20261208-32`/`DEC-20261211-32`/`DEC-20261211-33`；本文件只列 W2 未完成项。
+W2（BM25+向量+RRF 混合检索、手动增量同步、文件系统命令、多标签/预览/跳转）已完成并收尾：0.1.3 落地 `FileNode.is_dir`、`sync_task` 持久化、`kb::ingest` 目录节点与空任务终态修复；混合检索实测 `degraded=false`（`bm25_candidates=1`、`vector_candidates=2`）。**2026-12-19 验收修复（0.1.4）**：知识依据页目录树、默认混合检索请求、知识库页手动更新/刷新反馈、内置文本查看器按命中行高亮（不依赖管理员或系统默认应用）；`fs_read_text` 新增。**2026-12-19 浏览器操作补齐（DEC-20261219-43）**：文件夹行图标（导入文件/文件夹、删除、打开位置、刷新该文件夹）、拖拽移动、顶部“刷新”合并对账/打开知识库位置/导入；文件预览增加删除/打开位置/手动更新；引入 Tauri dialog 插件（仅 `dialog:allow-open`）；Windows 系统应用打开/定位改为进程内 `ShellExecuteW`（`windows-sys`；`open` 仅非 Windows），普通模式需以 Medium 完整性启动（见 [`AGENTS.md`](AGENTS.md) §11）；窗口 `dragDropEnabled=false` 让目录树 HTML5 拖拽在管理员模式也可用；拖到文件=同级目录、拖到页面空白/边缘=根目录。
 
 ## 2. Phase-1 里程碑
 
 | 周 | 目标 | 出口判据 |
 |---|---|---|
-| W1 | 文本 MVP（已完成） | 从文件夹建库（txt/md/ipynb）；BM25 极简检索返回文件+行号；UI 可建库/开库/搜索 |
-| **W2** | 极简模式闭环 | 混合检索（BM25+向量+RRF）；手动增量同步；多标签与行号跳转 |
-| W3 | 总结/测试 + 自动同步 | LLM 总结带引用跳转；测试模式输出提示词；监听触发四类变更 |
+| W1 | 文本 MVP（已完成） | 建库（txt/md/ipynb）、BM25 检索、UI 极简检索 |
+| W2 | 极简模式闭环（已完成） | 混合检索（BM25+向量+RRF）、手动增量同步、多标签与行号跳转 |
+| **W3** | 总结/测试 + 自动同步 | LLM 总结带引用跳转；测试模式输出提示词；监听触发四类变更 |
 | W4 | 多格式 + 图片 | PDF/docx/html/xlsx/csv/图片可解析检索；历史 UI；设置导入导出 |
 | W5 | 质量收敛 | CI/打包/Qdrant 集成；性能与并发达标；E2E 与兼容冒烟 |
 | W6 | 验收交付 | 安装包、导出包、性能报告、格式矩阵、验收脚本 |
 
 > 周次与人员职责见 [`任务分工建议.md`](任务分工建议.md) §四；目录与 crate 见 [`docs/project-structure.md`](docs/project-structure.md)。
 
-## 3. W2 任务看板
+## 3. W3 任务看板
 
 ### A — 平台与知识库
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W2-A1 | `kb_export` / `kb_import` 骨架（ZIP + manifest + 版本/校验和） | 完成 | `archive.rs`：导出当前打开库（WAL checkpoint + manifest + checksums），导入按 format→format_version→contract_version→schema_version→checksums→文件数 校验，成功后重写主键/注册/重建 BM25；单测 `export_then_import_roundtrip` 通过；索引快照留 W3（DEC-20261213-37） |
-| W2-A2 | `kb_cancel_op` + 长任务进度/取消 | 完成 | 在途任务表（`kb_list.in_flight_op`）+ `kb://op-progress`（copying/indexing/extracting/packing）+ create/import/export 取消清理 + `kb_cancel_op` 注册；前端 `useKbOpProgress` 展示进度 |
-| W2-A3 | 错误模型完善（`user_message_key`/`retryable` 全链路） | 完成 | `locales/zh-CN` 补齐 30 条 `error.*` 文案，`lib/errors.errorText()` 统一取文案，知识库页显示本地化提示 + `retryable` 时的“重试”按钮 |
+| W3-A1 | `kb_merge` 初版（复制/移动 + merge journal） | 未开始 | 两库可融合；失败可按 journal 回滚；先写 DEC |
+| W3-A2 | `set_llm_secret` + 密钥存储后端 | 未开始 | 密钥走系统凭据库/加密存储；不落日志/事件；先写 DEC/许可 |
+| W3-A3 | 导出接入索引快照（B 提供 snapshot 后） | 未开始 | 导出包含 `kb/index/**` 并可回导；`manifest.index.tantivy=true` |
 
-### B — 检索与索引
+### B — 检索与 AI
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W2-B1 | Qdrant 进程 + collection/向量 upsert | 完成 | `IndexStore::with_qdrant` 建/校验 collection（HTTP REST，批 64 `wait=true`）；双写失败 → `INDEX_UNAVAILABLE`，入库标 `index_status=stale` |
-| W2-B2 | Hybrid：BM25 + Vector + RRF | 完成 | 两路各 top50 → 加权 RRF(k) → 过滤/截断；单路失败降级并置 `degraded`；`retrieval` 统计正确 |
-| W2-B3 | `search_summary` / `search_test` / `search_cancel` 命令 | 完成 | 三命令已注册；`search_test` 返回 `PromptPackage`；`search_summary` 无 LLM 网关时走契约降级（`degraded=true` + 拼接上下文 + `LLM_NOT_CONFIGURED`；W3 接 `LlmGateway`） |
-| W2-B4 | `Embedder` 接入建库与检索 | 完成 | `kb::ingest` 接入 `Embedder`（有则建库写向量，无则 BM25-only）；查询用 `embed_query`；ONNX 不可用退回 `HashingEmbedder`，Qdrant 未装退回 BM25-only |
+| W3-B1 | `LlmGateway` 真实调用 + `llm_probe` | 未开始 | 配置可用时完成补全/探活；超时/重试/错误码按契约；先写 DEC/许可 |
+| W3-B2 | `HistoryService` 实现 + `history_*` 命令 | 未开始 | 历史落库/分页/删除/快照悬空语义可用；W2 的 history 占位替换 |
+| W3-B3 | `search_summary` 接真实 LLM 与引用校验 | 未开始 | 有配置时输出总结 + `[n]` 引用；越界降级；无配置保持契约降级 |
+| W3-B4 | `search_test` 提示词包收尾 | 未开始 | 预算截断、`truncated`、引用与模式校验通过 |
+| W3-B5 | 接入真实多语种语义嵌入模型并重建索引 | 未开始 | 替换 W2 的 `HashingEmbedder`/`search::expand` 兜底；`doctors↔doctor`、`apple↔苹果` 等不依赖小词表也可召回；先按 BAN-20 写 DEC/许可并评估模型体积、量化方案 |
 
 ### C — 数据管线与同步
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W2-C1 | `SyncService` 手动触发/状态/周期 | 未开始 | `sync_trigger/status/set_interval` 可用；单库单任务 |
-| W2-C2 | `fs_*` 命令（列表/增删/移动/打开/对账） | 未开始 | 8 条命令注册；写磁盘后发 `SyncEvent{active}` |
-| W2-C3 | 增量同步：解析缓存复用 + 四类事件路由 | 未开始 | create/modify/delete/move 只处理受影响文件；缓存命中不重解析 |
+| W3-C1 | `notify` 监听器 + `SyncService::start/stop` | 未开始 | 自动发现变更并去抖；引入前写 DEC + 许可 |
+| W3-C2 | 自动同步四类事件（create/modify/delete/move） | 未开始 | 被动事件走同一增量执行器；幂等/缓存复用/失败恢复 |
+| W3-C3 | 解析缓存与同步进度收尾 | 未开始 | 命中缓存不重解析；`sync://progress` 阶段/终态正确 |
 
 ### D — 前端
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W2-D1 | 多标签与搜索状态隔离完善 | 完成 | 每标签独立查询/结果/滚动位置；切换不串数据 |
-| W2-D2 | 结果预览与行/页跳转完善 | 完成 | 高亮（字节→码元换算）、预览截断、`fs_open` 定位失败有提示（区分 `PATH_NOT_FOUND`） |
-| W2-D3 | W2 错误/空态/加载态与 0.1.3 client 重生成 | 进行中 | 错误/空态/加载态已完善（`errorText` + `retryable` 重试）；0.1.3 client 重生成待 X2（A 落地 `is_dir`）后重跑 `scripts/gen-types` |
+| W3-D1 | 总结/测试模式 UI | 未开始 | 可切换 minimal/summary/test；渲染总结、降级提示、PromptPackage |
+| W3-D2 | 引用跳转 | 未开始 | `[n]` 引用可点击定位；悬空快照有提示 |
+| W3-D3 | 设置面板（LLM 配置/密钥） | 未开始 | 配置校验、密钥只写不回显、探活入口可用 |
 
 ### 跨角色
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W2-X1 | CI 增加 sidecar/ONNX Runtime 实跑 | 完成 | 新增 `onnx` 作业（缓存并下载 ONNX Runtime 1.17.3，设 `ORT_DYLIB_PATH` 后跑 `onnx_interim`）；sidecar 集成测试随 `rust` 作业在 Linux 执行。**需在分支保护把 `onnx` 加为 required check** |
-| W2-X2 | `0.1.3` 契约增量（`FileNode.is_dir` 等） | 阻塞 | C/D 已确认 `DEC-20261206-31`；待 A 改契约 0.1.3 + `0002_file_is_dir.sql` + 存储/排序，D 随后重跑 `scripts/gen-types` |
+| W3-X1 | `0.1.5` 契约增量（LLM/History/密钥相关） | 未开始 | 先 DEC 再改契约/类型/生成物；不阻塞 W3 主线 |
+| W3-X2 | GitHub 分支保护勾选 `onnx` required check | 未开始 | 人工在仓库设置确认；代码侧 CI 作业已存在 |
 
-**W2 联调顺序**：B1/B4 → C1/C2 → A1/A2 → D1/D2；B2/B3 在 B1 后并行；X1 随首个 PR 落地。
+**W3 联调顺序**：B1/B2 → B3 → D1/D2；B5 独立并行（先 DEC/许可）；C1/C2 独立并行；A2 → D3；A1/A3 在 B2/B1 稳定后接入。
 
 ## 4. 后续里程碑任务提纲
 
 | 周 | A | B | C | D |
 |---|---|---|---|---|
-| W3 | 融合初版；设置面板（密钥加密） | PromptBuilder；LLM 网关；历史服务 | 自动监听；四类变更路由 | 总结/测试 UI；引用跳转 |
 | W4 | 融合完善；重构编排；许可证清单 | 图片向量索引；过滤条件 | PDF/docx/html/xlsx/csv/图片解析 | 历史 UI；设置导入导出组件；浏览器联调 |
 | W5 | CI/打包；Qdrant 安装集成 | 检索性能；并发；降级 | 同步幂等；解析失败恢复 | E2E；兼容冒烟；性能指标 |
 | W6 | 安装包；导出包；交付文档 | 性能报告；检索验收 | 格式矩阵；同步验收 | 验收脚本；演示；缺陷收敛 |
 
 ## 5. 阻塞与待决
 
-- **Qdrant 二进制/collection**：W2-B1 已落（手写 HTTP REST，无新增依赖）；二进制仍走 `<app_data>/qdrant/bin/qdrant(.exe)`（未安装时自动 BM25-only），安装/分发打包留 W5。
-- **ONNX Runtime**：CI 已有 `onnx` 作业（下载/缓存 1.17.3 + `ORT_DYLIB_PATH` 实跑 `onnx_interim`）；本机无运行库时仍按“环境缺失”跳过，属预期。
-- **本机 MSVC 已修复**：dev profile 已关闭第三方依赖的调试信息（`[profile.dev.package."*"] debug = 0`），`cargo run -p perknow-desktop` 直接编译不再触发 cl D8050；CI 仍为最终闸门。
-- **AppData 不可写**：若执行环境限制写 `%APPDATA%`，debug 构建自动退回 `<cwd>/.tmp/appdata`；也可显式设 `PERKNOW_APP_DATA`。WebView2 数据目录固定在应用数据目录下，避免再落到 AppData。
-- **前端加载方式**：`cargo run` 直接加载 `apps/ui/dist`（`tauri.conf.json` 不配 `devUrl`）；改前端后先 `pnpm --dir apps/ui build`。
-- **sidecar round-trip 本机失败**：本机长临时路径下 `parse_file` 返回 `INTERNAL`（sidecar 直接调用同一参数可成功，疑似路径长度/权限）；CI Linux 需保持该集成测试为必过项。
-- **E2E 未实跑**：本机无 Chromium；W5 前由 D 安装并跑通。
-- **`0.1.3` 契约增量**：`FileNode.is_dir`、`file_children` 目录优先排序等，见 `DEC-20261206-31`（等 C/D 确认）；未完成前按 `rel_path` 稳定排序。
-- **导出包暂不含索引**：W2 骨架只打包 `kb.sqlite3` + `kb/files/**`（可选 cache），导入后重建 BM25；索引快照随 W3/W4 补（DEC-20261213-37）。
-- **Phase-1 依赖许可**：notify / reqwest / zip / keyring / image 等引入前按 BAN-20 写 DEC 并登记 `LICENSES/`；MinerU 保持独立进程 + JSON-RPC（AGPL 边界不变）。
+> 已实现或已形成约定的运行事项统一见 [`AGENTS.md`](AGENTS.md) §11，执行要点摘要见 §6。
+
+- **sidecar round-trip 本机失败**：Windows 长临时路径下 `cargo test -p perknow-pipeline --test sidecar_roundtrip` 仍失败（2026-12-19 复测：`parse failed: INTERNAL: sidecar 内部异常`；sidecar 直接调用同参数可成功）；CI Linux 该集成测试为必过项。需 C 复现并判断是缩短临时路径还是调整 sidecar 参数/工作目录传递；修复前本机以 CI 结果为准。
 
 ## 6. 交接约定
+
+**接手执行要点**（完整约定见 [`AGENTS.md`](AGENTS.md) §11）：
+
+- 普通模式启动用 `powershell -ExecutionPolicy Bypass -File scripts/run-desktop.ps1`；不要直接 `cargo run`（仓库低完整性标签使进程为 Low IL，AppData 与 `ShellExecuteW` 会被拒）。
+- 完整混合检索需确认 `<app_data>/qdrant/bin/qdrant(.exe)` 存在；缺失时自动 BM25-only 属预期降级。ONNX 运行库缺失自动退回 `HashingEmbedder`（不是语义模型）。
+- W2 导出包不含索引快照（W3-A3）；语义召回目前只是词形/小概念表兜底（真实模型见 W3-B5）；新依赖按 BAN-20 先 DEC + `LICENSES/`。
 
 **新会话阅读顺序**：`AGENTS.md` §1 → 本文件 → `decisions.md` §3 索引 → 与任务相关的契约/代码。
 
 **更新规则**：
 
-1. 只写未完成/进行中；完成的条目删除，不在此保留历史。
+1. 同一阶段内保留 完成 状态（便于对照进度）；阶段收尾时把本阶段完成项汇总后删除，替换为下一阶段任务，保证同一阶段看板分工一致。
 2. 每条任务一行，写“做什么 + 完成判据”，不转载契约或评审编号。
 3. 影响他人的取舍写 `decisions.md`，本文件只留一句“见 DEC-xxx”。
 4. 阻塞写清“缺什么、谁解、下一步”；新增根文件/目录同步更新 `docs/project-structure.md`（`AGENTS.md` §4.3）。

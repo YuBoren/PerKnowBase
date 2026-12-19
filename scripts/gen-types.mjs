@@ -76,6 +76,7 @@ const INLINE_ARGS = new Map(Object.entries({
   "{kb_id, rel_paths[]}": "{ kb_id: string; rel_paths: string[] }",
   "{kb_id, ops[{from, to_parent}]}": "{ kb_id: string; ops: MoveOp[] }",
   "{kb_id, rel_path, at?}": "{ kb_id: string; rel_path: string; at?: SourceLocation }",
+  "{kb_id, rel_path, max_bytes?}": "{ kb_id: string; rel_path: string; max_bytes?: number }",
   "{kb_id, rel_dir, offset?, limit?}": "{ kb_id: string; rel_dir: string; offset?: number; limit?: number }",
   "{kb_id, filter, offset, limit}": "{ kb_id: string; filter: HistoryFilter; offset: number; limit: number }",
   "{kb_id, ids[]}": "{ kb_id: string; ids: string[] }",
