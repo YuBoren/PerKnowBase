@@ -89,6 +89,19 @@ pub struct FsRevealPayload {
     pub rel_paths: Vec<String>,
 }
 
+/// `fs_read_text`：读取库内文件文本预览（0.1.4）。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FsReadTextPayload {
+    /// 知识库 id。
+    pub kb_id: String,
+    /// 相对文件路径。
+    pub rel_path: String,
+    /// 最多读取字节数；缺省 512 KiB，服务层夹到 1..=2 MiB。
+    #[serde(default)]
+    pub max_bytes: Option<u32>,
+}
+
 /// `fs_refresh`：对账（`rel_dir` 缺省为全库）。
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]

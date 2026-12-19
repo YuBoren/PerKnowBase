@@ -1,6 +1,6 @@
 # 数据模型契约（data-model）
 
-> 版本：`contract_version = 0.1.3`　|　owner：A（存储/表结构）、B（Qdrant payload、Tantivy schema）、C（解析缓存、ParsedDocument）
+> 版本：`contract_version = 0.1.4`　|　owner：A（存储/表结构）、B（Qdrant payload、Tantivy schema）、C（解析缓存、ParsedDocument）
 > 规定：磁盘布局、核心领域对象字段、枚举与状态机、SQLite 表结构、向量/全文索引结构、导出包、版本与迁移。
 > **字段命名、类型、必填性是硬约束**；实现偏离即视为契约违规。
 
@@ -400,6 +400,7 @@
 | `EmbeddedChunk`（内部） | `{record: EmbeddingRecord, vector: f32[]}`：嵌入端口输出，裸向量只供 `IndexItem`，不落库（DEC-20261211-32） | C |
 | `Bm25Searcher` / `Bm25Hit`（内部） | 检索侧读取 BM25 的高信息量端口：`hit={chunk_id, kb_id, file_id, rel_path, file_type, source_location, score}`，避免为预览反查文件（DEC-20261208-32） | B |
 | `VectorSearcher` / `VectorHit`（内部） | 向量检索高信息量端口：`search_vector_hits(kb_id, VectorQuery) -> VectorHit[]`；`hit` 字段同 `Bm25Hit`（`with_payload` 直接带回路径/定位），与 BM25 对称（DEC-20261219-39） | B |
+| `TextPreview`（内部） | `{content: string, size: u64, truncated: bool}`：`fs_read_text` 的内置查看器内容；UTF-8 有损解码、超 `max_bytes` 截断（0.1.4，DEC-20261219-42） | C |
 | `VectorCfg`（内部） | `{collection, dim, distance:"cosine", on_disk: true}` | B |
 | `VectorQuery` / `Bm25Query`（内部） | `{query_or_vector, top_k, filters}`（前者为向量，后者为查询串） | B |
 | `ScoredChunk`（内部） | `{chunk_id, score, retriever}`（**不含预览文本**，见 `interface-contracts.md` §3.7） | B |

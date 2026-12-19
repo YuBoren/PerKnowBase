@@ -8,6 +8,7 @@ import type { AppError, KbOpDoneEvent, KbOpProgressEvent, KbSummary } from "../.
 import { errorText } from "../../lib/errors";
 import { useKbOpDone } from "../../features/kb-events/use-kb-op-done";
 import { useKbOpProgress } from "../../features/kb-events/use-kb-op-progress";
+import { waitForSyncIdle } from "../../features/sync/wait-for-sync";
 import { useAppStore } from "../../lib/store/app-store";
 import { t } from "../../locales/zh-CN";
 
@@ -21,6 +22,7 @@ import { t } from "../../locales/zh-CN";
  */
 const TEXT = {
   refresh: "刷新",
+  manualSync: "手动更新",
   namePlaceholder: "知识库名称",
   sourcePlaceholder: "源目录绝对路径（会完整复制，不修改源文件）",
   create: "从目录建库",
@@ -76,12 +78,15 @@ export function KbManagePage() {
   const currentKbId = useAppStore((state) => state.kbId);
   const setKbId = useAppStore((state) => state.setKbId);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (announce = false) => {
     try {
       const list = await commands.kb_list();
       setItems(list);
       setError(null);
       setRetry(null);
+      if (announce) {
+        setNotice(`列表已刷新：共 ${list.length} 个知识库（${new Date().toLocaleTimeString()}）`);
+      }
     } catch (failure) {
       setError(failure as AppError);
       setRetry(() => () => void refresh());
@@ -209,14 +214,57 @@ export function KbManagePage() {
     await runDelete(item);
   }
 
+  const runManualSync = useCallback(async () => {
+    if (!currentKbId) {
+      setNotice("请先打开一个知识库，再执行手动更新。");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setRetry(null);
+    setNotice("手动更新已开始：正在扫描文件变化并重建受影响索引…");
+    try {
+      const task = await commands.sync_trigger({ kb_id: currentKbId, scope: { kind: "all" } });
+      const status = await waitForSyncIdle(currentKbId);
+      await refresh();
+      if (status.last_error) {
+        setNotice(`手动更新结束（有错误：${status.last_error}）。任务 ${task.task_id}`);
+        setRetry(() => () => void runManualSync());
+      } else {
+        setNotice(`手动更新完成（${new Date().toLocaleTimeString()}）。未变化的文件已跳过，结果列表已刷新。`);
+      }
+    } catch (failure) {
+      setError(failure as AppError);
+      setRetry(() => () => void runManualSync());
+    } finally {
+      setBusy(false);
+    }
+  }, [currentKbId, refresh]);
+
   return (
     <section className="page">
       <PageHeader
         title={t("kbManage.title")}
         actions={
-          <button type="button" className="kb-action" onClick={() => void refresh()} disabled={busy}>
-            {TEXT.refresh}
-          </button>
+          <>
+            <button
+              type="button"
+              className="kb-action"
+              onClick={() => void refresh(true)}
+              disabled={busy}
+            >
+              {TEXT.refresh}
+            </button>
+            <button
+              type="button"
+              className="kb-action"
+              onClick={() => void runManualSync()}
+              disabled={busy || !currentKbId}
+              title={currentKbId ? "扫描文件变化并更新索引" : "请先打开一个知识库"}
+            >
+              {TEXT.manualSync}
+            </button>
+          </>
         }
       />
 

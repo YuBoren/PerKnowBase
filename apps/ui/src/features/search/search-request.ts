@@ -5,10 +5,10 @@ export const DEFAULT_TOP_K = 10;
 export const DEFAULT_PREVIEW_CHARS = 240;
 
 /**
- * 组装 W1 极简检索请求（`search_minimal`）。
+ * 组装极简检索请求（`search_minimal`）。
  *
- * 通道用 `bm25_only`：W1 只打通 BM25 极简检索；混合检索（`hybrid{0.5,0.5,60}`）随 W2 接入。
- * `preview_chars` 取契约默认 240（`contracts/data-model.md` §2.7/§2.14）。
+ * W2 默认走混合检索（BM25+向量+RRF）；Qdrant/嵌入不可用时由后端降级为 BM25-only
+ * 并在 `SearchResult.retrieval.degraded` / `warnings` 中说明。
  */
 export function buildMinimalSearchRequest(args: {
   kbId: string;
@@ -21,7 +21,7 @@ export function buildMinimalSearchRequest(args: {
     query: args.query,
     mode: "minimal",
     top_k: DEFAULT_TOP_K,
-    hybrid: { kind: "bm25_only" },
+    hybrid: { kind: "hybrid", weights: { bm25: 0.5, vector: 0.5 }, rrf_k: 60 },
     filters: null,
     scope: "local",
     tab_id: args.tabId,

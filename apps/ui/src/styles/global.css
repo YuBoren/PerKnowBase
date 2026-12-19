@@ -448,3 +448,137 @@ body {
   max-width: 520px;
   overflow-wrap: anywhere;
 }
+
+.preview-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: rgba(0, 0, 0, 0.35);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.preview-modal__panel {
+  width: min(960px, 100%);
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--surface, #fff);
+  color: var(--text);
+  border-radius: 10px;
+  padding: 14px 16px;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.25);
+}
+
+.preview-modal__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.preview-modal__path {
+  margin-right: 10px;
+  overflow-wrap: anywhere;
+}
+
+.preview-modal__loc {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.preview-modal__actions {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.preview-modal__body {
+  overflow: auto;
+  border: 1px solid var(--border, #e5e7eb);
+  border-radius: 6px;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.preview-modal__line {
+  display: flex;
+  gap: 10px;
+  padding: 0 8px;
+  white-space: pre;
+}
+
+.preview-modal__line--hit {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+.preview-modal__no {
+  min-width: 44px;
+  text-align: right;
+  color: var(--muted);
+  user-select: none;
+}
+
+.preview-modal__text {
+  white-space: pre;
+}
+
+.kb-tree {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.kb-tree--nested {
+  margin-left: 0;
+}
+
+.kb-tree__row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 6px;
+}
+
+.kb-tree__row:hover {
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+.kb-tree__toggle {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  width: 22px;
+}
+
+.kb-tree__toggle:disabled {
+  cursor: default;
+}
+
+.kb-tree__name {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  padding: 0;
+  font: inherit;
+  text-align: left;
+}
+
+.kb-tree__meta {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.kb-tree__error {
+  color: #b91c1c;
+  font-size: 12px;
+}
+
+

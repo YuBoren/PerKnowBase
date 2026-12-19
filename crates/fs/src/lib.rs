@@ -10,9 +10,8 @@
 //! - 允许依赖：`contracts`、`core`、`storage`
 //! - 禁止：`tauri`、`pipeline`、`index`、`sync`、`search`、`kb`
 //! - 写磁盘成功后才发 `SyncEvent{source: Active}`；**不直接**调 index/pipeline（由 `sync` 消费事件）。
-//! - 文件树维护（目录节点 + `parent_id`）在本 crate 的 `tree` 模块；目录节点的判定
-//!   在 0.1.3 的 `is_dir` 落地前用 `kind=other, ext=null, content_hash=null, parse_status=skipped` 表示
-//!   （见 `tree::is_dir_node`）。
+//! - 文件树维护（目录节点 + `parent_id`）在本 crate 的 `tree` 模块；0.1.3 起目录节点由
+//!   `FileNode.is_dir=true` 显式判定（旧库 migration 0002 回填）。
 //!
 //! # 注入点（由外壳提供）
 //!

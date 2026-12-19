@@ -176,6 +176,19 @@ pub struct FileNode {
     pub updated_at: Timestamp,
 }
 
+/// 文本预览（`fs_read_text` 返回，0.1.4 新增）。内容按 UTF-8 有损解码，超限截断。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct TextPreview {
+    /// 文件文本（最多 `max_bytes` 字节解码；二进制以替换字符显示）。
+    pub content: String,
+    /// 文件完整字节数。
+    pub size: u64,
+    /// 是否因超过 `max_bytes` 而截断。
+    pub truncated: bool,
+}
+
 /// 分页参数（`limit <= 200`，`interface-contracts.md` §1.6）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]

@@ -1,6 +1,6 @@
 # 接口契约（interface-contracts）
 
-> 版本：`contract_version = 0.1.3`　|　状态：**已冻结（2026-12-19，W2 收尾）**　|　owner：A（sidecar 段 C，检索/索引段 B）
+> 版本：`contract_version = 0.1.4`　|　状态：**已冻结（2026-12-19，W2 验收修复）**　|　owner：A（sidecar 段 C，检索/索引段 B）
 > 本文件规定：模块间 Rust 接口、前端↔后端命令与事件、Rust↔Python sidecar 协议、错误码与关键时序。
 > 字段级定义在 `data-model.md`；分层与禁令在 `architecture-boundaries.md`。**本文件与 `data-model.md` 冲突时，以 `data-model.md` 的字段定义为准，并立即提 PR 修正本文件。**
 
@@ -224,6 +224,8 @@ pub trait FileSystemService: Send + Sync {
     async fn open_external(&self, kb_id: &str, rel_path: &str, at: Option<SourceLocation>) -> Result<()>;
     /// 在系统资源管理器中定位；任一路径缺失 → `PATH_NOT_FOUND`（不做部分成功）。
     async fn reveal(&self, kb_id: &str, rel_paths: &[String]) -> Result<()>;
+    /// 读取文件文本预览（只读；最多 `max_bytes`，超限截断；0.1.4）。不允许越出 `files/`。
+    async fn read_text(&self, kb_id: &str, rel_path: &str, max_bytes: u32) -> Result<TextPreview>;
     /// 对指定目录（`None`=全库）做一次全量对账，返回长任务句柄；不直接写索引。
     async fn refresh(&self, kb_id: &str, rel_dir: Option<String>) -> Result<OperationHandle>;
 }
@@ -419,6 +421,7 @@ pub trait CommandRouter: Send + Sync {
 | `fs_open` | `{kb_id, rel_path, at?}` | `()` | C | `PATH_NOT_FOUND` |
 | `fs_reveal` | `{kb_id, rel_paths[]}` | `()` | C | `PATH_NOT_FOUND` |
 | `fs_refresh` | `{kb_id, rel_dir?}` | `OperationHandle` | C | `KB_BUSY` |
+| `fs_read_text` | `{kb_id, rel_path, max_bytes?}` | `TextPreview` | C | `PATH_NOT_FOUND` |
 | `search_minimal` | `SearchRequest` | `SearchResult` | B | `SEARCH_INVALID_REQUEST`、`INDEX_UNAVAILABLE` |
 | `search_summary` | `SearchRequest` | `SummaryResponse` | B | 上述 + `LLM_*`（可降级） |
 | `search_test` | `SearchRequest` | `PromptPackage` | B | `SEARCH_INVALID_REQUEST` |

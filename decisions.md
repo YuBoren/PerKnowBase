@@ -1,7 +1,7 @@
 # 决策日志（decisions.md）
 
 > **作用**：异步、版本化的上下文沉淀。会影响对方模块的决定，先写这里，再改契约，再改代码；聊天里的结论不算数。
-> **日志版本**：`v1.7`　|　**基线**：`contract_version = 0.1.3`　|　**最近更新**：2026-12-19
+> **日志版本**：`v1.8`　|　**基线**：`contract_version = 0.1.4`　|　**最近更新**：2026-12-19
 > **追加式**：条目只允许改 `状态` 与追加 `后续` 行，不删除、不改写既成事实。历史版本由 git 提供。
 > 阅读方式：先看 §3 索引，找与自己模块相关的 `Accepted` 条目，按“影响”执行。
 
@@ -70,6 +70,7 @@
 
 | 编号 | 标题 | 状态 | 影响 | 契约版本 |
 |---|---|---|---|---|
+| DEC-20261219-42 | W2 验收修复：内置文本预览命令 `fs_read_text`（0.1.4） | Accepted | C、D、A | 0.1.4 |
 | DEC-20261219-41 | W2 收尾：`is_dir` 0.1.3 落地、sync_task 持久化、ingest 目录节点与 D 空任务修复 | Accepted | 全员 | 0.1.3 |
 | DEC-20261219-40 | W2-C 同步/文件系统接入：目录节点约定、fs_refresh 复用 sync 任务、sync_task 持久化待 storage | Accepted | C、A、D | 0.1.3 |
 | DEC-20261219-39 | W2-B 检索与索引：手写 Qdrant HTTP REST 向量通道 + Hybrid/RRF + PromptBuilder 降级 | Accepted | B、A、C、D | 0.1.3 |
@@ -117,6 +118,29 @@
 
 ## 4. 决策详情（最新在上）
 
+
+### DEC-20261219-42 W2 验收修复：内置文本预览命令 `fs_read_text`（0.1.4）
+
+- 日期：2026-12-19　决策者：A　状态：Accepted　契约版本：**0.1.3 → 0.1.4（MINOR，新增命令/类型）**
+- 影响：C（`FileSystemService` 增加 `read_text`）、D（内置查看器定位命中行）、A（命令表/注册/生成物）　通知：@C @D　确认：用户 W2 手动验收要求修复“只能打开文件、不能跳转到行”与普通权限打开失败　关联：`STATUS.md` §5、`interface-contracts.md` §3.4/§4、W2 验收问题
+
+**决策**：
+① 新增只读端口 `FileSystemService::read_text(kb_id, rel_path, max_bytes) -> TextPreview` 与命令 `fs_read_text`，不依赖外部默认应用；`max_bytes` 缺省 512 KiB、夹到 1 B..=2 MiB，UTF-8 有损解码，`truncated` 表示截断。
+② 前端命中卡片点击先打开内置文本查看器：按 `SourceLocation::Text` 高亮并滚动到命中行；仍提供“用系统应用打开”调用既有 `fs_open`（`at` 仅提示）。
+③ 命令表 39→40；`TextPreview{content,size,truncated}` 为契约公开 DTO；版本升 0.1.4，TS 重新生成。
+④ 验收问题同时修复：知识库页/检索页发混合检索（BM25+向量+RRF）；知识依据页提供目录树；知识库页“刷新”总有反馈并新增“手动更新”（`sync_trigger` all）；`stats_refresh` 统计已索引块的向量条目数。
+
+**理由**：OS 默认应用没有统一的“打开到第 N 行”协议，且普通权限下 explorer 关联可能静默失败；内置查看器让定位与错误反馈在应用内确定可控。
+
+**影响**：
+- [x] `contracts/*` 0.1.4、`CHANGELOG`、`crates/contracts` `TextPreview`
+- [x] `crates/fs` `read_text` + `apps/desktop` DTO/命令/注册/命令表
+- [x] D：内置文本查看器、知识依据目录树、混合检索请求、手动更新与刷新反馈
+- [ ] W3 起可再提供“在编辑器中打开到行”的平台适配（不阻塞）
+
+**回滚**：移除 `fs_read_text` 与查看器即可回到 0.1.3；不影响已有命令/表。
+
+---
 
 ### DEC-20261219-41 W2 收尾：`is_dir` 0.1.3、sync_task 持久化、ingest 目录节点与空任务修复
 

@@ -3,14 +3,18 @@ import { describe, expect, it } from "vitest";
 import { buildMinimalSearchRequest, DEFAULT_PREVIEW_CHARS, DEFAULT_TOP_K } from "./search-request";
 
 describe("buildMinimalSearchRequest", () => {
-  it("builds a minimal BM25 request with fixed defaults", () => {
+  it("builds a minimal hybrid request with fixed defaults", () => {
     const request = buildMinimalSearchRequest({ kbId: "kb-1", query: "折射率", tabId: "tab-1" });
     expect(request.kb_id).toBe("kb-1");
     expect(request.query).toBe("折射率");
     expect(request.mode).toBe("minimal");
     expect(request.scope).toBe("local");
     expect(request.top_k).toBe(DEFAULT_TOP_K);
-    expect(request.hybrid).toEqual({ kind: "bm25_only" });
+    expect(request.hybrid).toEqual({
+      kind: "hybrid",
+      weights: { bm25: 0.5, vector: 0.5 },
+      rrf_k: 60,
+    });
     expect(request.filters).toBeNull();
     expect(request.tab_id).toBe("tab-1");
     expect(request.options).toEqual({ include_preview: true, preview_chars: DEFAULT_PREVIEW_CHARS });

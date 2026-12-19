@@ -169,6 +169,7 @@ pub fn run() {
             commands::fs::fs_open,
             commands::fs::fs_reveal,
             commands::fs::fs_refresh,
+            commands::fs::fs_read_text,
             commands::sync::sync_trigger,
             commands::sync::sync_status,
             commands::sync::sync_set_interval,

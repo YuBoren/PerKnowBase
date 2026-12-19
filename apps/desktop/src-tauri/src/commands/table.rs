@@ -38,8 +38,8 @@ pub struct CommandSpec {
     pub status: Status,
 }
 
-/// 全部 39 条命令（顺序与契约表一致）。
-pub const COMMANDS: [CommandSpec; 39] = [
+/// 全部 40 条命令（顺序与契约表一致）。
+pub const COMMANDS: [CommandSpec; 40] = [
     spec("kb_list", Owner::A, Status::Implemented),
     spec("kb_create", Owner::A, Status::Implemented),
     spec("kb_open", Owner::A, Status::Implemented),
@@ -59,6 +59,7 @@ pub const COMMANDS: [CommandSpec; 39] = [
     spec("fs_open", Owner::C, Status::Implemented),
     spec("fs_reveal", Owner::C, Status::Implemented),
     spec("fs_refresh", Owner::C, Status::Implemented),
+    spec("fs_read_text", Owner::C, Status::Implemented),
     spec("search_minimal", Owner::B, Status::Implemented),
     spec("search_summary", Owner::B, Status::Implemented),
     spec("search_test", Owner::B, Status::Implemented),

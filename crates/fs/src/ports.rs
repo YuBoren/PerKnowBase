@@ -9,7 +9,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use perknow_contracts::{
     AddResult, AppResult, ChildPage, MoveOp, MoveResult, OperationHandle, Page, RemoveResult,
-    SourceLocation, SyncEvent, SyncScope, SyncTask,
+    SourceLocation, SyncEvent, SyncScope, SyncTask, TextPreview,
 };
 use perknow_storage::SqliteKbRepo;
 
@@ -48,7 +48,7 @@ pub trait RefreshScheduler: Send + Sync {
 /// 文件系统服务（§3.4 签名逐字对齐）。
 #[async_trait]
 pub trait FileSystemService: Send + Sync {
-    /// 只返回 `rel_dir` 的直接子节点（不递归）；0.1.3 前按 `rel_path` 稳定排序。
+    /// 只返回 `rel_dir` 的直接子节点（不递归）；目录优先、同组按 `rel_path` 稳定排序（0.1.3 起由 `is_dir` 判定）。
     async fn list_children(&self, kb_id: &str, rel_dir: &str, p: Page) -> AppResult<ChildPage>;
     /// 复制外部文件到库内：同内容（hash 相同）跳过；重名不覆盖，记入 `failed`；成功后逐文件发 active create 事件。
     async fn add_files(
@@ -77,6 +77,13 @@ pub trait FileSystemService: Send + Sync {
     ) -> AppResult<()>;
     /// 在系统资源管理器中定位；任一路径缺失 → `PATH_NOT_FOUND`（不做部分成功）。
     async fn reveal(&self, kb_id: &str, rel_paths: &[String]) -> AppResult<()>;
+    /// 读取文件文本预览（只读；最多 `max_bytes`，超限截断；0.1.4）。
+    async fn read_text(
+        &self,
+        kb_id: &str,
+        rel_path: &str,
+        max_bytes: u32,
+    ) -> AppResult<TextPreview>;
     /// 对指定目录（`None`=全库）做一次全量对账，返回长任务句柄；不直接写索引（交给 sync 任务）。
     async fn refresh(&self, kb_id: &str, rel_dir: Option<String>) -> AppResult<OperationHandle>;
 }

@@ -6,14 +6,14 @@
 use std::path::PathBuf;
 
 use perknow_contracts::{
-    AddResult, AppResult, ChildPage, MoveResult, OperationHandle, Page, RemoveResult,
+    AddResult, AppResult, ChildPage, MoveResult, OperationHandle, Page, RemoveResult, TextPreview,
 };
 use perknow_fs::FileSystemService;
 use tauri::State;
 
 use crate::dto::fs::{
     FsAddFilesPayload, FsAddFolderPayload, FsListChildrenPayload, FsMovePayload, FsOpenPayload,
-    FsRefreshPayload, FsRemovePayload, FsRevealPayload,
+    FsReadTextPayload, FsRefreshPayload, FsRemovePayload, FsRevealPayload,
 };
 use crate::services::Services;
 
@@ -94,6 +94,22 @@ pub async fn fs_open(payload: FsOpenPayload, services: State<'_, Services>) -> A
 #[tauri::command]
 pub async fn fs_reveal(payload: FsRevealPayload, services: State<'_, Services>) -> AppResult<()> {
     services.fs.reveal(&payload.kb_id, &payload.rel_paths).await
+}
+
+/// 读取文件文本预览（内置查看器用于跳转到命中行）。
+#[tauri::command]
+pub async fn fs_read_text(
+    payload: FsReadTextPayload,
+    services: State<'_, Services>,
+) -> AppResult<TextPreview> {
+    services
+        .fs
+        .read_text(
+            &payload.kb_id,
+            &payload.rel_path,
+            payload.max_bytes.unwrap_or(512 * 1024),
+        )
+        .await
 }
 
 /// 全量/按目录对账：交给同步任务，返回长任务句柄（进度走 `sync://progress`）。

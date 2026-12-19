@@ -629,6 +629,39 @@ impl FileSystemService for FsServiceImpl {
         system::reveal(first)
     }
 
+    async fn read_text(
+        &self,
+        kb_id: &str,
+        rel_path: &str,
+        max_bytes: u32,
+    ) -> AppResult<perknow_contracts::TextPreview> {
+        use std::io::Read;
+        let handle = self.handle(kb_id)?;
+        let absolute = resolve_existing(&handle.files_root, rel_path)?;
+        if !absolute.is_file() {
+            return Err(AppError::new(
+                ErrorCode::PathNotFound,
+                "rel_path is not a file",
+            ));
+        }
+        let size = std::fs::metadata(&absolute)
+            .map_err(|error| perknow_core::io_error("read file metadata", &error))?
+            .len();
+        let limit = (max_bytes as usize).clamp(1, 2 * 1024 * 1024);
+        let file = std::fs::File::open(&absolute)
+            .map_err(|error| perknow_core::io_error("open file for preview", &error))?;
+        let mut bytes = Vec::new();
+        file.take(limit as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|error| perknow_core::io_error("read file for preview", &error))?;
+        let truncated = size > bytes.len() as u64;
+        Ok(perknow_contracts::TextPreview {
+            content: String::from_utf8_lossy(&bytes).into_owned(),
+            size,
+            truncated,
+        })
+    }
+
     async fn refresh(&self, kb_id: &str, rel_dir: Option<String>) -> AppResult<OperationHandle> {
         let handle = self.handle(kb_id)?;
         let rel_dir = rel_dir.filter(|dir| !dir.is_empty());

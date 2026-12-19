@@ -209,7 +209,8 @@ impl SqliteKbRepo {
                 "UPDATE kb_meta SET \
                    stats_files = (SELECT COUNT(*) FROM file_node WHERE kb_id = ?1), \
                    stats_chunks = (SELECT COUNT(*) FROM chunk WHERE kb_id = ?1), \
-                   stats_vectors = 0, \
+                   stats_vectors = (SELECT COUNT(*) FROM chunk c JOIN file_node f ON f.file_id = c.file_id \
+                                    WHERE c.kb_id = ?1 AND f.index_status = 'indexed' AND f.parse_status = 'parsed'), \
                    stats_failed = (SELECT COUNT(*) FROM file_node WHERE kb_id = ?1 \
                                    AND (parse_status = 'failed' OR index_status = 'failed')), \
                    updated_at = ?2 \

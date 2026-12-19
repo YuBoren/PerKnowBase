@@ -3,10 +3,10 @@
 
 import { invoke } from "@tauri-apps/api/core";
 
-import type { AddResult, AppInfo, AppSettings, AppSettingsPatch, ChildPage, CreateKbRequest, ExportRequest, HistoryFilter, HistoryPage, HistoryRecord, ImportKbRequest, KbSettings, KbSettingsPatch, KbSummary, KnowledgeBase, LlmCfg, LlmProbeResult, MergeRequest, MoveOp, MoveResult, OperationHandle, PromptPackage, RemoveResult, SearchRequest, SearchResult, SourceLocation, SummaryResponse, SyncScope, SyncStatus, SyncTask, UpdateKbSettingsResult } from "./types";
+import type { AddResult, AppInfo, AppSettings, AppSettingsPatch, ChildPage, CreateKbRequest, ExportRequest, HistoryFilter, HistoryPage, HistoryRecord, ImportKbRequest, KbSettings, KbSettingsPatch, KbSummary, KnowledgeBase, LlmCfg, LlmProbeResult, MergeRequest, MoveOp, MoveResult, OperationHandle, PromptPackage, RemoveResult, SearchRequest, SearchResult, SourceLocation, SummaryResponse, SyncScope, SyncStatus, SyncTask, TextPreview, UpdateKbSettingsResult } from "./types";
 
 /** 契约 §4 的命令名（39 条，随契约表变化）。 */
-export type CommandName = "kb_list" | "kb_create" | "kb_open" | "kb_close" | "kb_switch" | "kb_delete" | "kb_export" | "kb_import" | "kb_merge" | "kb_rebuild" | "kb_cancel_op" | "fs_list_children" | "fs_add_files" | "fs_add_folder" | "fs_remove" | "fs_move" | "fs_open" | "fs_reveal" | "fs_refresh" | "search_minimal" | "search_summary" | "search_test" | "search_cancel" | "history_list" | "history_delete" | "history_clear" | "history_get" | "settings_get_app" | "settings_update_app" | "settings_get_kb" | "settings_update_kb" | "settings_export" | "settings_import" | "settings_set_llm_secret" | "sync_trigger" | "sync_status" | "sync_set_interval" | "llm_probe" | "app_info";
+export type CommandName = "kb_list" | "kb_create" | "kb_open" | "kb_close" | "kb_switch" | "kb_delete" | "kb_export" | "kb_import" | "kb_merge" | "kb_rebuild" | "kb_cancel_op" | "fs_list_children" | "fs_add_files" | "fs_add_folder" | "fs_remove" | "fs_move" | "fs_open" | "fs_reveal" | "fs_refresh" | "fs_read_text" | "search_minimal" | "search_summary" | "search_test" | "search_cancel" | "history_list" | "history_delete" | "history_clear" | "history_get" | "settings_get_app" | "settings_update_app" | "settings_get_kb" | "settings_update_kb" | "settings_export" | "settings_import" | "settings_set_llm_secret" | "sync_trigger" | "sync_status" | "sync_set_interval" | "llm_probe" | "app_info";
 
 /** 每个命令的入参（统一作为 `payload` 字段传给 Tauri，见 DEC-20261205-28）。 */
 export type CommandArgs = {
@@ -29,6 +29,7 @@ export type CommandArgs = {
   "fs_open": { kb_id: string; rel_path: string; at?: SourceLocation };
   "fs_reveal": { kb_id: string; rel_paths: string[] };
   "fs_refresh": { kb_id: string; rel_dir?: string };
+  "fs_read_text": { kb_id: string; rel_path: string; max_bytes?: number };
   "search_minimal": SearchRequest;
   "search_summary": SearchRequest;
   "search_test": SearchRequest;
@@ -72,6 +73,7 @@ export type CommandResult = {
   "fs_open": void;
   "fs_reveal": void;
   "fs_refresh": OperationHandle;
+  "fs_read_text": TextPreview;
   "search_minimal": SearchResult;
   "search_summary": SummaryResponse;
   "search_test": PromptPackage;
@@ -114,6 +116,7 @@ export const commands = {
   "fs_open": (payload: CommandArgs["fs_open"]) => invoke<CommandResult["fs_open"]>("fs_open", { payload }),
   "fs_reveal": (payload: CommandArgs["fs_reveal"]) => invoke<CommandResult["fs_reveal"]>("fs_reveal", { payload }),
   "fs_refresh": (payload: CommandArgs["fs_refresh"]) => invoke<CommandResult["fs_refresh"]>("fs_refresh", { payload }),
+  "fs_read_text": (payload: CommandArgs["fs_read_text"]) => invoke<CommandResult["fs_read_text"]>("fs_read_text", { payload }),
   "search_minimal": (payload: CommandArgs["search_minimal"]) => invoke<CommandResult["search_minimal"]>("search_minimal", { payload }),
   "search_summary": (payload: CommandArgs["search_summary"]) => invoke<CommandResult["search_summary"]>("search_summary", { payload }),
   "search_test": (payload: CommandArgs["search_test"]) => invoke<CommandResult["search_test"]>("search_test", { payload }),
