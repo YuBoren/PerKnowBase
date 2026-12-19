@@ -161,19 +161,25 @@ impl IndexService for IndexStore {
     }
 
     async fn delete(&self, kb_id: &str, chunk_ids: &[String]) -> AppResult<()> {
-        if let Some(process) = self.qdrant.as_ref() {
-            if let Ok(port) = process.ensure_started() {
-                qdrant::delete_points(port, &qdrant::collection_name(kb_id), chunk_ids)?;
-            }
+        if chunk_ids.is_empty() {
+            return Ok(());
+        }
+        if self.qdrant.is_some() {
+            // 双写的另一路：Qdrant 起不来必须报错，不能只删 Tantivy 让两路静默分叉
+            // （否则向量侧残留旧点：移动后仍命中旧路径、删除后点数虚高）。
+            let (port, _) = self.require_qdrant()?;
+            qdrant::delete_points(port, &qdrant::collection_name(kb_id), chunk_ids)?;
         }
         self.tantivy.delete(kb_id, chunk_ids)
     }
 
     async fn update_path(&self, kb_id: &str, items: &[PathUpdate]) -> AppResult<()> {
-        if let Some(process) = self.qdrant.as_ref() {
-            if let Ok(port) = process.ensure_started() {
-                qdrant::update_rel_path(port, &qdrant::collection_name(kb_id), items)?;
-            }
+        if items.is_empty() {
+            return Ok(());
+        }
+        if self.qdrant.is_some() {
+            let (port, _) = self.require_qdrant()?;
+            qdrant::update_rel_path(port, &qdrant::collection_name(kb_id), items)?;
         }
         self.tantivy.update_path(kb_id, items)
     }

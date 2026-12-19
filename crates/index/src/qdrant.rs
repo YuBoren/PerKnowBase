@@ -285,6 +285,9 @@ pub fn update_rel_path(port: u16, collection: &str, items: &[PathUpdate]) -> App
 }
 
 /// 向量检索：返回带 payload 元信息的命中（`VectorHit`）与契约视图（`ScoredChunk`）。
+///
+/// 注意：`VectorQuery.filters` 暂不在此下推（payload 字段未建索引，属于 W4「过滤条件」）；
+/// W2 由 `SearchService` 在融合后做内存过滤（见 §4.4.2 F6 与 DEC-20261219-39）。
 pub fn search(port: u16, collection: &str, q: &VectorQuery) -> AppResult<Vec<VectorHit>> {
     let path = format!("/collections/{collection}/points/search");
     let body = json!({

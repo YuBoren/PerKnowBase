@@ -210,15 +210,17 @@ impl<R: MetadataRepo> Retriever for SearchServiceImpl<R> {
 
         let mut warnings = Vec::new();
 
-        // 1) 决定通道
+        // 1) 决定通道。单路也取 top50 候选：过滤在融合之后做（W2 后过滤），
+        //    只取 top_k 条再过滤会在有 filters 时静默少返回（§7.3 两路各 top50）。
+        //    Hybrid 权重为 0 的通道不调用，也不因它不可用而标降级。
         let (bm25_limit, vector_limit, want_bm25, want_vector, hybrid_params) = match &req.hybrid {
-            HybridSpec::Bm25Only => (req.top_k, 0, true, false, None),
-            HybridSpec::VectorOnly => (0, req.top_k.min(CANDIDATE_LIMIT), false, true, None),
+            HybridSpec::Bm25Only => (CANDIDATE_LIMIT, 0, true, false, None),
+            HybridSpec::VectorOnly => (0, CANDIDATE_LIMIT, false, true, None),
             HybridSpec::Hybrid { weights, rrf_k } => (
                 CANDIDATE_LIMIT,
                 CANDIDATE_LIMIT,
-                true,
-                true,
+                weights.bm25 > 0.0,
+                weights.vector > 0.0,
                 Some((weights.bm25, weights.vector, *rrf_k)),
             ),
         };
@@ -250,13 +252,15 @@ impl<R: MetadataRepo> Retriever for SearchServiceImpl<R> {
         match &req.hybrid {
             HybridSpec::Bm25Only => {
                 let hits = bm25_result.ok_or_else(|| invalid("missing bm25 result"))??;
+                let count = hits.len() as u32;
                 let candidates = fuse_single_bm25(hits);
-                return self.build_result(req, candidates, 0, 0, false, warnings, started);
+                return self.build_result(req, candidates, count, 0, false, warnings, started);
             }
             HybridSpec::VectorOnly => {
                 let hits = vector_result.ok_or_else(|| invalid("missing vector result"))??;
+                let count = hits.len() as u32;
                 let candidates = fuse_single_vector(hits);
-                return self.build_result(req, candidates, 0, 0, false, warnings, started);
+                return self.build_result(req, candidates, 0, count, false, warnings, started);
             }
             HybridSpec::Hybrid { .. } => {}
         }
@@ -303,12 +307,23 @@ impl<R: MetadataRepo> Retriever for SearchServiceImpl<R> {
                 )
             }
             (Some(bm25), None) => {
+                // 只有「本该走向量」时才叫降级；权重为 0 时不走向量是预期，不标 degraded。
+                let degraded = w_vector > 0.0;
                 let candidates = fuse_single_bm25(bm25);
-                self.build_result(req, candidates, bm25_count, 0, true, warnings, started)
+                self.build_result(req, candidates, bm25_count, 0, degraded, warnings, started)
             }
             (None, Some(vectors)) => {
+                let degraded = w_bm25 > 0.0;
                 let candidates = fuse_single_vector(vectors);
-                self.build_result(req, candidates, 0, vector_count, true, warnings, started)
+                self.build_result(
+                    req,
+                    candidates,
+                    0,
+                    vector_count,
+                    degraded,
+                    warnings,
+                    started,
+                )
             }
             (None, None) => Err(AppError::new(
                 ErrorCode::IndexUnavailable,
@@ -540,6 +555,14 @@ impl<R: MetadataRepo> SearchService for SearchServiceImpl<R> {
         if !matches!(req.mode, SearchMode::Summary) {
             return Err(invalid("search_summary requires mode=summary"));
         }
+        // 与 `search` 一致登记取消令牌：`search_cancel` 才能取消在途的总结请求（W3 接 LLM 后尤为需要）。
+        let _guard = self.cancels.as_ref().map(|registry| {
+            registry.register(&req.request_id, cancel.clone());
+            CancelGuard {
+                registry: registry.as_ref(),
+                request_id: req.request_id.clone(),
+            }
+        });
         let started = Instant::now();
         // 提示词构造需要较完整的正文：摘要/测试模式强制带上预览并把上限拉满。
         let mut prompt_req = req.clone();
@@ -563,12 +586,25 @@ impl<R: MetadataRepo> SearchService for SearchServiceImpl<R> {
         if !matches!(req.mode, SearchMode::Test) {
             return Err(invalid("search_test requires mode=test"));
         }
+        // `build_prompt` 的 trait 签名没有 `cancel` 入参，这里自建令牌并登记，
+        // 让 `search_cancel` 也能取消在途的测试模式请求。
+        let cancel = CancelToken::new();
+        let _guard = self.cancels.as_ref().map(|registry| {
+            registry.register(&req.request_id, cancel.clone());
+            CancelGuard {
+                registry: registry.as_ref(),
+                request_id: req.request_id.clone(),
+            }
+        });
         let mut prompt_req = req.clone();
         prompt_req.options = SearchOptions {
             include_preview: true,
             preview_chars: MAX_PREVIEW_CHARS,
         };
         let result = self.retrieve(&prompt_req).await?;
+        if cancel.is_cancelled() {
+            return Err(cancelled());
+        }
         self.prompt.build(&result, SearchMode::Test)
     }
 
