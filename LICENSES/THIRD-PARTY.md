@@ -20,6 +20,7 @@
 | rusqlite | 0.32 | MIT | SQLite 访问（唯一出口 `crates/storage`，bundled 编译） | A |
 | tauri | 2 | MIT OR Apache-2.0 | 桌面外壳与 IPC（仅 `apps/desktop`） | A |
 | tauri-build | 2 | MIT OR Apache-2.0 | 外壳构建脚本与资源生成 | A |
+| tauri-plugin-dialog | 2 | MIT OR Apache-2.0 | 原生文件/文件夹选择对话框（导入文件/文件夹，DEC-20261219-43） | A |
 | ort | =2.0.0-rc.15 | MIT OR Apache-2.0 | ONNX Runtime 绑定（`crates/pipeline` 的 `OnnxEmbedder`；`load-dynamic`，构建期不下载） | C（DEC-20261211-34） |
 | ort-sys | =2.0.0-rc.15（ort 直接锁定） | MIT OR Apache-2.0 | ort 的 FFI 层（传递依赖） | C |
 | libloading | 0.9.1 | ISC | ort `load-dynamic` 运行期加载 onnxruntime 动态库 | C |
@@ -38,6 +39,7 @@
 | react-router-dom | 7.18.7 | MIT | 路由（hash 路由，适配 Tauri 生产态 `file://`） | D |
 | zustand | 5.1.0 | MIT | 按 tab 分域的状态切片（BAN-21） | D |
 | @tauri-apps/api | 2.13.0 | MIT OR Apache-2.0 | `invoke`/`listen`（仅在 `lib/tauri-api`） | D |
+| @tauri-apps/plugin-dialog | 2.9.0 | MIT OR Apache-2.0 | 原生文件/文件夹选择对话框（导入文件/文件夹） | A（DEC-20261219-43） |
 | vite | 6.4.6 | MIT | 构建与开发服务器（Vite 7 需 Node ≥20.19，故锁 6.x） | D |
 | @vitejs/plugin-react | 4.7.0 | MIT | React JSX 转换 | D |
 | typescript | 5.7.3（apps/ui）、7.0.2（根） | Apache-2.0 | 类型检查 | D |

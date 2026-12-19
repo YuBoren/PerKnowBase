@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
+import { waitForSyncIdle } from "../features/sync/wait-for-sync";
+import { toAppError } from "../lib/errors";
 import { useAppStore } from "../lib/store/app-store";
 import { commands } from "../lib/tauri-api";
 import type { SourceLocation, TextPreview } from "../lib/tauri-api";
@@ -10,12 +12,15 @@ type Props = {
   preview: TextPreview;
   location?: SourceLocation | null;
   onClose: () => void;
+  onChanged?: () => void;
 };
 
 /** 内置文本查看器：按命中 SourceLocation 高亮并滚动到对应行；不依赖系统默认应用。 */
-export function TextPreviewModal({ relPath, preview, location, onClose }: Props) {
+export function TextPreviewModal({ relPath, preview, location, onClose, onChanged }: Props) {
   const kbId = useAppStore((state) => state.kbId);
-  const [externalError, setExternalError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const targetRef = useRef<HTMLDivElement>(null);
   const lines = preview.content.split(/\r?\n/);
   const range =
@@ -29,14 +34,76 @@ export function TextPreviewModal({ relPath, preview, location, onClose }: Props)
 
   async function openExternal() {
     if (!kbId) {
-      setExternalError("请先打开知识库。");
+      setError("请先打开知识库。");
       return;
     }
-    setExternalError(null);
+    setError(null);
     try {
       await commands.fs_open({ kb_id: kbId, rel_path: relPath, at: location ?? undefined });
-    } catch (error) {
-      setExternalError(`系统应用打开失败：${String((error as { message?: string })?.message ?? error)}`);
+      setNotice("已提交给系统默认应用；若未弹出请检查默认关联程序。");
+    } catch (failure) {
+      setError(`系统应用打开失败：${toAppError(failure).message}`);
+    }
+  }
+
+  async function reveal() {
+    if (!kbId) {
+      return;
+    }
+    setError(null);
+    try {
+      await commands.fs_reveal({ kb_id: kbId, rel_paths: [relPath] });
+      setNotice("已在资源管理器中定位该文件。");
+    } catch (failure) {
+      setError(`打开所在位置失败：${toAppError(failure).message}`);
+    }
+  }
+
+  async function updateFile() {
+    if (!kbId) {
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setNotice("正在更新该文件…");
+    try {
+      await commands.sync_trigger({
+        kb_id: kbId,
+        scope: { kind: "paths", rel_paths: [relPath] },
+      });
+      const status = await waitForSyncIdle(kbId);
+      setNotice(status.last_error ? `更新结束（有错误：${status.last_error}）` : "该文件已手动更新。");
+      onChanged?.();
+    } catch (failure) {
+      setError(`手动更新失败：${toAppError(failure).message}`);
+      setNotice(null);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function removeFile() {
+    if (!kbId) {
+      return;
+    }
+    if (!window.confirm(`删除库内文件「${relPath}」？磁盘副本与索引将一并移除。`)) {
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await commands.fs_remove({ kb_id: kbId, rel_paths: [relPath] });
+      if (result.removed === 0) {
+        setError(result.failed[0]?.message ?? "删除失败。");
+        return;
+      }
+      await waitForSyncIdle(kbId);
+      onChanged?.();
+      onClose();
+    } catch (failure) {
+      setError(`删除失败：${toAppError(failure).message}`);
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -51,15 +118,25 @@ export function TextPreviewModal({ relPath, preview, location, onClose }: Props)
             ) : null}
           </div>
           <div className="preview-modal__actions">
-            <button type="button" className="kb-action" onClick={() => void openExternal()}>
+            <button type="button" className="kb-action" onClick={() => void openExternal()} disabled={busy}>
               用系统应用打开
             </button>
-            <button type="button" className="kb-action" onClick={onClose}>
+            <button type="button" className="kb-action" onClick={() => void reveal()} disabled={busy}>
+              打开所在位置
+            </button>
+            <button type="button" className="kb-action" onClick={() => void updateFile()} disabled={busy || !kbId}>
+              手动更新
+            </button>
+            <button type="button" className="kb-action kb-action--danger" onClick={() => void removeFile()} disabled={busy || !kbId}>
+              删除
+            </button>
+            <button type="button" className="kb-action" onClick={onClose} disabled={busy}>
               关闭
             </button>
           </div>
         </header>
-        {externalError ? <p className="kb-alert">{externalError}</p> : null}
+        {error ? <p className="kb-alert">{error}</p> : null}
+        {notice ? <p className="kb-notice">{notice}</p> : null}
         {!range ? (
           <p className="muted">该命中不是文本行定位，已显示文件开头；可查看下方内容或使用系统应用打开。</p>
         ) : null}

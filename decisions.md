@@ -1,7 +1,7 @@
 # 决策日志（decisions.md）
 
 > **作用**：异步、版本化的上下文沉淀。会影响对方模块的决定，先写这里，再改契约，再改代码；聊天里的结论不算数。
-> **日志版本**：`v1.8`　|　**基线**：`contract_version = 0.1.4`　|　**最近更新**：2026-12-19
+> **日志版本**：`v1.9`　|　**基线**：`contract_version = 0.1.4`　|　**最近更新**：2026-12-19
 > **追加式**：条目只允许改 `状态` 与追加 `后续` 行，不删除、不改写既成事实。历史版本由 git 提供。
 > 阅读方式：先看 §3 索引，找与自己模块相关的 `Accepted` 条目，按“影响”执行。
 
@@ -70,6 +70,7 @@
 
 | 编号 | 标题 | 状态 | 影响 | 契约版本 |
 |---|---|---|---|---|
+| DEC-20261219-43 | 知识依据浏览器图标操作/拖拽/导入：引入 Tauri dialog 插件（BAN-20） | Accepted | D、A、CI | — |
 | DEC-20261219-42 | W2 验收修复：内置文本预览命令 `fs_read_text`（0.1.4） | Accepted | C、D、A | 0.1.4 |
 | DEC-20261219-41 | W2 收尾：`is_dir` 0.1.3 落地、sync_task 持久化、ingest 目录节点与 D 空任务修复 | Accepted | 全员 | 0.1.3 |
 | DEC-20261219-40 | W2-C 同步/文件系统接入：目录节点约定、fs_refresh 复用 sync 任务、sync_task 持久化待 storage | Accepted | C、A、D | 0.1.3 |
@@ -118,6 +119,23 @@
 
 ## 4. 决策详情（最新在上）
 
+
+### DEC-20261219-43 知识依据浏览器图标操作/拖拽/导入：引入 Tauri dialog 插件（BAN-20）
+
+- 日期：2026-12-19　决策者：A　状态：Accepted　契约版本：—（不新增命令/字段）
+- 影响：D（KnowledgeBrowserPage/TextPreviewModal）、A（Cargo/权限/许可）、CI（新增 Rust/JS 依赖）　通知：@D　确认：用户 W2 补充验收要求　关联：`LICENSES/THIRD-PARTY.md`、`apps/desktop/src-tauri/capabilities/default.json`、W2 验收修复
+
+**决策**：
+① 引入官方 `tauri-plugin-dialog = "2"`（解析到 2.9.0）与 `@tauri-apps/plugin-dialog = 2.9.0`，仅在 capability 增加 `dialog:allow-open`；用于导入文件/文件夹的原生图形选择，不开放任意文件读写插件权限。
+② 知识依据浏览页：顶部“刷新”合并同步/对账（唯一刷新入口）+ 打开知识库位置 + 导入文件 + 导入文件夹（根目录）；文件夹行增加图标操作（导入文件/导入文件夹/删除/打开位置/刷新该文件夹），带 `title` 悬浮说明；文件预览增加删除/打开位置/手动更新；文件与文件夹支持 HTML5 拖拽移动到目标目录/根目录。
+③ 知识库页“刷新”合并为唯一入口：有当前库时同步并刷新列表，无当前库时仅刷新列表；都显示反馈。
+④ 复用既有 `fs_add_files`/`fs_add_folder`/`fs_remove`/`fs_move`/`fs_refresh`/`fs_reveal`，不改契约字段与命令表。
+
+**理由**：原生图形选择需要 Tauri dialog 插件；拖拽/图标操作只编排既有 `FileSystemService` 命令，避免重复实现文件系统逻辑。只给 `dialog:allow-open` 最小权限。
+
+**回滚**：移除插件初始化、capability 权限、两个依赖及 UI 操即可；不影响既有文件/索引数据。
+
+---
 
 ### DEC-20261219-42 W2 验收修复：内置文本预览命令 `fs_read_text`（0.1.4）
 

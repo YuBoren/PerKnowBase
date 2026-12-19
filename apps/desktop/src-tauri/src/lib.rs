@@ -105,6 +105,7 @@ pub fn run() {
     }
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(state::AppState::default())
         .setup(|app| {
             // 事件出口只在这里构造一次：其他层拿 `Arc<dyn EventSink>`（BAN-05）。

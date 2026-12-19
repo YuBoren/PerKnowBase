@@ -1,4 +1,6 @@
+import { open } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useState } from "react";
+import type { DragEvent } from "react";
 
 import { EmptyState } from "../../components/EmptyState";
 import { PageHeader } from "../../components/PageHeader";
@@ -10,7 +12,7 @@ import type { AppError, FileNode, TextPreview } from "../../lib/tauri-api";
 import { waitForSyncIdle } from "../../features/sync/wait-for-sync";
 import { t } from "../../locales/zh-CN";
 
-/** 知识依据浏览页：目录树（fs_list_children）+ 内置文件预览 + 手动对账（sync_trigger）。 */
+/** 知识依据浏览页：目录树、图标操作、拖拽移动、内置预览与手动刷新。 */
 export function KnowledgeBrowserPage() {
   const kbId = useAppStore((state) => state.kbId);
   const [items, setItems] = useState<FileNode[]>([]);
@@ -18,6 +20,7 @@ export function KnowledgeBrowserPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<AppError | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [revision, setRevision] = useState(0);
 
   const loadRoot = useCallback(
     async (announce = false) => {
@@ -35,6 +38,7 @@ export function KnowledgeBrowserPage() {
         });
         setItems(page.items);
         setError(null);
+        setRevision((value) => value + 1);
         if (announce) {
           setNotice(`目录已刷新：根目录 ${page.total} 项（${new Date().toLocaleTimeString()}）`);
         }
@@ -51,28 +55,216 @@ export function KnowledgeBrowserPage() {
     void loadRoot();
   }, [loadRoot]);
 
-  async function manualRefresh() {
+  /** 统一“刷新”：对账全库（手动同步 + 重建受影响索引）并刷新目录树。 */
+  const refreshAll = useCallback(async () => {
     if (!kbId) {
       return;
     }
     setBusy(true);
     setError(null);
-    setNotice("目录对账已开始：正在扫描文件变化并更新索引…");
+    setNotice("正在刷新：扫描文件变化并更新索引…");
     try {
       await commands.sync_trigger({ kb_id: kbId, scope: { kind: "all" } });
-      const status = await waitForSyncIdle(kbId);
+      const final = await waitForSyncIdle(kbId);
       await loadRoot();
       setNotice(
-        status.last_error
-          ? `目录对账结束（有错误：${status.last_error}）。`
-          : `目录对账完成（${new Date().toLocaleTimeString()}）。`,
+        final.last_error
+          ? `刷新结束（有错误：${final.last_error}）。`
+          : `刷新完成（${new Date().toLocaleTimeString()}）：文件变化已同步，未变化的文件已跳过。`,
       );
+      setRevision((value) => value + 1);
     } catch (failure) {
       setError(toAppError(failure));
+      setNotice(null);
     } finally {
       setBusy(false);
     }
+  }, [kbId, loadRoot]);
+
+  async function revealKbRoot() {
+    if (!kbId) {
+      return;
+    }
+    setError(null);
+    try {
+      await commands.fs_reveal({ kb_id: kbId, rel_paths: [""] });
+      setNotice("已在资源管理器中打开知识库文件位置。");
+    } catch (failure) {
+      setError(toAppError(failure));
+    }
   }
+
+  const importFiles = useCallback(
+    async (targetRelDir: string) => {
+      if (!kbId) {
+        return;
+      }
+      try {
+        const selected = await open({
+          multiple: true,
+          directory: false,
+          title: "选择要导入的文件",
+        });
+        const paths = Array.isArray(selected) ? selected : selected ? [selected] : [];
+        if (paths.length === 0) {
+          return;
+        }
+        setBusy(true);
+        setError(null);
+        setNotice(`正在导入 ${paths.length} 个文件到 ${targetRelDir || "根目录"}…`);
+        const result = await commands.fs_add_files({
+          kb_id: kbId,
+          target_rel_dir: targetRelDir,
+          source_paths: paths,
+        });
+        await waitForSyncIdle(kbId);
+        await loadRoot();
+        setNotice(
+          `导入完成：新增 ${result.added}，跳过同内容 ${result.skipped}，失败 ${result.failed.length}。` +
+            (result.failed[0] ? ` 原因：${result.failed[0].message}` : ""),
+        );
+      } catch (failure) {
+        setError(toAppError(failure));
+        setNotice(null);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [kbId, loadRoot],
+  );
+
+  const importFolder = useCallback(
+    async (targetRelDir: string) => {
+      if (!kbId) {
+        return;
+      }
+      try {
+        const selected = await open({
+          multiple: false,
+          directory: true,
+          title: "选择要导入的文件夹",
+        });
+        if (typeof selected !== "string" || !selected) {
+          return;
+        }
+        setBusy(true);
+        setError(null);
+        setNotice(`正在导入文件夹到 ${targetRelDir || "根目录"}…`);
+        const result = await commands.fs_add_folder({
+          kb_id: kbId,
+          target_rel_dir: targetRelDir,
+          source_path: selected,
+        });
+        await waitForSyncIdle(kbId);
+        await loadRoot();
+        setNotice(
+          `导入完成：新增 ${result.added}，跳过同内容 ${result.skipped}，失败 ${result.failed.length}。` +
+            (result.failed[0] ? ` 原因：${result.failed[0].message}` : ""),
+        );
+      } catch (failure) {
+        setError(toAppError(failure));
+        setNotice(null);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [kbId, loadRoot],
+  );
+
+  const removeEntry = useCallback(
+    async (relPath: string, label: string, isDir: boolean) => {
+      if (!kbId) {
+        return;
+      }
+      if (!window.confirm(`删除${isDir ? "文件夹" : "文件"}「${label}」？库内副本与索引会一并移除。`)) {
+        return;
+      }
+      setBusy(true);
+      setError(null);
+      try {
+        const result = await commands.fs_remove({ kb_id: kbId, rel_paths: [relPath] });
+        if (result.removed === 0) {
+          setError(toAppError(result.failed[0]?.message ?? "删除失败"));
+          return;
+        }
+        await waitForSyncIdle(kbId);
+        await loadRoot();
+        setNotice(`已删除：${label}。`);
+      } catch (failure) {
+        setError(toAppError(failure));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [kbId, loadRoot],
+  );
+
+  const revealEntry = useCallback(
+    async (relPath: string) => {
+      if (!kbId) {
+        return;
+      }
+      try {
+        await commands.fs_reveal({ kb_id: kbId, rel_paths: [relPath] });
+        setNotice(`已在资源管理器中定位：${relPath}`);
+      } catch (failure) {
+        setError(toAppError(failure));
+      }
+    },
+    [kbId],
+  );
+
+  const refreshFolder = useCallback(
+    async (relDir: string, label: string) => {
+      if (!kbId) {
+        return;
+      }
+      setBusy(true);
+      setError(null);
+      setNotice(`正在刷新文件夹「${label}」内的所有文件…`);
+      try {
+        await commands.fs_refresh({ kb_id: kbId, rel_dir: relDir });
+        const status = await waitForSyncIdle(kbId);
+        await loadRoot();
+        setNotice(
+          status.last_error
+            ? `文件夹「${label}」刷新结束（有错误：${status.last_error}）。`
+            : `文件夹「${label}」刷新完成（${new Date().toLocaleTimeString()}）。`,
+        );
+      } catch (failure) {
+        setError(toAppError(failure));
+        setNotice(null);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [kbId, loadRoot],
+  );
+
+  const moveEntry = useCallback(
+    async (from: string, toParent: string) => {
+      if (!kbId) {
+        return;
+      }
+      setError(null);
+      try {
+        const result = await commands.fs_move({
+          kb_id: kbId,
+          ops: [{ from, to_parent: toParent }],
+        });
+        if (result.moved === 0) {
+          setError(toAppError(result.failed[0]?.message ?? "移动失败"));
+          return;
+        }
+        await waitForSyncIdle(kbId);
+        await loadRoot();
+        setNotice(`已移动到 ${toParent || "根目录"}：${from}`);
+      } catch (failure) {
+        setError(toAppError(failure));
+      }
+    },
+    [kbId, loadRoot],
+  );
 
   return (
     <section className="page">
@@ -80,24 +272,17 @@ export function KnowledgeBrowserPage() {
         title={t("browser.title")}
         actions={
           <>
-            <button
-              type="button"
-              className="kb-action"
-              onClick={() => {
-                setNotice(null);
-                void loadRoot(true);
-              }}
-              disabled={busy || !kbId}
-            >
-              刷新
+            <button type="button" className="kb-action" onClick={() => void revealKbRoot()} disabled={!kbId}>
+              打开知识库位置
             </button>
-            <button
-              type="button"
-              className="kb-action"
-              onClick={() => void manualRefresh()}
-              disabled={busy || !kbId}
-            >
-              手动更新
+            <button type="button" className="kb-action" onClick={() => void importFiles("")} disabled={busy || !kbId}>
+              导入文件
+            </button>
+            <button type="button" className="kb-action" onClick={() => void importFolder("")} disabled={busy || !kbId}>
+              导入文件夹
+            </button>
+            <button type="button" className="kb-action" onClick={() => void refreshAll()} disabled={busy || !kbId}>
+              刷新
             </button>
           </>
         }
@@ -117,24 +302,65 @@ export function KnowledgeBrowserPage() {
       ) : loading ? (
         <p className="muted">加载目录中…</p>
       ) : items.length === 0 ? (
-        <EmptyState title="目录为空" hint="可在“知识库”页建库或点击“手动更新”扫描已有文件。" />
+        <EmptyState title="目录为空" hint="点击顶部“导入文件/导入文件夹”，或到“知识库”页刷新。" />
       ) : (
-        <ul className="kb-tree">
-          {items.map((node) => (
-            <TreeItem key={node.file_id} kbId={kbId} node={node} depth={0} />
-          ))}
-        </ul>
+        <div
+          className="kb-tree"
+          onDragOver={(event) => event.preventDefault()}
+          onDrop={(event) => {
+            event.preventDefault();
+            const from = event.dataTransfer.getData("application/x-perknow-node");
+            if (from) {
+              void moveEntry(from, "");
+            }
+          }}
+        >
+          <ul className="kb-tree">
+            {items.map((node) => (
+              <TreeItem
+                key={`${node.file_id}-${revision}`}
+                kbId={kbId}
+                node={node}
+                depth={0}
+                onChanged={() => void loadRoot()}
+                onImportFiles={importFiles}
+                onImportFolder={importFolder}
+                onRemove={removeEntry}
+                onReveal={revealEntry}
+                onRefreshFolder={refreshFolder}
+                onMove={moveEntry}
+              />
+            ))}
+          </ul>
+          <p className="muted kb-tree__hint">提示：拖动文件或文件夹到目标文件夹/空白处可移动。</p>
+        </div>
       )}
     </section>
   );
 }
 
-function TreeItem({ kbId, node, depth }: { kbId: string; node: FileNode; depth: number }) {
+type TreeActions = {
+  onChanged: () => void;
+  onImportFiles: (target: string) => void;
+  onImportFolder: (target: string) => void;
+  onRemove: (relPath: string, label: string, isDir: boolean) => void;
+  onReveal: (relPath: string) => void;
+  onRefreshFolder: (relDir: string, label: string) => void;
+  onMove: (from: string, toParent: string) => void;
+};
+
+function TreeItem({
+  kbId,
+  node,
+  depth,
+  ...actions
+}: { kbId: string; node: FileNode; depth: number } & TreeActions) {
   const [expanded, setExpanded] = useState(false);
   const [children, setChildren] = useState<FileNode[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<TextPreview | null>(null);
+  const [dropActive, setDropActive] = useState(false);
 
   async function toggle() {
     if (!node.is_dir) {
@@ -183,9 +409,40 @@ function TreeItem({ kbId, node, depth }: { kbId: string; node: FileNode; depth: 
     }
   }
 
+  function onDragStart(event: DragEvent) {
+    event.dataTransfer.setData("application/x-perknow-node", node.rel_path);
+    event.dataTransfer.effectAllowed = "move";
+  }
+
+  function onDrop(event: DragEvent) {
+    event.preventDefault();
+    event.stopPropagation();
+    setDropActive(false);
+    if (!node.is_dir) {
+      return;
+    }
+    const from = event.dataTransfer.getData("application/x-perknow-node");
+    if (from && from !== node.rel_path) {
+      actions.onMove(from, node.rel_path);
+    }
+  }
+
   return (
     <li>
-      <div className="kb-tree__row" style={{ paddingLeft: depth * 18 }}>
+      <div
+        className={dropActive ? "kb-tree__row kb-tree__row--drop" : "kb-tree__row"}
+        style={{ paddingLeft: depth * 18 }}
+        draggable
+        onDragStart={onDragStart}
+        onDragOver={(event) => {
+          if (node.is_dir) {
+            event.preventDefault();
+            setDropActive(true);
+          }
+        }}
+        onDragLeave={() => setDropActive(false)}
+        onDrop={onDrop}
+      >
         <button
           type="button"
           className="kb-tree__toggle"
@@ -199,7 +456,59 @@ function TreeItem({ kbId, node, depth }: { kbId: string; node: FileNode; depth: 
           {node.name}
         </button>
         {node.is_dir ? (
-          <span className="kb-tree__meta">目录</span>
+          <>
+            <span className="kb-tree__meta">目录</span>
+            <span className="kb-tree__actions">
+              <button
+                type="button"
+                className="kb-tree__icon"
+                title="导入文件到该文件夹"
+                aria-label="导入文件到该文件夹"
+                disabled={loading}
+                onClick={() => actions.onImportFiles(node.rel_path)}
+              >
+                ＋📄
+              </button>
+              <button
+                type="button"
+                className="kb-tree__icon"
+                title="导入文件夹到该文件夹"
+                aria-label="导入文件夹到该文件夹"
+                disabled={loading}
+                onClick={() => actions.onImportFolder(node.rel_path)}
+              >
+                ＋📁
+              </button>
+              <button
+                type="button"
+                className="kb-tree__icon"
+                title="删除文件夹"
+                aria-label="删除文件夹"
+                onClick={() => actions.onRemove(node.rel_path, node.name, true)}
+              >
+                🗑
+              </button>
+              <button
+                type="button"
+                className="kb-tree__icon"
+                title="打开文件夹所在位置"
+                aria-label="打开文件夹所在位置"
+                onClick={() => actions.onReveal(node.rel_path)}
+              >
+                📂
+              </button>
+              <button
+                type="button"
+                className="kb-tree__icon"
+                title="刷新该文件夹内的所有文件"
+                aria-label="刷新该文件夹内的所有文件"
+                disabled={loading}
+                onClick={() => actions.onRefreshFolder(node.rel_path, node.name)}
+              >
+                ⟳
+              </button>
+            </span>
+          </>
         ) : (
           <span className="kb-tree__meta">
             {node.size} B · {node.index_status}
@@ -211,7 +520,7 @@ function TreeItem({ kbId, node, depth }: { kbId: string; node: FileNode; depth: 
       {expanded && children ? (
         <ul className="kb-tree kb-tree--nested">
           {children.map((child) => (
-            <TreeItem key={child.file_id} kbId={kbId} node={child} depth={depth + 1} />
+            <TreeItem key={child.file_id} kbId={kbId} node={child} depth={depth + 1} {...actions} />
           ))}
         </ul>
       ) : null}
@@ -220,6 +529,7 @@ function TreeItem({ kbId, node, depth }: { kbId: string; node: FileNode; depth: 
           relPath={node.rel_path}
           preview={preview}
           onClose={() => setPreview(null)}
+          onChanged={actions.onChanged}
         />
       ) : null}
     </li>

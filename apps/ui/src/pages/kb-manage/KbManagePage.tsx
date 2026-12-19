@@ -222,16 +222,16 @@ export function KbManagePage() {
     setBusy(true);
     setError(null);
     setRetry(null);
-    setNotice("手动更新已开始：正在扫描文件变化并重建受影响索引…");
+    setNotice("刷新中：正在同步当前知识库的文件变化并更新索引…");
     try {
       const task = await commands.sync_trigger({ kb_id: currentKbId, scope: { kind: "all" } });
       const status = await waitForSyncIdle(currentKbId);
       await refresh();
       if (status.last_error) {
-        setNotice(`手动更新结束（有错误：${status.last_error}）。任务 ${task.task_id}`);
+        setNotice(`刷新结束（有错误：${status.last_error}）。任务 ${task.task_id}`);
         setRetry(() => () => void runManualSync());
       } else {
-        setNotice(`手动更新完成（${new Date().toLocaleTimeString()}）。未变化的文件已跳过，结果列表已刷新。`);
+        setNotice(`刷新完成（${new Date().toLocaleTimeString()}）：列表与索引已更新，未变化的文件已跳过。`);
       }
     } catch (failure) {
       setError(failure as AppError);
@@ -241,30 +241,28 @@ export function KbManagePage() {
     }
   }, [currentKbId, refresh]);
 
+  const handleRefresh = useCallback(() => {
+    if (currentKbId) {
+      void runManualSync();
+    } else {
+      void refresh(true);
+    }
+  }, [currentKbId, refresh, runManualSync]);
+
   return (
     <section className="page">
       <PageHeader
         title={t("kbManage.title")}
         actions={
-          <>
-            <button
-              type="button"
-              className="kb-action"
-              onClick={() => void refresh(true)}
-              disabled={busy}
-            >
-              {TEXT.refresh}
-            </button>
-            <button
-              type="button"
-              className="kb-action"
-              onClick={() => void runManualSync()}
-              disabled={busy || !currentKbId}
-              title={currentKbId ? "扫描文件变化并更新索引" : "请先打开一个知识库"}
-            >
-              {TEXT.manualSync}
-            </button>
-          </>
+          <button
+            type="button"
+            className="kb-action"
+            onClick={handleRefresh}
+            disabled={busy}
+            title={currentKbId ? "刷新列表并同步当前知识库的文件变化" : "刷新知识库列表"}
+          >
+            {TEXT.refresh}
+          </button>
         }
       />
 

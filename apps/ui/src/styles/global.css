@@ -581,4 +581,48 @@ body {
   font-size: 12px;
 }
 
+.kb-tree__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 4px;
+  opacity: 0.35;
+  transition: opacity 0.12s ease;
+}
+
+.kb-tree__row:hover .kb-tree__actions,
+.kb-tree__row:focus-within .kb-tree__actions {
+  opacity: 1;
+}
+
+.kb-tree__icon {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+  padding: 3px 4px;
+  border-radius: 4px;
+}
+
+.kb-tree__icon:hover {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+.kb-tree__icon:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.kb-tree__row--drop {
+  outline: 2px dashed var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.kb-tree__hint {
+  margin: 6px 0 0;
+  font-size: 12px;
+}
+
 
