@@ -243,6 +243,19 @@ impl KnowledgeBaseService for KbServiceImpl {
         for summary in &mut summaries {
             if !Path::new(&summary.root_dir).is_dir() {
                 summary.status = KbStatus::Missing;
+            } else if let Ok(repo) = SqliteKbRepo::open_existing(
+                &summary.kb_id,
+                &Path::new(&summary.root_dir).join("kb.sqlite3"),
+            ) {
+                // 注册表里的 stats_* 只是缓存；同步/入库完成后 kb_meta 才是权威值。
+                // 每次 list 回读（不写注册表），避免 UI 长期显示“向量 0”。
+                if let Ok(Some(meta)) = repo.kb_meta_get(&summary.kb_id) {
+                    summary.stats.files = meta.stats_files;
+                    summary.stats.chunks = meta.stats_chunks;
+                    summary.stats.vectors = meta.stats_vectors;
+                    summary.stats.fail_count = meta.stats_failed;
+                    summary.schema_version = meta.schema_version;
+                }
             }
         }
         // 在途任务以内存表为准（§1.3：事件只是通知，`kb_list` 是权威进度来源）。

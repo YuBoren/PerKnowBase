@@ -17,6 +17,7 @@
 #![deny(unsafe_code)]
 #![warn(rust_2018_idioms)]
 
+mod expand;
 mod ports;
 mod prompt;
 mod service;

@@ -40,8 +40,14 @@ pub fn reveal(path: &Path) -> AppResult<()> {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
-        let mut command = Command::new("explorer");
-        command.raw_arg(format!("/select,\"{}\"", path.display()));
+        // 打开文件所在文件夹（文件取父目录）；同样走 shell start，避免 explorer /select 在受限权限下静默失败。
+        let folder = if path.is_dir() {
+            path
+        } else {
+            path.parent().unwrap_or(path)
+        };
+        let mut command = Command::new("cmd");
+        command.raw_arg(format!("/C start \"\" \"{}\"", folder.display()));
         launch(command, "reveal")
     }
     #[cfg(target_os = "macos")]

@@ -28,6 +28,7 @@ use perknow_index::{Bm25Hit, Bm25Searcher, IndexStore, VectorHit, VectorSearcher
 use perknow_pipeline::Embedder;
 use perknow_storage::MetadataRepo;
 
+use crate::expand::query_variants;
 use crate::ports::{PromptBuilder, Retriever, SearchService};
 use crate::prompt::{degraded_summary, PromptBuilderImpl};
 
@@ -165,6 +166,38 @@ impl<R: MetadataRepo> SearchServiceImpl<R> {
         self.vector.is_some()
     }
 
+    /// BM25 多查询变体召回：原始查询失败直接上报，扩展变体失败不影响主查询。
+    fn bm25_hits(&self, kb_id: &str, query: &str, limit: u32) -> AppResult<Vec<Bm25Hit>> {
+        let variants = query_variants(query);
+        let mut merged: HashMap<String, Bm25Hit> = HashMap::new();
+        for (index, variant) in variants.iter().enumerate() {
+            match self.index.search_bm25_hits(kb_id, variant, limit) {
+                Ok(hits) => {
+                    for hit in hits {
+                        let replace = merged
+                            .get(&hit.chunk_id)
+                            .map(|existing| hit.score > existing.score)
+                            .unwrap_or(true);
+                        if replace {
+                            merged.insert(hit.chunk_id.clone(), hit);
+                        }
+                    }
+                }
+                Err(error) if index == 0 => return Err(error),
+                Err(_) => {}
+            }
+        }
+        let mut hits: Vec<Bm25Hit> = merged.into_values().collect();
+        hits.sort_by(|left, right| {
+            right
+                .score
+                .partial_cmp(&left.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        hits.truncate(limit as usize);
+        Ok(hits)
+    }
+
     async fn vector_hits(
         &self,
         kb_id: &str,
@@ -178,19 +211,51 @@ impl<R: MetadataRepo> SearchServiceImpl<R> {
                 "embedding model or vector channel is not available",
             ));
         };
-        let vector = embedder.embed_query(query).await?;
-        if vector.is_empty() {
-            return Err(AppError::new(
-                ErrorCode::IndexUnavailable,
-                "embedding model returned an empty query vector",
-            ));
+        let variants = query_variants(query);
+        let mut merged: HashMap<String, VectorHit> = HashMap::new();
+        for (index, variant) in variants.iter().enumerate() {
+            let vector = match embedder.embed_query(variant).await {
+                Ok(vector) if !vector.is_empty() => vector,
+                Ok(_) if index == 0 => {
+                    return Err(AppError::new(
+                        ErrorCode::IndexUnavailable,
+                        "embedding model returned an empty query vector",
+                    ));
+                }
+                Err(error) if index == 0 => return Err(error),
+                _ => continue,
+            };
+            let q = VectorQuery {
+                vector,
+                top_k: limit,
+                filters: filters.cloned(),
+            };
+            // 原始查询失败要如实上报；扩展变体只是额外召回，失败时保留原始结果。
+            match searcher.search_vector_hits(kb_id, &q) {
+                Ok(hits) => {
+                    for hit in hits {
+                        let replace = merged
+                            .get(&hit.chunk_id)
+                            .map(|existing| hit.score > existing.score)
+                            .unwrap_or(true);
+                        if replace {
+                            merged.insert(hit.chunk_id.clone(), hit);
+                        }
+                    }
+                }
+                Err(error) if index == 0 => return Err(error),
+                Err(_) => {}
+            }
         }
-        let q = VectorQuery {
-            vector,
-            top_k: limit,
-            filters: filters.cloned(),
-        };
-        searcher.search_vector_hits(kb_id, &q)
+        let mut hits: Vec<VectorHit> = merged.into_values().collect();
+        hits.sort_by(|left, right| {
+            right
+                .score
+                .partial_cmp(&left.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        hits.truncate(limit as usize);
+        Ok(hits)
     }
 }
 
@@ -225,10 +290,7 @@ impl<R: MetadataRepo> Retriever for SearchServiceImpl<R> {
 
         // 2) 两路候选
         let bm25_result: Option<AppResult<Vec<Bm25Hit>>> = if want_bm25 {
-            Some(
-                self.index
-                    .search_bm25_hits(&req.kb_id, req.query.trim(), bm25_limit.max(1)),
-            )
+            Some(self.bm25_hits(&req.kb_id, req.query.trim(), bm25_limit.max(1)))
         } else {
             None
         };

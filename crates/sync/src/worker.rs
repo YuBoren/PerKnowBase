@@ -491,10 +491,18 @@ async fn delete_node(shared: &Arc<Shared>, handle: &KbHandle, rel_path: &str) ->
         return Ok(false);
     };
     let chunk_ids = repo.chunk_ids_by_file(&handle.kb_id, &node.file_id)?;
+    let mut index_error = None;
     if !chunk_ids.is_empty() {
-        shared.index.delete(&handle.kb_id, &chunk_ids).await?;
+        // 索引是派生物：删除索引失败不能阻止磁盘/元数据删除，否则用户看到的是“删了还在”。
+        // 残留向量点在检索时会被 `chunk_get` 过滤；失败仍上报为 partial_failed。
+        if let Err(error) = shared.index.delete(&handle.kb_id, &chunk_ids).await {
+            index_error = Some(error);
+        }
     }
     repo.file_delete(&handle.kb_id, &[rel_path.to_owned()])?;
+    if let Some(error) = index_error {
+        return Err(error);
+    }
     Ok(true)
 }
 

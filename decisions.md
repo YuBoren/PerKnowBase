@@ -1,7 +1,7 @@
 # 决策日志（decisions.md）
 
 > **作用**：异步、版本化的上下文沉淀。会影响对方模块的决定，先写这里，再改契约，再改代码；聊天里的结论不算数。
-> **日志版本**：`v1.9`　|　**基线**：`contract_version = 0.1.4`　|　**最近更新**：2026-12-19
+> **日志版本**：`v1.10`　|　**基线**：`contract_version = 0.1.4`　|　**最近更新**：2026-12-19
 > **追加式**：条目只允许改 `状态` 与追加 `后续` 行，不删除、不改写既成事实。历史版本由 git 提供。
 > 阅读方式：先看 §3 索引，找与自己模块相关的 `Accepted` 条目，按“影响”执行。
 
@@ -70,6 +70,7 @@
 
 | 编号 | 标题 | 状态 | 影响 | 契约版本 |
 |---|---|---|---|---|
+| DEC-20261219-44 | W2 验收续修：向量统计回读、删除级联（temp_store=MEMORY）、查询扩展兜底、系统打开/reveal 走 shell start | Accepted | A、B、C、D | — |
 | DEC-20261219-43 | 知识依据浏览器图标操作/拖拽/导入：引入 Tauri dialog 插件（BAN-20） | Accepted | D、A、CI | — |
 | DEC-20261219-42 | W2 验收修复：内置文本预览命令 `fs_read_text`（0.1.4） | Accepted | C、D、A | 0.1.4 |
 | DEC-20261219-41 | W2 收尾：`is_dir` 0.1.3 落地、sync_task 持久化、ingest 目录节点与 D 空任务修复 | Accepted | 全员 | 0.1.3 |
@@ -119,6 +120,22 @@
 
 ## 4. 决策详情（最新在上）
 
+
+### DEC-20261219-44 W2 验收续修：向量统计、删除级联、查询扩展与系统打开
+
+- 日期：2026-12-19　决策者：A　状态：Accepted　契约版本：—（0.1.4 实现修复，无接口变化）
+- 影响：A（`kb_service.list`、SQLite 连接）、B（`search` 查询扩展）、C（`sync::delete_node`、`fs::system`）、D（无 UI 变化）　通知：@B @C @D　确认：用户 W2 新问题清单　关联：`STATUS.md` §5、`crates/search/src/expand.rs`
+
+**决策**：
+① `kb_list` 每次从各库 `kb_meta` 回读 `stats_files/chunks/vectors/failed`（不覆盖注册表缓存），避免同步/入库后界面长期显示“向量 0”。`stats_vectors` 为已解析且已索引文件对应的 chunk 数（无向量通道时是上界，UI 仅展示该估算）。
+② SQLite 写连接与只读连接增加 `PRAGMA temp_store=MEMORY`：受限环境下系统 TEMP 不可写，删除 `file_node` 时外键级联排序需要临时 B 树，原先报 `sqlite: unable to open database file`，导致“磁盘已删、目录树仍在”。
+③ `sync::delete_node` 先尽力删索引点，无论索引是否失败都执行 `file_delete`（元数据/块/哈希）；索引失败仍计入任务 `partial_failed`，残留点在检索时被 `chunk_get` 过滤。
+④ `search` 增加确定性查询变体兜底（`expand.rs`）：英文常见复数双向扩展（doctors↔doctor）、小型双语概念表（apple↔苹果 等）。BM25 与向量两路都按变体召回并按 chunk_id 取最高分合并；原始查询失败仍如实上报。**这是 W2 无真实多语种 embedding 模型时的召回兜底，不是通用语义理解**；真实模型接入登记为 W3 缺口。
+⑤ Windows `fs_open`/`fs_reveal` 统一走 `cmd /C start "" "<path>"`（reveal 打开文件父目录/文件夹本身），避免 explorer 直接调用在受限普通权限下静默失败；结果仍在查看器中反馈。
+
+**回滚**：各修复相互独立；回退 `expand.rs` 只影响查询扩展召回；`temp_store=MEMORY` 仅影响 SQLite 临时存储位置。
+
+---
 
 ### DEC-20261219-43 知识依据浏览器图标操作/拖拽/导入：引入 Tauri dialog 插件（BAN-20）
 

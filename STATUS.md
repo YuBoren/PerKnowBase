@@ -87,6 +87,7 @@ W2（BM25+向量+RRF 混合检索、手动增量同步、文件系统命令、�
 - **ONNX Runtime**：本机缺运行库时 `OnnxEmbedder` 自动退回 `HashingEmbedder`（仍可跑通真实向量通道）；CI 的 `onnx` 作业提供 1.17.3 实跑，GitHub 分支保护需人工勾选（W3-X2）。
 - **本机 MSVC/AppData/前端加载**：dev profile 关闭第三方调试信息解决 cl D8050；AppData 不可写时 debug 退回 `<cwd>/.tmp/appdata`；`cargo run` 直接加载 `apps/ui/dist`（改前端后先 build）。
 - **sidecar round-trip 本机失败**：长临时路径下 `parse_file` 返回 `INTERNAL`（sidecar 直接调用同参数可成功）；CI Linux 保持该集成测试为必过项。
+- **真实语义检索模型未接入**：W2 当前 `EmbeddingGemma` 仅占位；本机无 ONNX Runtime 时用 `HashingEmbedder`（词面哈希），不是语义模型。已加 `search::expand` 词形/小型双语概念表兜底（doctors↔doctor、apple↔苹果），**不是通用语义理解**；W3 需接入真实多语种 embedding 模型并重建索引（见 DEC-20261219-44）。
 - **E2E 未实跑**：本机无 Chromium；W5 前由 D 安装并跑通。
 - **W3 新依赖许可**：`reqwest`（B 的 LLM 网关）、`notify`（C 的 watcher）、`keyring`/加密库（A/D 密钥）等引入前按 BAN-20 写 DEC 并登记 `LICENSES/`；MinerU 保持独立进程 + JSON-RPC（AGPL 边界不变）。
 - **W2 导出包暂不含索引**：`kb_export` 仍只含 `kb.sqlite3` + `files/**`（+可选 cache），回导后重建 BM25；索引快照留 W3（DEC-20261213-37）。
