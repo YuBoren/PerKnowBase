@@ -132,6 +132,7 @@
 ③ `sync::delete_node` 先尽力删索引点，无论索引是否失败都执行 `file_delete`（元数据/块/哈希）；索引失败仍计入任务 `partial_failed`，残留点在检索时被 `chunk_get` 过滤。
 ④ `search` 增加确定性查询变体兜底（`expand.rs`）：英文常见复数双向扩展（doctors↔doctor）、小型双语概念表（apple↔苹果 等）。BM25 与向量两路都按变体召回并按 chunk_id 取最高分合并；原始查询失败仍如实上报。**这是 W2 无真实多语种 embedding 模型时的召回兜底，不是通用语义理解**；真实模型接入登记为 W3 缺口。
 ⑤ Windows `fs_open`/`fs_reveal` 统一走 `cmd /C start "" "<path>"`（reveal 打开文件父目录/文件夹本身），避免 explorer 直接调用在受限普通权限下静默失败；结果仍在查看器中反馈。
+⑥ 窗口配置 `dragDropEnabled: false`：关闭 Tauri/WebView2 的原生文件拖放拦截，让浏览器 HTML5 `dragstart/dragover/drop` 事件可接收；目录树拖拽移动改由这些事件调用 `fs_move`（管理员模式下原生拦截被 UIPI 拒绝的现象随之消除）。
 
 **回滚**：各修复相互独立；回退 `expand.rs` 只影响查询扩展召回；`temp_store=MEMORY` 仅影响 SQLite 临时存储位置。
 
