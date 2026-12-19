@@ -46,7 +46,7 @@ PKE_QDRANT_BIN=/e/dev/qdrant/qdrant.exe cargo test -p perknow-index -- --test-th
 
 - `tests/qdrant_channel_it.rs`：collection 建/幂等/维度校验、双写 upsert、向量检索、更新 `rel_path`、删除、混批拒绝、BM25-only 降级。
 - 真 Qdrant 用例未设 `PKE_QDRANT_BIN` 时跳过并打印 `[skip]`。
-- 测试目录**不入库**（本机保留，见 `.git/info/exclude`）；需要时从本机拷回。
+- 集成测试已入库（`tests/qdrant_channel_it.rs`）；需要真 Qdrant 的用例未设 `PKE_QDRANT_BIN` 时打印 `[skip]` 并跳过（CI 即此路径），`bm25_only` 相关用例无外部依赖。
 
 ## 约定
 

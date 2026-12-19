@@ -20,6 +20,6 @@ perknow-pipeline = { workspace = true }
 async-trait = { workspace = true }
 
 [dev-dependencies]
-# 测试里构造 `KbSettings` 快照（KbMetaRow 需要它）；只在本机跑，不进仓库
+# 测试里构造 `KbSettings` 快照（KbMetaRow 需要它）
 serde_json = { workspace = true }
 tokio = { workspace = true }

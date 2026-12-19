@@ -23,5 +23,5 @@ tantivy = "0.26"
 tantivy-jieba = "0.21"
 
 [dev-dependencies]
-# 仅本机集成测试用（测试文件不入库）；tokio 已在 workspace 依赖中
+# 集成测试（tests/qdrant_channel_it.rs）的异步运行时；tokio 已在 workspace 依赖中
 tokio = { workspace = true }

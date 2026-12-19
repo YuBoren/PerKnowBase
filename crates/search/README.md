@@ -42,7 +42,7 @@ cargo test -p perknow-search
 
 `tests/w2_search_it.rs` 跑真实闭环：`SqliteKbRepo` + `IndexStore`（Tantivy，`PKE_QDRANT_BIN` 存在时含 Qdrant）+ `SearchServiceImpl`，
 断言 RRF 融合、向量/仅 BM25 降级、提示词包、降级总结、取消与 mode 校验。
-测试目录**不入库**（本机保留，见 `.git/info/exclude`）。
+`tests/w2_search_it.rs` 已入库；`hybrid_rrf_with_qdrant` 需要真 Qdrant（未设 `PKE_QDRANT_BIN` 时打印 `[skip]` 并跳过），其余用例不依赖外部进程。
 
 ## 约定
 
