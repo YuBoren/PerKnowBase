@@ -50,11 +50,7 @@ W1（建库 → 解析/分块 → BM25 → UI 极简检索）已完成：建库�
 
 ### C — 数据管线与同步
 
-| ID | 任务 | 状态 | 完成判据 / 交付物 |
-|---|---|---|---|
-| W2-C1 | `SyncService` 手动触发/状态/周期 | 未开始 | `sync_trigger/status/set_interval` 可用；单库单任务 |
-| W2-C2 | `fs_*` 命令（列表/增删/移动/打开/对账） | 未开始 | 8 条命令注册；写磁盘后发 `SyncEvent{active}` |
-| W2-C3 | 增量同步：解析缓存复用 + 四类事件路由 | 未开始 | create/modify/delete/move 只处理受影响文件；缓存命中不重解析 |
+W2-C1/C2/C3 已完成：`sync_trigger/status/set_interval`、8 条 `fs_*` 命令（已注册）、`SyncEvent{active}` 驱动与四类事件增量执行（实现/测试见 `crates/fs/README.md`、`crates/sync/README.md`；跨模块取舍见 DEC-20261219-40）。本角色 W2 无未完成项；待协作项见“跨角色”与 §5。
 
 ### D — 前端
 
@@ -70,6 +66,7 @@ W1（建库 → 解析/分块 → BM25 → UI 极简检索）已完成：建库�
 |---|---|---|---|
 | W2-X1 | CI 增加 sidecar/ONNX Runtime 实跑 | 完成 | 新增 `onnx` 作业（缓存并下载 ONNX Runtime 1.17.3，设 `ORT_DYLIB_PATH` 后跑 `onnx_interim`）；sidecar 集成测试随 `rust` 作业在 Linux 执行。**需在分支保护把 `onnx` 加为 required check** |
 | W2-X2 | `0.1.3` 契约增量（`FileNode.is_dir` 等） | 阻塞 | C/D 已确认 `DEC-20261206-31`；待 A 改契约 0.1.3 + `0002_file_is_dir.sql` + 存储/排序，D 随后重跑 `scripts/gen-types` |
+| W2-X3 | C 的 W2 交接项（DEC-20261219-40） | 阻塞 | A：storage 实现 `sync_task_create/update`（否则任务历史仅内存）；A：`kb::ingest` 建目录行/parent_id（或 create 后调度一次 sync）；D：`sync-status-store` 按 `phase==="done"` 判定空任务结束；A/D 确认 DEC-20261219-40 |
 
 **W2 联调顺序**：B1/B4 → C1/C2 → A1/A2 → D1/D2；B2/B3 在 B1 后并行；X1 随首个 PR 落地。
 
@@ -89,9 +86,12 @@ W1（建库 → 解析/分块 → BM25 → UI 极简检索）已完成：建库�
 - **本机 MSVC 已修复**：dev profile 已关闭第三方依赖的调试信息（`[profile.dev.package."*"] debug = 0`），`cargo run -p perknow-desktop` 直接编译不再触发 cl D8050；CI 仍为最终闸门。
 - **AppData 不可写**：若执行环境限制写 `%APPDATA%`，debug 构建自动退回 `<cwd>/.tmp/appdata`；也可显式设 `PERKNOW_APP_DATA`。WebView2 数据目录固定在应用数据目录下，避免再落到 AppData。
 - **前端加载方式**：`cargo run` 直接加载 `apps/ui/dist`（`tauri.conf.json` 不配 `devUrl`）；改前端后先 `pnpm --dir apps/ui build`。
-- **sidecar round-trip 本机失败**：本机长临时路径下 `parse_file` 返回 `INTERNAL`（sidecar 直接调用同一参数可成功，疑似路径长度/权限）；CI Linux 需保持该集成测试为必过项。
+- **sidecar round-trip 本机失败**：本机长临时路径下 `parse_file` 返回 `INTERNAL`（sidecar 直接调用同一参数可成功，疑似路径长度/权限）；CI Linux 需保持该集成测试为必过项。（2026-12-19 复测：本机仅 `cargo test -p perknow-pipeline --test sidecar_roundtrip` 的 2 条失败，workspace 其余测试全绿。）
 - **E2E 未实跑**：本机无 Chromium；W5 前由 D 安装并跑通。
-- **`0.1.3` 契约增量**：`FileNode.is_dir`、`file_children` 目录优先排序等，见 `DEC-20261206-31`（等 C/D 确认）；未完成前按 `rel_path` 稳定排序。
+- **`0.1.3` 契约增量**：`FileNode.is_dir`、`file_children` 目录优先排序等，见 `DEC-20261206-31`（C/D 已确认，待 A 改契约 + `0002_file_is_dir.sql` + storage/排序，D 重跑 gen-types）；未完成前按 `rel_path` 稳定排序，目录节点用 `parse_status=skipped && ext=null` 判定（DEC-20261219-40 ②）。
+- **`sync_task` 持久化待 A**：`crates/storage` 的 `MetadataRepo::sync_task_create/update` 仍是占位（返回 `INTERNAL`）；C 的 SyncService 已按契约调用并“尽力而为”忽略失败 → 同步任务历史目前只在内存（`sync_status`/`sync://progress`），`sync_task` 表为空；A 实现后自动落库（DEC-20261219-40 ⑦）。
+- **目录节点补齐待 A 的 ingest**：W1 `kb::ingest` 给所有文件写 `parent_id=null`、不建目录行；C 的 `fs_refresh`/`sync_trigger`（All 或目录 Paths）会补目录行并修 parent_id 自愈。首次 refresh 前，只由嵌套文件隐含的目录不在根列表（`list_children` 只读）。请 A 在 `kb::ingest` 复用 `perknow_fs::tree::ensure_dir_node` 或 create 后调度一次 sync（DEC-20261219-40 ③）。
+- **D 的 sync-status 空任务判定**：`sync-status-store.applySyncProgress` 只按 `total>0 && done>=total` 结束；空任务最终帧为 `phase=done,done=0,total=0` → 会卡在“同步中”。请 D 按 `phase==="done"` 判定（DEC-20261219-40 ⑧）。
 - **导出包暂不含索引**：W2 骨架只打包 `kb.sqlite3` + `kb/files/**`（可选 cache），导入后重建 BM25；索引快照随 W3/W4 补（DEC-20261213-37）。
 - **Phase-1 依赖许可**：notify / reqwest / zip / keyring / image 等引入前按 BAN-20 写 DEC 并登记 `LICENSES/`；MinerU 保持独立进程 + JSON-RPC（AGPL 边界不变）。
 

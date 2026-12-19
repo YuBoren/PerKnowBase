@@ -2795,14 +2795,17 @@ dependencies = [
 name = "perknow-desktop"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "perknow-contracts",
  "perknow-core",
+ "perknow-fs",
  "perknow-index",
  "perknow-kb",
  "perknow-pipeline",
  "perknow-search",
  "perknow-settings",
  "perknow-storage",
+ "perknow-sync",
  "serde",
  "serde_json",
  "tauri",
@@ -2813,8 +2816,11 @@ dependencies = [
 name = "perknow-fs"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "perknow-contracts",
  "perknow-core",
+ "perknow-storage",
+ "tokio",
 ]
 
 [[package]]
@@ -2920,8 +2926,16 @@ dependencies = [
 name = "perknow-sync"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "perknow-contracts",
  "perknow-core",
+ "perknow-fs",
+ "perknow-index",
+ "perknow-pipeline",
+ "perknow-storage",
+ "serde_json",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

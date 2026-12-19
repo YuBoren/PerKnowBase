@@ -1,7 +1,7 @@
 # 决策日志（decisions.md）
 
 > **作用**：异步、版本化的上下文沉淀。会影响对方模块的决定，先写这里，再改契约，再改代码；聊天里的结论不算数。
-> **日志版本**：`v1.6`　|　**基线**：`contract_version = 0.1.2`　|　**最近更新**：2026-12-13
+> **日志版本**：`v1.6`　|　**基线**：`contract_version = 0.1.2`　|　**最近更新**：2026-12-19
 > **追加式**：条目只允许改 `状态` 与追加 `后续` 行，不删除、不改写既成事实。历史版本由 git 提供。
 > 阅读方式：先看 §3 索引，找与自己模块相关的 `Accepted` 条目，按“影响”执行。
 
@@ -70,6 +70,7 @@
 
 | 编号 | 标题 | 状态 | 影响 | 契约版本 |
 |---|---|---|---|---|
+| DEC-20261219-40 | W2-C 同步/文件系统接入：目录节点约定、fs_refresh 复用 sync 任务、sync_task 持久化待 storage | Proposed | C、A、D | 0.1.2 |
 | DEC-20261219-39 | W2-B 检索与索引：手写 Qdrant HTTP REST 向量通道 + Hybrid/RRF + PromptBuilder 降级 | Proposed | B、A、C、D | 0.1.2 |
 | DEC-20261213-38 | CI 新增 `onnx` 作业：下载并缓存 ONNX Runtime 1.17.3，实跑 `onnx_interim` | Accepted | A、C、CI | — |
 | DEC-20261213-37 | W2 导入导出骨架：先不打包索引快照，回导后重建 BM25 | Accepted | A、B、C | 0.1.2 |
@@ -115,6 +116,35 @@
 
 ## 4. 决策详情（最新在上）
 
+
+### DEC-20261219-40 W2-C 同步/文件系统落地：目录节点暂用 skipped 约定、fs_refresh 复用 sync 任务、sync_task 持久化待 storage
+
+- 日期：2026-12-19　决策者：C　状态：Proposed　契约版本：0.1.2（不改字段）
+- 影响：C（`crates/fs`、`crates/sync`）、A（desktop 装配/命令注册、`crates/storage`、`crates/kb` ingest）、D（浏览器目录树、sync-status store）　通知：@A @D　确认：C 已提出，待 A/D 确认　关联：W2-C1/C2/C3、W2-X2、DEC-20261206-31、interface-contracts.md §3.4/§3.6/§4/§5、data-model.md §2.2/§5.4
+
+**决策**：
+① **fs/sync 的外壳注入点（不改依赖方向）**：fs 不依赖 kb/sync；`perknow-fs` 定义 `KbLocator`（按 kb_id 取当前打开库的 root/files_root/共享 `Arc<SqliteKbRepo>`）、`SyncEventSink::submit(SyncEvent)`、`RefreshScheduler::schedule(kb_id, scope) -> SyncTask`。desktop 的 `services.rs` 用 `OpenKbLocator`（`KbServiceImpl::current/current_repo`）与 `SyncRefreshScheduler`（`SyncServiceImpl::trigger`）适配；`SyncServiceImpl` 实现 `SyncEventSink`。desktop `Cargo.toml` 增加 `perknow-fs`/`perknow-sync`/`async-trait`（后者已在 LICENSES）。
+② **W2 目录节点表示（`is_dir` 未落地前）**：`file_node` 写目录行：`kind=other, ext=null, size=0, content_hash=null, parse_status=skipped`（`perknow_fs::tree::is_dir_node` 判定）；文件行一律带 `parent_id`。fs 的 add/move 与 sync 的 create/modify/对账经 `tree::ensure_dir_node` 补建目录行并修正 `parent_id`；`fs_list_children` 只读，按 `rel_path` 的父目录分组（不依赖 parent_id 链）。0.1.3 落地后 C 改为写/读 `is_dir=true` 并恢复“目录在前”排序，D 重跑 gen-types。
+③ **W1 扁平数据自愈 & A 的 ingest**：W1 `kb::ingest` 给所有文件写 `parent_id=null` 且不建目录行；C 的第一次 `fs_refresh`/`sync_trigger`（All 或目录 Paths）会补目录行并修正父指针。**首次 refresh 之前**只由嵌套文件隐含的目录不出现在根列表（`list_children` 是只读方法，不能自愈写入）。请 A 在 `kb::ingest` 里复用 `perknow_fs::tree::ensure_dir_node` 建目录行与 parent_id（或 create 完成后调度一次 sync 任务），否则 W4 浏览器需先触发 `fs_refresh`。
+④ **`fs_refresh` 的句柄与进度**：`fs_refresh(kb_id, rel_dir)` → `RefreshScheduler` → `SyncServiceImpl::trigger`；返回 `OperationHandle{ op_id = SyncTask.task_id, kind=fs_refresh, started_at=task.created_at }`；进度只发 `sync://progress`（`phase=scanning/indexing/done`），**不**发 `kb://op-progress`/`kb://op-done`（§5 规定这两事件发布者是 A 的 kb 操作；fs_refresh 的任务状态用 `sync_status`/`sync://progress` 查）。`kb_cancel_op` 取消 fs_refresh 不在 W2 范围（sync 取消随 W3/W4）。
+⑤ **`sync_*` W2 范围**：`trigger` 返回 queued 任务并后台执行；同库运行中再触发 → `SYNC_IN_PROGRESS`；`status` 读内存快照（running_task_id/pending_events/watched/interval_secs/last_success_at/last_error）；`set_interval` 只校验 10..=3600 并写 `AppSettings.watch.interval_secs`（W2 不启定时器）；`start/stop` 只维护期望的 `watched`（真实 `notify` watcher 属 W3，须先走 BAN-20 DEC + LICENSES）。`fs_*` 的 active 事件经 `SyncEventSink::submit` 入队，空闲时起 `trigger=active` 任务消费；运行中到达的排队，当前任务结束后自动消费。
+⑥ **增量执行口径**：`content_hash` 未变且 `parsed+indexed` → 不调 parser（no-op，仅修正漂移字段）；否则 `parser.parse`（`SidecarParser` 自带缓存，命中不启 sidecar）→ `RecursiveChunker` → `Option<Embedder>`（None 时 vector=[] 走 BM25-only；Some 则 `embed_chunks` 后整批带向量写）→ 先 `index.delete` 旧 chunk_id 再 `index.upsert` 新点 → `chunk_replace_file` → `file_node`/`file_hash`。move 不解析不嵌入：只改 `rel_path`/`name`/`parent_id`/`file_hash.rel_path` + `index.update_path`；delete：先 `index.delete` 再 `file_delete`（目录按 DB 子树递归、最深优先）。任务开始时先 `ensure_collection`（与 A 的 ingest 同 cfg）。单文件失败写 `file_node.error` + `index_status=failed/stale`，记 `task.errors`（≤100）并继续 → `partial_failed`；`status.last_error` 只放摘要。W2 单文件串行（≤2 并发上限满足）。
+⑦ **`sync_task` 持久化待 A**：`MetadataRepo::sync_task_create/update` 现在是 storage 占位（返回 `INTERNAL`）。C 已按契约调用（create → running → 终态 update）但**尽力而为**：失败只 `tracing::debug!`，不阻断同步；当前任务历史只在内存（`status` 快照/`sync://progress`），`sync_task` 表为空。请 A 按 data-model §4.2 的 `sync_task` DDL 实现这两个方法；落地后 C 无需再改代码即自动落库。
+⑧ **空任务最终帧**：`finalize` 恒发 `phase=done,done=total`；`total=0`（空库/无事可做）时最终帧是 `done=0,total=0`。D 的 `sync-status-store.applySyncProgress` 目前只按 `total>0 && done>=total` 判定结束 → 空任务会卡在“同步中”，请 D 改为（或同时）按 `phase==="done"` 判结束。
+
+**理由**：W2 要求 `fs_*`/`sync_*` 命令可用、写盘后发 active 事件、增量四类路由且缓存命中不重解析；fs 不能依赖 sync/kb（§2 依赖矩阵），只能由外壳注入。`is_dir` 尚未进 0.1.2（DEC-20261206-31 仍待 A），目录行必须有可判定的 W2 约定；storage 的 sync_task 占位与 `kb::ingest` 的扁平节点属 A 的目录，C 不能直接改，只能按上述口径兜底并留协作项。
+
+**影响**：
+- [x] C：`crates/fs`（ports/service/tree/system + tests 7）、`crates/sync`（ports/router/service/worker + tests 5+5）、两个 README
+- [x] C：`apps/desktop/src-tauri/src/{commands/fs.rs,commands/sync.rs,dto/fs.rs,dto/sync.rs,services.rs,commands/mod.rs,dto/mod.rs,commands/table.rs,lib.rs,Cargo.toml}`、`Cargo.lock`（注册 8 条 fs_* + 3 条 sync_*、装配 fs/sync）
+- [ ] A：实现 `MetadataRepo::sync_task_create/update`（crates/storage；否则任务历史仅内存态）
+- [ ] A：`kb::ingest` 补目录行/parent_id（复用 `perknow_fs::tree::ensure_dir_node`）或 create 后自动调度一次 sync；否则 W1 扁平数据在首次 refresh 前根列表看不到隐含目录
+- [ ] D：`sync-status-store` 以 `phase==="done"` 判定空任务结束；W4 浏览器目录树使用 `list_children` 的目录行（0.1.3 前按 `parse_status=skipped && ext==null && kind===other` 识别，0.1.3 后用 `is_dir`）
+- [ ] A/D：确认本 DEC（受影响方）；W2-X2（0.1.3 `is_dir` + migration + 排序 + gen-types）仍阻塞在 A
+
+**回滚**：`services.rs` 不装配 `fs`/`sync` 两个字段并移除 `invoke_handler` 的 11 条命令即可回到 W2 前状态（`perknow-fs`/`perknow-sync` 的依赖与代码可保留）；不改任何表结构/契约字段/生成物。
+
+---
 
 ### DEC-20261219-39 W2-B 检索与索引：手写 Qdrant HTTP REST 向量通道 + Hybrid/RRF + PromptBuilder 降级
 

@@ -4,6 +4,8 @@
 //! 不直接收领域对象。**领域结构**定义在 `perknow-contracts`（唯一类型事实源），本模块只放
 //! 命令专用的“载荷外壳”（如 `{kb_id}`、`{kb_id, patch}`），避免出现两套字段。
 
+pub mod fs;
 pub mod kb;
 pub mod search;
 pub mod settings;
+pub mod sync;
