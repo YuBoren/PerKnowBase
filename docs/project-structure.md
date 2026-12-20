@@ -82,6 +82,8 @@ crates/<name>/
    ├─ service.rs          # trait 实现（应用服务层）
    ├─ ingest.rs           # 跨模块编排（可选；如 kb 建库入库）
    ├─ archive.rs          # 导入导出（ZIP + manifest/校验和；kb）
+├─ merge.rs            # 融合初版（copy/move + merge_journal + 回滚；kb，W3）
+└─ settings/src/secrets.rs  # LLM 密钥（系统凭据库 keyring；settings，W3）
    ├─ ports.rs            # trait 定义（需被上层消费时）
    └─ tests/              # 模块内单测（tests/ 或 #[cfg(test)]）
 ```

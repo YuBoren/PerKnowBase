@@ -11,13 +11,13 @@ use perknow_core::EventSink;
 use perknow_fs::{FsServiceImpl, KbHandle, KbLocator, RefreshScheduler};
 use perknow_index::{IndexService, IndexStore};
 use perknow_kb::KbServiceImpl;
-use perknow_llm::{LlmGateway, OpenAiCompatGateway};
+use perknow_llm::{provider_slug, LlmGateway, OpenAiCompatGateway};
 use perknow_pipeline::{
     Chunker, DocumentParser, Embedder, OnnxEmbedder, ParserConfig, RecursiveChunker, SidecarConfig,
     SidecarParser, SEMANTIC_MODEL_DIR_NAME,
 };
 use perknow_search::SearchCancels;
-use perknow_settings::SettingsServiceImpl;
+use perknow_settings::{SettingsService, SettingsServiceImpl};
 use perknow_storage::{AppRepo, SqliteAppRepo};
 use perknow_sync::{SyncService, SyncServiceImpl};
 
@@ -100,13 +100,78 @@ fn build_embedder(paths: &AppPaths) -> Result<Arc<dyn Embedder>, String> {
     }
 }
 
-/// W3 开发期 LLM 装配：从本机环境变量读配置与密钥（不入库、不打印）。
+/// 外壳适配：把 `perknow_settings::SecretProvider` 接到 `perknow_llm::SecretProvider`
+/// （依赖矩阵不允许 `llm` 依赖 `settings`，DEC-20261220-49）。
+struct SettingsSecretAdapter {
+    settings: Arc<SettingsServiceImpl>,
+}
+
+impl perknow_llm::SecretProvider for SettingsSecretAdapter {
+    fn get_llm_secret(&self, provider: &str) -> AppResult<String> {
+        perknow_settings::SecretProvider::get_llm_secret(self.settings.as_ref(), provider)
+    }
+
+    fn has_llm_secret(&self, provider: &str) -> AppResult<bool> {
+        perknow_settings::SecretProvider::has_llm_secret(self.settings.as_ref(), provider)
+    }
+}
+
+/// 解析当前生效的 LLM 网关与配置（每次检索 / `llm_probe` 时调用，设置或密钥变更即时生效）。
+///
+/// 顺序（W3-B1 + 0.1.5）：
+/// 1. `AppSettings.llm.enabled=true`：配置来自 `AppSettings.llm.cfg`，密钥经注入的
+///    `SecretProvider` 从系统凭据库实时读取（未存密钥/未填 base_url/model → 不配置，总结降级）；
+/// 2. `enabled=false`（默认）：开发兜底读本机环境变量 `PKE_LLM_BASE_URL`/`PKE_LLM_MODEL`/
+///    `PKE_LLM_API_KEY`/可选 `PKE_LLM_TIMEOUT_MS`（密钥不入库、不打印，本机 `E:/dev/llm.env`）；
+/// 3. 都没有 → `None`（总结模式按契约降级 `LLM_NOT_CONFIGURED`）。
+pub async fn resolve_llm(
+    settings: &Arc<SettingsServiceImpl>,
+) -> AppResult<(Option<Arc<dyn LlmGateway>>, LlmCfg)> {
+    let app = settings.get_app().await?;
+    let cfg = app.llm.cfg.clone();
+    if app.llm.enabled {
+        let mut cfg = cfg;
+        if cfg.base_url.trim().is_empty() || cfg.model.trim().is_empty() {
+            eprintln!(
+                "[llm] settings llm.enabled is true but base_url/model is empty; gateway disabled"
+            );
+            cfg.has_key = false;
+            return Ok((None, cfg));
+        }
+        let provider = provider_slug(cfg.provider);
+        let has_secret =
+            perknow_settings::SecretProvider::has_llm_secret(settings.as_ref(), provider)
+                .unwrap_or(false);
+        if !has_secret {
+            eprintln!(
+                "[llm] settings llm.enabled is true but no api key is stored; gateway disabled"
+            );
+            cfg.has_key = false;
+            return Ok((None, cfg));
+        }
+        let secrets: Arc<dyn perknow_llm::SecretProvider> = Arc::new(SettingsSecretAdapter {
+            settings: settings.clone(),
+        });
+        return match OpenAiCompatGateway::with_secret_provider(&cfg, secrets) {
+            Ok(gateway) => {
+                cfg.has_key = true;
+                Ok((Some(Arc::new(gateway)), cfg))
+            }
+            Err(error) => {
+                eprintln!("[llm] settings gateway disabled: {}", error.code.as_str());
+                cfg.has_key = false;
+                Ok((None, cfg))
+            }
+        };
+    }
+    Ok(build_llm_from_env())
+}
+
+/// 开发兜底：从本机环境变量读配置与密钥（不入库、不打印）。
 ///
 /// 变量：`PKE_LLM_BASE_URL`（如 `https://api.deepseek.com`）、`PKE_LLM_MODEL`（如 `deepseek-chat`）、
 /// `PKE_LLM_API_KEY`、可选 `PKE_LLM_TIMEOUT_MS`。三者缺一回 `None`（总结模式按契约降级）。
-///
-/// A 的 `settings_set_llm_secret` 凭据库落地后，这里改为从密钥库读密钥、从 `AppSettings.llm` 读配置。
-fn build_llm() -> (Option<Arc<dyn LlmGateway>>, LlmCfg) {
+fn build_llm_from_env() -> (Option<Arc<dyn LlmGateway>>, LlmCfg) {
     let base_url = std::env::var("PKE_LLM_BASE_URL")
         .ok()
         .map(|value| value.trim().to_owned())
@@ -199,7 +264,7 @@ pub struct Services {
     pub settings: Arc<SettingsServiceImpl>,
     /// 索引/检索（W2：Qdrant 已安装时启用向量通道，否则 BM25-only 降级）。
     pub index: Arc<IndexStore>,
-    /// 嵌入器（W2-B4）：ONNX 可用优先，否则退回确定性哈希（也是明确降级）。
+    /// 嵌入器（W3-B5）：真实多语种语义模型（`distiluse-base-multilingual-cased-v2-int8`）。
     pub embedder: Arc<dyn Embedder>,
     /// 在途检索请求的取消登记表（`search_cancel` 用）。
     pub search_cancels: Arc<SearchCancels>,
@@ -207,10 +272,6 @@ pub struct Services {
     pub fs: Arc<FsServiceImpl>,
     /// 同步服务（W2-C1/C3：手动触发/状态/周期 + 增量执行）。
     pub sync: Arc<SyncServiceImpl>,
-    /// LLM 网关（W3；未配置 env 时为 `None`，总结模式按契约降级）。
-    pub llm: Option<Arc<dyn LlmGateway>>,
-    /// 当前 LLM 配置（不含密钥）。
-    pub llm_cfg: LlmCfg,
     /// 路径。
     pub paths: AppPaths,
 }
@@ -235,7 +296,6 @@ impl Services {
         let index = Arc::new(IndexStore::with_qdrant_if_installed(&paths.app_data));
         let embedder = build_embedder(&paths)?;
         let search_cancels = Arc::new(SearchCancels::new());
-        let (llm, llm_cfg) = build_llm();
         let parser: Arc<dyn DocumentParser> = Arc::new(SidecarParser::new(ParserConfig::new(
             sidecar_config(&paths),
             paths.storage_root.clone(),
@@ -279,8 +339,6 @@ impl Services {
             search_cancels,
             fs: fs_service,
             sync: sync_service,
-            llm,
-            llm_cfg,
             paths,
         })
     }

@@ -12,6 +12,7 @@
 //!
 //! 密钥只存在于本结构的内存字段中：不实现 `Debug`、不写入任何错误文本或请求 URL。
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -21,7 +22,7 @@ use perknow_contracts::{
 };
 use serde_json::{json, Value};
 
-use crate::gateway::LlmGateway;
+use crate::gateway::{LlmGateway, SecretProvider};
 
 /// 最多次尝试次数：1 次首调 + 至多 3 次退避重试（契约「退避 ≤3 次」）。
 pub const MAX_ATTEMPTS: u32 = 4;
@@ -38,13 +39,29 @@ pub struct OpenAiCompatGateway {
     client: reqwest::Client,
     base_url: String,
     default_model: String,
+    /// 测试/开发兜底密钥（`SecretProvider` 未注入时使用）。
     api_key: String,
+    /// 只读密钥端口（0.1.5）：注入时每次调用实时取密钥，支持运行期更换/清除。
+    secrets: Option<Arc<dyn SecretProvider>>,
+    /// `LlmProvider` 的线上字面值（`openai_compat` 等），用于向 `SecretProvider` 取密钥。
+    provider: String,
     default_timeout_ms: u64,
     default_max_tokens: Option<u32>,
 }
 
+/// `LlmProvider` → 线上字符串（与 `serde(rename_all = "snake_case")` 一致）。
+pub fn provider_slug(provider: perknow_contracts::LlmProvider) -> &'static str {
+    use perknow_contracts::LlmProvider;
+    match provider {
+        LlmProvider::OpenAiCompat => "openai_compat",
+        LlmProvider::Ollama => "ollama",
+        LlmProvider::LlamaCpp => "llama_cpp",
+        LlmProvider::Custom => "custom",
+    }
+}
+
 impl OpenAiCompatGateway {
-    /// 由配置与密钥构造。密钥由装配层注入（不入 `LlmCfg`）。
+    /// 由配置与密钥构造。密钥由装配层注入（不入 `LlmCfg`）；测试/环境变量兜底路径。
     pub fn new(cfg: &LlmCfg, api_key: impl Into<String>) -> AppResult<Self> {
         let base = cfg.base_url.trim().trim_end_matches('/').to_owned();
         if !(base.starts_with("http://") || base.starts_with("https://")) {
@@ -69,9 +86,21 @@ impl OpenAiCompatGateway {
             base_url: base,
             default_model: cfg.model.trim().to_owned(),
             api_key: api_key.into(),
+            secrets: None,
+            provider: provider_slug(cfg.provider).to_owned(),
             default_timeout_ms,
             default_max_tokens: cfg.max_tokens,
         })
+    }
+
+    /// 注入只读密钥端口（W3-B1 / 0.1.5）：调用补全/探测时实时向 `SecretProvider` 取密钥。
+    ///
+    /// 密钥变更/清除后无需重建网关；未配置密钥时返回 `LLM_NOT_CONFIGURED`。
+    pub fn with_secret_provider(cfg: &LlmCfg, secrets: Arc<dyn SecretProvider>) -> AppResult<Self> {
+        let mut gateway = Self::new(cfg, String::new())?;
+        gateway.secrets = Some(secrets);
+        gateway.provider = provider_slug(cfg.provider).to_owned();
+        Ok(gateway)
     }
 
     /// 生效的接口基址（不含密钥）。
@@ -84,17 +113,28 @@ impl OpenAiCompatGateway {
         &self.default_model
     }
 
-    /// 是否注入了密钥（空串用于本地免鉴权服务）。
+    /// 是否已配置密钥（有 `SecretProvider` 时实时查询；查询失败视为未配置）。
     pub fn has_key(&self) -> bool {
-        !self.api_key.is_empty()
+        match &self.secrets {
+            Some(secrets) => secrets.has_llm_secret(&self.provider).unwrap_or(false),
+            None => !self.api_key.is_empty(),
+        }
+    }
+
+    /// 取本次调用使用的密钥：注入端口优先，其次构造参数。
+    fn resolve_key(&self) -> AppResult<String> {
+        match &self.secrets {
+            Some(secrets) => secrets.get_llm_secret(&self.provider),
+            None => Ok(self.api_key.clone()),
+        }
     }
 
     /// 脱敏：去掉可能被服务端回显的密钥、压缩空白、截断长度。
-    fn redact(&self, text: &str) -> String {
-        let replaced = if self.api_key.is_empty() {
+    fn redact(text: &str, api_key: &str) -> String {
+        let replaced = if api_key.is_empty() {
             text.to_owned()
         } else {
-            text.replace(&self.api_key, "[redacted]")
+            text.replace(api_key, "[redacted]")
         };
         let mut cleaned = replaced.split_whitespace().collect::<Vec<_>>().join(" ");
         if cleaned.chars().count() > MAX_DETAIL_CHARS {
@@ -104,14 +144,14 @@ impl OpenAiCompatGateway {
         cleaned
     }
 
-    fn status_error(&self, status: u16, body: &str) -> AppError {
+    fn status_error(&self, status: u16, body: &str, api_key: &str) -> AppError {
         match status {
             401 | 403 => AppError::new(
                 ErrorCode::LlmAuthFailed,
                 "llm authentication failed; check api key",
             ),
             429 => {
-                let detail = self.redact(&extract_provider_error(body));
+                let detail = Self::redact(&extract_provider_error(body), api_key);
                 AppError::new(
                     ErrorCode::LlmRateLimited,
                     format!("llm rate limited: {detail}"),
@@ -122,7 +162,7 @@ impl OpenAiCompatGateway {
                 format!("llm upstream timeout: HTTP {status}"),
             ),
             _ => {
-                let detail = self.redact(&extract_provider_error(body));
+                let detail = Self::redact(&extract_provider_error(body), api_key);
                 AppError::new(
                     ErrorCode::LlmResponseInvalid,
                     format!("llm request failed: HTTP {status}: {detail}"),
@@ -145,7 +185,12 @@ impl OpenAiCompatGateway {
     }
 
     /// 发送请求并在可重试错误上退避重试（最多 `attempts` 次尝试）。
-    async fn send_with_retry<F>(&self, attempts: u32, build: F) -> AppResult<reqwest::Response>
+    async fn send_with_retry<F>(
+        &self,
+        attempts: u32,
+        api_key: &str,
+        build: F,
+    ) -> AppResult<reqwest::Response>
     where
         F: Fn() -> reqwest::RequestBuilder,
     {
@@ -160,7 +205,7 @@ impl OpenAiCompatGateway {
                         return Ok(response);
                     }
                     let body = response.text().await.unwrap_or_default();
-                    let error = self.status_error(status, &body);
+                    let error = self.status_error(status, &body, api_key);
                     let retryable = matches!(status, 408 | 429) || (500..600).contains(&status);
                     if retryable && attempt < attempts {
                         last = Some(error);
@@ -250,13 +295,13 @@ impl LlmGateway for OpenAiCompatGateway {
         let timeout = Duration::from_millis(timeout_ms.max(1));
         let started = Instant::now();
         let client = &self.client;
-        let api_key = &self.api_key;
+        let api_key = self.resolve_key()?;
         let response = self
-            .send_with_retry(MAX_ATTEMPTS, || {
+            .send_with_retry(MAX_ATTEMPTS, &api_key, || {
                 client
                     .post(&url)
                     .timeout(timeout)
-                    .bearer_auth(api_key)
+                    .bearer_auth(&api_key)
                     .json(&body)
             })
             .await?;
@@ -331,9 +376,11 @@ impl LlmGateway for OpenAiCompatGateway {
         let url = format!("{base}/models");
         let started = Instant::now();
         let client = &self.client;
-        let api_key = &self.api_key;
+        let api_key = self.resolve_key()?;
         let response = self
-            .send_with_retry(1, || client.get(&url).timeout(timeout).bearer_auth(api_key))
+            .send_with_retry(1, &api_key, || {
+                client.get(&url).timeout(timeout).bearer_auth(&api_key)
+            })
             .await?;
         let latency_ms = started.elapsed().as_millis() as u64;
         let raw = response

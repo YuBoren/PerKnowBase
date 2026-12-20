@@ -46,11 +46,34 @@ pub async fn ingest_files(
     cancel: &CancelToken,
     progress: &dyn Fn(u32, u32),
 ) -> AppResult<IngestSummary> {
-    let repo = SqliteKbRepo::open(kb_id, &root.join("kb.sqlite3"))?;
-    let settings = repo.settings_get()?;
     let files_root = root.join("files");
     let mut files = Vec::new();
     collect_files(&files_root, &files_root, &mut files)?;
+    let rel_paths: Vec<String> = files.into_iter().map(|(rel_path, _)| rel_path).collect();
+    ingest_paths(
+        kb_id, root, &rel_paths, parser, chunker, index, embedder, cancel, progress,
+    )
+    .await
+}
+
+/// 只入库指定相对路径（融合/覆盖单个文件时用；调用方保证文件已在 `<root>/files/` 下）。
+///
+/// 与 `ingest_files` 同一套口径；同一 `rel_path` 再次入库会替换旧节点、旧块与旧索引项。
+#[allow(clippy::too_many_arguments)]
+pub async fn ingest_paths(
+    kb_id: &str,
+    root: &Path,
+    rel_paths: &[String],
+    parser: &dyn DocumentParser,
+    chunker: &dyn Chunker,
+    index: &dyn IndexService,
+    embedder: Option<&dyn Embedder>,
+    cancel: &CancelToken,
+    progress: &dyn Fn(u32, u32),
+) -> AppResult<IngestSummary> {
+    let repo = SqliteKbRepo::open(kb_id, &root.join("kb.sqlite3"))?;
+    let settings = repo.settings_get()?;
+    let files_root = root.join("files");
 
     // 先确保 Tantivy（与 Qdrant）的 collection 就绪：幂等；Qdrant 未配置时只建 Tantivy。
     let cfg = VectorCfg {
@@ -62,9 +85,15 @@ pub async fn ingest_files(
     index.ensure_collection(kb_id, &cfg).await?;
 
     let mut summary = IngestSummary::default();
-    let total = files.len() as u32;
-    for (position, (rel_path, abs_path)) in files.into_iter().enumerate() {
+    let total = rel_paths.len() as u32;
+    for (position, rel_path) in rel_paths.iter().enumerate() {
         cancel.check()?;
+        let abs_path = files_root.join(rel_path);
+        if !abs_path.is_file() {
+            summary.failed += 1;
+            progress((position + 1).min(u32::MAX as usize) as u32, total);
+            continue;
+        }
         match ingest_one(
             kb_id,
             &repo,
@@ -74,7 +103,7 @@ pub async fn ingest_files(
             embedder,
             &settings,
             &files_root,
-            &rel_path,
+            rel_path,
             &abs_path,
         )
         .await
@@ -125,6 +154,18 @@ async fn ingest_one(
         .and_then(kind_from_extension)
         .unwrap_or(FileKind::Other);
     let content_hash = sha256_file(abs_path).map_err(|error| io_error("hash file", &error))?;
+    // 同一 rel_path 再次入库（融合覆盖 / 重建）：先删旧块与旧索引项，避免 file_id 变化留下孤儿。
+    if let Some(existing) = repo.file_get(kb_id, rel_path)? {
+        if !existing.is_dir {
+            let old_ids = repo
+                .chunk_ids_by_file(kb_id, &existing.file_id)
+                .unwrap_or_default();
+            if !old_ids.is_empty() {
+                let _ = index.delete(kb_id, &old_ids).await;
+            }
+            repo.file_delete(kb_id, &[rel_path.to_owned()])?;
+        }
+    }
     let file_id = new_file_id();
     let now = now_rfc3339_ms();
     let parent_id = perknow_fs::tree::ensure_dir_node(

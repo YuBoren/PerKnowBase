@@ -18,7 +18,7 @@ use tauri::State;
 use tokio::sync::Mutex;
 
 use crate::dto::search::SearchCancelPayload;
-use crate::services::Services;
+use crate::services::{resolve_llm, Services};
 
 /// 串行化索引重建（同进程并发检索只让一个去重建）。
 static REBUILD_LOCK: Mutex<()> = Mutex::const_new(());
@@ -92,8 +92,9 @@ async fn build_service(
         SearchServiceImpl::with_vector(repo, services.index.clone(), services.embedder.clone())
             .with_cancels(services.search_cancels.clone())
             .with_history(history);
-    Ok(match services.llm.as_ref() {
-        Some(gateway) => service.with_llm(gateway.clone(), services.llm_cfg.clone()),
+    let (llm, llm_cfg) = resolve_llm(&services.settings).await?;
+    Ok(match llm {
+        Some(gateway) => service.with_llm(gateway, llm_cfg),
         None => service,
     })
 }

@@ -8,7 +8,8 @@
 //!
 //! - 允许依赖：`perknow-contracts`、`perknow-core`；外部仅 `reqwest`（rustls）、`serde_json`。
 //! - 禁止：`tauri`、`rusqlite`、`qdrant-client`、`tantivy`、任一 L3。
-//! - 密钥只经构造函数注入，不进入 `LlmCfg`/`LlmRequest`/`LlmResponse`、日志或错误文本（BAN-16）。
+//! - 密钥只经 [`SecretProvider`] 或构造函数注入，不进入 `LlmCfg`/`LlmRequest`/`LlmResponse`、
+//!   日志或错误文本（BAN-16）。
 //! - 公共 API 只从本文件 `pub use`（BAN-09）。
 
 #![deny(unsafe_code)]
@@ -17,5 +18,5 @@
 mod gateway;
 mod openai;
 
-pub use gateway::LlmGateway;
-pub use openai::{OpenAiCompatGateway, MAX_ATTEMPTS};
+pub use gateway::{LlmGateway, SecretProvider};
+pub use openai::{provider_slug, OpenAiCompatGateway, MAX_ATTEMPTS};

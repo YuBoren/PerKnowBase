@@ -19,7 +19,7 @@ use perknow_contracts::{
     SearchRequest, SearchScope, VectorQuery,
 };
 use perknow_core::{new_request_id, CancelToken, NoopEventSink};
-use perknow_desktop_lib::services::Services;
+use perknow_desktop_lib::services::{resolve_llm, Services};
 use perknow_history::{HistoryService, HistoryServiceImpl};
 use perknow_index::{collection_name, IndexService};
 use perknow_kb::KnowledgeBaseService;
@@ -268,8 +268,10 @@ async fn full_chain_build_parse_embed_index_search() {
     .with_history(Arc::new(E2EHistoryRecorder {
         inner: HistoryServiceImpl::new(repo.clone()).with_limit(history_limit),
     }));
-    let search = match services.llm.as_ref() {
-        Some(gateway) => search.with_llm(gateway.clone(), services.llm_cfg.clone()),
+    let (llm, llm_cfg) = resolve_llm(&services.settings).await.expect("resolve_llm");
+    let has_llm = llm.is_some();
+    let search = match llm {
+        Some(gateway) => search.with_llm(gateway, llm_cfg),
         None => search,
     };
 
@@ -345,7 +347,7 @@ async fn full_chain_build_parse_embed_index_search() {
     );
 
     // 5) 真实 DeepSeek 总结（可选：需要 PKE_LLM_* 环境变量）
-    if services.llm.is_some() {
+    if has_llm {
         let summary = search
             .summarize(
                 request(&kb_id, "硅的折射率是多少？", SearchMode::Summary),

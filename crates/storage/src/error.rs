@@ -23,11 +23,3 @@ pub(crate) fn corrupted(what: &str) -> AppError {
 pub(crate) fn poisoned() -> AppError {
     AppError::new(ErrorCode::Internal, "database lock poisoned")
 }
-
-/// 本阶段尚未实现的端口方法 → `INTERNAL`（W2 起随同步/历史/融合落地）。
-pub(crate) fn pending(method: &str) -> AppError {
-    AppError::new(
-        ErrorCode::Internal,
-        format!("MetadataRepo::{method} is not implemented in W1"),
-    )
-}

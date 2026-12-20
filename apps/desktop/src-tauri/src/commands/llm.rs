@@ -1,12 +1,13 @@
 //! `llm_probe` 命令（owner：B）：连通性探测，不改变持久化配置。
 //!
-//! 密钥只在装配层注入网关（本机环境变量 / 后续 A 的凭据库），这里只传配置。
+//! 配置来自 `AppSettings.llm`（或开发兜底环境变量）；密钥由 `SecretProvider` 注入网关，
+//! 这里只传配置、不接触明文。
 
 use perknow_contracts::{AppError, AppResult, ErrorCode, LlmProbeResult};
 use tauri::State;
 
 use crate::dto::llm::LlmProbePayload;
-use crate::services::Services;
+use crate::services::{resolve_llm, Services};
 
 /// 探测 LLM 端点是否连通且鉴权通过（不重试；失败返回 `LLM_*`）。
 #[tauri::command]
@@ -14,13 +15,13 @@ pub async fn llm_probe(
     payload: LlmProbePayload,
     services: State<'_, Services>,
 ) -> AppResult<LlmProbeResult> {
-    let Some(gateway) = services.llm.as_ref() else {
+    let (gateway, base) = resolve_llm(&services.settings).await?;
+    let Some(gateway) = gateway else {
         return Err(AppError::new(
             ErrorCode::LlmNotConfigured,
-            "llm gateway is not configured; set llm cfg and api key",
+            "llm gateway is not configured; enable llm in settings and store an api key",
         ));
     };
-    let base = services.llm_cfg.clone();
     let cfg = match payload.cfg {
         Some(mut cfg) => {
             if cfg.base_url.trim().is_empty() {

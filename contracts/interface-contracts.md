@@ -1,6 +1,6 @@
 # 接口契约（interface-contracts）
 
-> 版本：`contract_version = 0.1.4`　|　状态：**已冻结（2026-12-19，W2 验收修复）**　|　owner：A（sidecar 段 C，检索/索引段 B）
+> 版本：`contract_version = 0.1.5`　|　状态：**已冻结（2026-12-20，W3 增量）**　|　owner：A（sidecar 段 C，检索/索引段 B）
 > 本文件规定：模块间 Rust 接口、前端↔后端命令与事件、Rust↔Python sidecar 协议、错误码与关键时序。
 > 字段级定义在 `data-model.md`；分层与禁令在 `architecture-boundaries.md`。**本文件与 `data-model.md` 冲突时，以 `data-model.md` 的字段定义为准，并立即提 PR 修正本文件。**
 
@@ -148,6 +148,23 @@ pub trait SettingsService: Send + Sync {
 
 - 密钥永不出现在 `get_app`/`export_json` 的明文里；日志与事件不得包含密钥。
 - `update_kb` 若变更 `chunk.strategy` 或 `embedding.model`，返回 `requires_rebuild=true` 并**不**自动执行；由 shell 提示用户后调 `kb_rebuild`（DEC-20261026-05）。
+
+**密钥读取端口（Rust-only，0.1.5）**：
+
+```rust
+/// 只读密钥端口：由 `perknow-settings` 的 `SettingsServiceImpl` 实现，经外壳注入 B 的 `LlmGateway`；
+/// `llm` crate 不依赖 `settings`（依赖矩阵），因此端口单独声明。**不得**暴露为 Tauri 命令。
+pub trait SecretProvider: Send + Sync {
+    /// 取明文密钥；未配置 → `LLM_NOT_CONFIGURED`。调用方不得记录或回显。
+    fn get_llm_secret(&self, provider: &str) -> Result<String>;
+    /// 是否已配置（等价于 `LlmCfg.has_key`）。
+    fn has_llm_secret(&self, provider: &str) -> Result<bool>;
+}
+```
+
+- `settings_set_llm_secret` 的 `provider` 必须是 `LlmProvider` 字面值之一（`openai_compat`｜`ollama`｜`llama_cpp`｜`custom`），否则 `SETTINGS_INVALID`；`secret=""` 表示清除，并把 `LlmCfg.has_key` 置为 `false`。
+- 密钥后端为系统凭据库（keyring）；明文不写入 SQLite / 设置 JSON / 日志 / 事件；`set_llm_secret` 不发事件（D3 面板写入后自行 `settings_get_app` 刷新 `has_key`）。
+- `llm_probe` 只用于探活，不改变持久化配置；真正调用补全时由 `LlmGateway` 通过注入的 `Arc<dyn SecretProvider>` 取密钥（W3-B1）。
 
 ### 3.3 存储（A，唯一 SQL 出口）
 

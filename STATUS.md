@@ -9,11 +9,11 @@
 | 项 | 值 |
 |---|---|
 | 阶段 | **Phase-1 / W3：总结、测试与自动同步** |
-| 契约版本 | `0.1.4` 已冻结（2026-12-19，W2 验收修复：内置文本预览 `fs_read_text`）；下一增量走 `0.1.5`，流程见 `contracts/README.md` §2/§3 |
+| 契约版本 | `0.1.5` 已冻结（2026-12-20，密钥只读端口 `SecretProvider` + `settings_set_llm_secret` 语义，DEC-20261220-49） |
 | 分支 | `ybr`（开发分支；`master` 稳定） |
 | 当前里程碑 | W3：LLM 总结/测试模式、历史服务、自动监听与引用跳转 |
 | 本地启动 | 普通模式用 `powershell -ExecutionPolicy Bypass -File scripts/run-desktop.ps1`；约定见 [`AGENTS.md`](AGENTS.md) §11，执行要点见 §6 |
-| 更新日期 | 2026-12-19 |
+| 更新日期 | 2026-12-20 |
 
 W2（BM25+向量+RRF 混合检索、手动增量同步、文件系统命令、多标签/预览/跳转）已完成并收尾：0.1.3 落地 `FileNode.is_dir`、`sync_task` 持久化、`kb::ingest` 目录节点与空任务终态修复；混合检索实测 `degraded=false`（`bm25_candidates=1`、`vector_candidates=2`）。**2026-12-19 验收修复（0.1.4）**：知识依据页目录树、默认混合检索请求、知识库页手动更新/刷新反馈、内置文本查看器按命中行高亮（不依赖管理员或系统默认应用）；`fs_read_text` 新增。**2026-12-19 浏览器操作补齐（DEC-20261219-43）**：文件夹行图标（导入文件/文件夹、删除、打开位置、刷新该文件夹）、拖拽移动、顶部“刷新”合并对账/打开知识库位置/导入；文件预览增加删除/打开位置/手动更新；引入 Tauri dialog 插件（仅 `dialog:allow-open`）；Windows 系统应用打开/定位改为进程内 `ShellExecuteW`（`windows-sys`；`open` 仅非 Windows），普通模式需以 Medium 完整性启动（见 [`AGENTS.md`](AGENTS.md) §11）；窗口 `dragDropEnabled=false` 让目录树 HTML5 拖拽在管理员模式也可用；拖到文件=同级目录、拖到页面空白/边缘=根目录。
 
@@ -38,15 +38,15 @@ W2（BM25+向量+RRF 混合检索、手动增量同步、文件系统命令、�
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W3-A1 | `kb_merge` 初版（复制/移动 + merge journal） | 未开始 | 两库可融合；失败可按 journal 回滚；先写 DEC |
-| W3-A2 | `set_llm_secret` + 密钥存储后端 | 未开始 | 密钥走系统凭据库/加密存储；不落日志/事件；先写 DEC/许可 |
-| W3-A3 | 导出接入索引快照（B 提供 snapshot 后） | 未开始 | 导出包含 `kb/index/**` 并可回导；`manifest.index.tantivy=true` |
+| W3-A1 | `kb_merge` 初版（复制/移动 + merge journal） | 完成 | `merge.rs`：`copy`/`move`、冲突 `skip`/`overwrite`/`rename`、`merge_op`+`merge_journal` 写入目标库、失败/取消逆序回滚；`kb_merge` 命令已注册；测试 3 个（重命名冲突、move 删源、失败回滚）；DEC-20261220-48 |
+| W3-A2 | `set_llm_secret` + 密钥存储后端 | 完成 | `keyring` 3.6 系统凭据库（DEC-20261220-47）+ `MemorySecretStore` 测试注入；空串清除、只回写 `has_key`、不落 JSON/日志/事件；`settings_set_llm_secret` 已注册；`SecretProvider` 只读端口（DEC-20261220-49） |
+| W3-A3 | 导出接入索引快照（B 提供 snapshot 后） | 阻塞 | 等 B 实现 `IndexService::snapshot/restore`（`crates/index/src/service.rs` 仍是 `not_implemented("index snapshot (W4)")` 占位）；B 交付后 A 在 `archive.rs` 打包 `kb/index/**` 并恢复索引 |
 
 ### B — 检索与 AI
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W3-B1 | `LlmGateway` 真实调用 + `llm_probe` | 完成 | 配置可用时完成补全/探活；超时/重试/错误码按契约；先写 DEC/许可（DEC-20261219-47；等 A 确认 reqwest 许可行与凭据库接线） |
+| W3-B1 | `LlmGateway` 真实调用 + `llm_probe` | 完成 | 配置可用时完成补全/探活；超时/重试/错误码按契约；DEC-20261219-47；0.1.5 起经外壳适配 `SecretProvider` 从系统凭据库实时取密钥、配置读 `AppSettings.llm`（DEC-20261220-50） |
 | W3-B2 | `HistoryService` 实现 + `history_*` 命令 | 完成 | 历史落库/分页/删除/clear/get/裁剪可用；快照 `alive` 读取时按块表复算；检索经 `HistoryRecorder` 端口写历史（DEC-20261219-49） |
 | W3-B3 | `search_summary` 接真实 LLM 与引用校验 | 完成 | 有配置时真实 DeepSeek 输出总结 + `[n]` 引用（`citations`/`usage`/`model`）；越界/失败降级；无配置保持契约降级 |
 | W3-B4 | `search_test` 提示词包收尾 | 完成 | 预算截断（字符边界安全）、`truncated`、`hit_refs` 对齐、模式校验通过；单测覆盖见 `crates/search/src/prompt.rs` |
@@ -72,8 +72,8 @@ W2（BM25+向量+RRF 混合检索、手动增量同步、文件系统命令、�
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W3-X1 | `0.1.5` 契约增量（LLM/History/密钥相关） | 未开始 | 先 DEC 再改契约/类型/生成物；不阻塞 W3 主线 |
-| W3-X2 | GitHub 分支保护勾选 `onnx` required check | 未开始 | 人工在仓库设置确认；代码侧 CI 作业已存在 |
+| W3-X1 | `0.1.5` 契约增量（LLM/History/密钥相关） | 完成 | 0.1.5 已冻结：§3.2 新增 `SecretProvider` 只读端口 + `settings_set_llm_secret` 语义（DEC-20261220-49）；`version.rs`/CHANGELOG/TS `version.ts` 同步；History 相关无缺口（B 可直接用现有 trait/命令） |
+| W3-X2 | GitHub 分支保护勾选 `onnx` required check | 阻塞 | 需要仓库管理员在 GitHub 分支保护里勾选（代码侧 CI 作业已存在）；Agent 无仓库设置权限 |
 
 **W3 联调顺序**：B1/B2 → B3 → D1/D2；B5 独立并行（先 DEC/许可）；C1/C2 独立并行；A2 → D3；A1/A3 在 B2/B1 稳定后接入。
 
@@ -90,6 +90,8 @@ W2（BM25+向量+RRF 混合检索、手动增量同步、文件系统命令、�
 > 已实现或已形成约定的运行事项统一见 [`AGENTS.md`](AGENTS.md) §11，执行要点摘要见 §6。
 
 - **语义模型分发（W3 运行前置）**：W3-B5 起桌面端启动必须提供真实语义模型与 ORT 动态库（不再回退 Hashing）：先运行 `scripts/fetch-embedding-model.ps1`（或设 `PKE_EMBED_MODEL_DIR`）并设 `ORT_DYLIB_PATH`；模型 135 MB 不入库，W5 打包需随安装包分发或保留脚本。CI 的 `onnx` 作业只跑占位推理，真实语义模型测试在缺少 `PKE_EMBED_MODEL_DIR` 时 `[skip]`。
+- **W3-A1/A2 已完成**：融合初版与系统凭据库密钥；`W3-A3` 等 B 的索引快照实现，`W3-X2` 等管理员勾选 required check（见 §3 状态）。
+- **本机 `cargo test` 观察（待 C 确认）**：`crates/sync/tests/sync_service.rs::manual_sync_is_incremental_and_skips_unchanged_files` 断言根子节点顺序为 `["b.txt","notes"]`，而契约 0.1.3 的 `file_children` 目录优先返回 `["notes","b.txt"]`；2026-12-20 复跑失败，与 A 的 W3 改动无关，请 C 更新断言（若 CI 同样失败以此为准）。
 - **sidecar round-trip 本机失败**：Windows 长临时路径下 `cargo test -p perknow-pipeline --test sidecar_roundtrip` 仍失败（2026-12-19 复测：`parse failed: INTERNAL: sidecar 内部异常`；sidecar 直接调用同参数可成功）；CI Linux 该集成测试为必过项。需 C 复现并判断是缩短临时路径还是调整 sidecar 参数/工作目录传递；修复前本机以 CI 结果为准。
 
 ## 6. 交接约定
@@ -97,9 +99,10 @@ W2（BM25+向量+RRF 混合检索、手动增量同步、文件系统命令、�
 **接手执行要点**（完整约定见 [`AGENTS.md`](AGENTS.md) §11）：
 
 - 普通模式启动用 `powershell -ExecutionPolicy Bypass -File scripts/run-desktop.ps1`；不要直接 `cargo run`（仓库低完整性标签使进程为 Low IL，AppData 与 `ShellExecuteW` 会被拒）。
-- 完整混合检索需确认 `<app_data>/qdrant/bin/qdrant(.exe)` 存在；缺失时自动 BM25-only 属预期降级。ONNX 运行库缺失自动退回 `HashingEmbedder`（不是语义模型）。
-- 语义嵌入模型：首次运行前执行 `scripts/fetch-embedding-model.ps1`（默认 `<app_data>/models/distiluse-base-multilingual-cased-v2/`；或设 `PKE_EMBED_MODEL_DIR`），并提供 `ORT_DYLIB_PATH`；模型缺失会直接启动失败（不回退占位）。旧库首次检索自动重建向量索引。
-- W2 导出包不含索引快照（W3-A3）；新依赖按 BAN-20 先 DEC + `LICENSES/`。
+- 完整混合检索需确认 `<app_data>/qdrant/bin/qdrant(.exe)` 存在；缺失时自动 BM25-only 属预期降级。
+- 语义嵌入模型：首次运行前执行 `scripts/fetch-embedding-model.ps1`（默认 `<app_data>/models/distiluse-base-multilingual-cased-v2/`；或设 `PKE_EMBED_MODEL_DIR`），并提供 `ORT_DYLIB_PATH`；模型/运行库缺失会直接启动失败（不回退占位）。旧库首次检索自动重建向量索引。
+- LLM：`AppSettings.llm.enabled=true` 时用设置配置 + 系统凭据库密钥（`settings_set_llm_secret`，Rust 侧经 `SecretProvider` 注入网关）；默认 `enabled=false` 时开发兜底读环境变量 `PKE_LLM_*`（本机 `E:/dev/llm.env`，不入库）。
+- W2 导出包不含索引快照（W3-A3 阻塞等 B 快照）；新依赖按 BAN-20 先 DEC + `LICENSES/`。
 
 **新会话阅读顺序**：`AGENTS.md` §1 → 本文件 → `decisions.md` §3 索引 → 与任务相关的契约/代码。
 

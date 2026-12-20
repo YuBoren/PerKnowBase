@@ -28,6 +28,7 @@
 | libloading | 0.9.1 | ISC | ort `load-dynamic` 运行期加载 onnxruntime 动态库 | C |
 | tantivy | 0.26.2 | MIT | BM25 全文索引（唯一出口 `crates/index`） | B（DEC-20261208-32） |
 | tantivy-jieba | 0.21.0 | MIT | 中文分词（DEC-20261026-13） | B（DEC-20261208-32） |
+| keyring | 3.6.3 | MIT OR Apache-2.0 | LLM 密钥存系统凭据库（`crates/settings`，仅 windows-native/apple-native/linux-native） | A（DEC-20261220-47） |
 | zip | 2.6.1 | MIT | 导入导出 ZIP 读写（`crates/kb`，仅 deflate） | A（DEC-20261213-36） |
 
 > **ort 的 lock 级传递依赖**（未直接使用，随特征解析出现）：`ndarray`、`num-complex`、`num-integer`、`matrixmultiply`、`rawpointer`、`autocfg`，许可均为 MIT OR Apache-2.0。引入记录见 DEC-20261211-34。
@@ -66,8 +67,7 @@
 | qdrant-client | Qdrant 访问（唯一出口 `crates/index`） | B | 待确认 |
 | notify | 文件监听（`crates/sync`） | C | 待确认 |
 | walkdir | 目录遍历（`crates/fs`） | C | 待确认 |
-| reqwest | LLM HTTP 客户端（`crates/llm`） | B | 待确认 |
-| keyring 或 aes-gcm | 密钥存储（`crates/settings`） | A | 待确认 |
+| reqwest | LLM HTTP 客户端（`crates/llm`，0.12 rustls-tls，已确认，DEC-20261219-47） | B | MIT OR Apache-2.0 |
 | image | 图片解码（`crates/pipeline`） | C | 待确认 |
 
 ## 4. 打包与运行时

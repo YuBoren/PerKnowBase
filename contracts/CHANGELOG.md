@@ -3,6 +3,11 @@
 > 记录 `contract_version` 变化；每次变更只在顶部新增一条（版本、日期、级别、影响面、DEC），不在此重述字段。
 > 版本号须与 `README.md` 顶部、`crates/contracts/src/version.rs`、生成的 `lib/tauri-api/version.ts` 一致。
 
+## [0.1.5] - 2026-12-20 - MINOR（W3 增量：LLM 密钥只读端口）
+
+- `interface-contracts.md` §3.2：新增 Rust-only 端口 `SecretProvider`（`get_llm_secret` / `has_llm_secret`），由 `perknow-settings` 实现并经外壳注入 `LlmGateway`；不是 Tauri 命令。
+- `interface-contracts.md` §3.2：明确 `settings_set_llm_secret` 的 `provider` 取 `LlmProvider` 字面值、`secret=""` 清除并回写 `has_key=false`、不写日志/事件（DEC-20261220-47）。
+- 无新增命令/事件/DTO/表结构；Tauri 命令数不变（40）；`contract_version` 0.1.4 → 0.1.5，TS 仅重生成 `version.ts`。
 ## [0.1.4] - 2026-12-19 - MINOR（W2 验收修复：内置文本预览）
 
 - `interface-contracts.md` §3.4/§4：新增 `FileSystemService::read_text` 与命令 `fs_read_text`（`{kb_id, rel_path, max_bytes?}` → `TextPreview{content,size,truncated}`），供前端内置查看器定位命中行（DEC-20261219-42）。

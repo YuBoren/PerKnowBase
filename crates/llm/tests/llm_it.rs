@@ -156,6 +156,91 @@ fn ok_body(content: &str) -> String {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn secret_provider_is_queried_per_call_and_rotates() {
+    use std::collections::HashMap;
+
+    struct MapSecretProvider {
+        secrets: Mutex<HashMap<String, String>>,
+    }
+
+    impl MapSecretProvider {
+        fn new() -> Self {
+            Self {
+                secrets: Mutex::new(HashMap::new()),
+            }
+        }
+
+        fn set(&self, provider: &str, secret: &str) {
+            self.secrets
+                .lock()
+                .expect("lock")
+                .insert(provider.to_owned(), secret.to_owned());
+        }
+
+        fn clear(&self, provider: &str) {
+            self.secrets.lock().expect("lock").remove(provider);
+        }
+    }
+
+    impl perknow_llm::SecretProvider for MapSecretProvider {
+        fn get_llm_secret(&self, provider: &str) -> perknow_contracts::AppResult<String> {
+            self.secrets
+                .lock()
+                .expect("lock")
+                .get(provider)
+                .cloned()
+                .ok_or_else(|| {
+                    perknow_contracts::AppError::new(
+                        perknow_contracts::ErrorCode::LlmNotConfigured,
+                        "no llm secret is configured for this provider",
+                    )
+                })
+        }
+
+        fn has_llm_secret(&self, provider: &str) -> perknow_contracts::AppResult<bool> {
+            Ok(self.secrets.lock().expect("lock").contains_key(provider))
+        }
+    }
+
+    let (base, requests) = start_mock(vec![
+        reply(200, &ok_body("first")),
+        reply(200, &ok_body("second")),
+    ]);
+    let cfg = cfg_for(&base);
+    let provider = Arc::new(MapSecretProvider::new());
+    provider.set("openai_compat", "first-key");
+    let gateway = OpenAiCompatGateway::with_secret_provider(&cfg, provider.clone())
+        .expect("gateway with secret provider");
+    assert!(gateway.has_key());
+
+    let first = gateway.complete(request()).await.expect("first complete");
+    assert_eq!(first.content, "first");
+
+    // 密钥在运行期轮换：同一个网关实例下一次调用应取到新密钥
+    provider.set("openai_compat", "second-key");
+    let second = gateway.complete(request()).await.expect("second complete");
+    assert_eq!(second.content, "second");
+
+    {
+        let captured = requests.lock().expect("requests");
+        assert_eq!(captured.len(), 2);
+        assert!(captured[0].contains("Bearer first-key"));
+        assert!(captured[1].contains("Bearer second-key"));
+        assert!(!captured[0].contains("second-key"));
+    }
+
+    // 清除密钥 → LLM_NOT_CONFIGURED，且 has_key 实时变 false
+    provider.clear("openai_compat");
+    assert!(!gateway.has_key());
+    let error = gateway
+        .complete(request())
+        .await
+        .expect_err("missing secret");
+    assert_eq!(error.code, ErrorCode::LlmNotConfigured);
+    assert!(!error.message.contains("first-key"));
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn complete_parses_openai_compatible_response() {
     let (base, requests) = start_mock(vec![reply(200, &ok_body("hello [1]"))]);
     let gateway = OpenAiCompatGateway::new(&cfg_for(&base), "unit-test-key").expect("gateway");
