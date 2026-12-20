@@ -30,6 +30,7 @@ use perknow_storage::{AppRepo, MetadataRepo, SqliteKbRepo};
 
 use crate::archive::{export_kb, import_kb};
 use crate::ingest::ingest_files;
+use crate::merge::{run_merge, MergeDeps};
 
 /// 知识库服务端口（`contracts/interface-contracts.md` §3.1）。
 #[async_trait]
@@ -849,8 +850,172 @@ impl KnowledgeBaseService for KbServiceImpl {
         Ok(handle)
     }
 
-    async fn merge(&self, _request: MergeRequest) -> AppResult<OperationHandle> {
-        Err(pending("merge", "W3"))
+    async fn merge(&self, request: MergeRequest) -> AppResult<OperationHandle> {
+        if request.source_kb_id == request.target_kb_id {
+            return Err(AppError::new(
+                ErrorCode::PathConflict,
+                "source and target knowledge bases must differ",
+            ));
+        }
+        let source = self
+            .app
+            .registry_get(&request.source_kb_id)?
+            .ok_or_else(|| {
+                AppError::new(
+                    ErrorCode::KbNotFound,
+                    "source knowledge base is not registered",
+                )
+            })?;
+        let target = self
+            .app
+            .registry_get(&request.target_kb_id)?
+            .ok_or_else(|| {
+                AppError::new(
+                    ErrorCode::KbNotFound,
+                    "target knowledge base is not registered",
+                )
+            })?;
+        if self.has_op_for(&request.source_kb_id) || self.has_op_for(&request.target_kb_id) {
+            return Err(AppError::new(
+                ErrorCode::KbBusy,
+                "knowledge base has an operation in flight",
+            ));
+        }
+        let deps = self.ingest.clone().ok_or_else(|| {
+            AppError::new(
+                ErrorCode::Internal,
+                "merge requires the ingest pipeline (parser/chunker/index)",
+            )
+        })?;
+        // 两库都按写锁处理：若恰好打开着其中之一，先关闭（与 delete 同口径），合并后可重新打开。
+        if let Some(current) = self.current() {
+            if current.kb_id == request.source_kb_id || current.kb_id == request.target_kb_id {
+                let _ = self.take_opened();
+            }
+        }
+
+        let handle = OperationHandle {
+            op_id: new_op_id(),
+            kb_id: request.target_kb_id.clone(),
+            kind: OpKind::KbMerge,
+            started_at: now_rfc3339_ms(),
+        };
+        let cancel = self.begin_op(&handle);
+        let worker_handle = handle.clone();
+        let worker_cancel = cancel.clone();
+        let app = self.app.clone();
+        let events = self.events.clone();
+        let ops = self.ops.clone();
+        let worker_request = request.clone();
+        let source_status = source.status;
+        let target_status = target.status;
+        let restore = |status: KbStatus| {
+            if status == KbStatus::Busy {
+                KbStatus::Ready
+            } else {
+                status
+            }
+        };
+        // 写锁语义：融合期间两库都是 busy；结束（成功/失败/取消）后恢复原状态。
+        app.registry_set_status(&request.source_kb_id, KbStatus::Busy)?;
+        app.registry_set_status(&request.target_kb_id, KbStatus::Busy)?;
+
+        let _ = std::thread::spawn(move || {
+            let progress = |phase: &str, done: u32, total: u32| {
+                events.emit(Event::kb_op_progress(&KbOpProgressEvent {
+                    op_id: worker_handle.op_id.clone(),
+                    kb_id: worker_handle.kb_id.clone(),
+                    kind: OpKind::KbMerge,
+                    phase: phase.to_owned(),
+                    done,
+                    total,
+                    message: None,
+                }));
+            };
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build();
+            let outcome = match runtime {
+                Ok(runtime) => {
+                    let merge_deps = MergeDeps {
+                        app: &app,
+                        events: &events,
+                        parser: deps.parser.as_ref(),
+                        chunker: deps.chunker.as_ref(),
+                        index: deps.index.as_ref(),
+                        embedder: deps.embedder.as_deref(),
+                    };
+                    runtime.block_on(run_merge(
+                        &worker_request,
+                        &worker_handle.op_id,
+                        &merge_deps,
+                        &worker_cancel,
+                        &progress,
+                    ))
+                }
+                Err(error) => Err(AppError::new(
+                    ErrorCode::Internal,
+                    format!("merge runtime: {error}"),
+                )),
+            };
+            // move 成功后源库已删除 → 恢复状态会 KB_NOT_FOUND，忽略即可。
+            let _ = app.registry_set_status(&worker_request.target_kb_id, restore(target_status));
+            let _ = app.registry_set_status(&worker_request.source_kb_id, restore(source_status));
+
+            match outcome {
+                Ok(result) => {
+                    events.emit(Event::kb_op_done(&KbOpDoneEvent {
+                        op_id: worker_handle.op_id.clone(),
+                        kb_id: worker_handle.kb_id.clone(),
+                        kind: OpKind::KbMerge,
+                        status: OpStatus::Succeeded,
+                        result: Some(serde_json::json!({
+                            "entries": result.entries,
+                            "copied": result.copied,
+                            "overwritten": result.overwritten,
+                            "skipped": result.skipped,
+                            "source_deleted": result.source_deleted,
+                        })),
+                        error: None,
+                    }));
+                    events.emit(Event::kb_changed(&KbChangedEvent {
+                        kb_id: worker_request.target_kb_id.clone(),
+                        what: KbChangeKind::Files,
+                    }));
+                    if result.source_deleted {
+                        events.emit(Event::kb_changed(&KbChangedEvent {
+                            kb_id: worker_request.source_kb_id.clone(),
+                            what: KbChangeKind::Meta,
+                        }));
+                    }
+                }
+                Err(error) if error.code == ErrorCode::Cancelled => {
+                    events.emit(Event::kb_op_done(&KbOpDoneEvent {
+                        op_id: worker_handle.op_id.clone(),
+                        kb_id: worker_handle.kb_id.clone(),
+                        kind: OpKind::KbMerge,
+                        status: OpStatus::Cancelled,
+                        result: None,
+                        error: Some(error),
+                    }));
+                }
+                Err(error) => {
+                    events.emit(Event::kb_op_done(&KbOpDoneEvent {
+                        op_id: worker_handle.op_id.clone(),
+                        kb_id: worker_handle.kb_id.clone(),
+                        kind: OpKind::KbMerge,
+                        status: OpStatus::Failed,
+                        result: None,
+                        error: Some(error),
+                    }));
+                }
+            }
+            if let Ok(mut ops) = ops.lock() {
+                ops.remove(&worker_handle.op_id);
+            }
+        });
+
+        Ok(handle)
     }
 
     async fn rebuild(&self, _plan: RebuildPlan) -> AppResult<OperationHandle> {

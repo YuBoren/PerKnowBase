@@ -4,7 +4,7 @@
 
 use perknow_contracts::{
     AppError, CreateKbRequest, ExportRequest, ImportKbRequest, KbSummary, KnowledgeBase,
-    OperationHandle,
+    MergeRequest, OperationHandle,
 };
 use perknow_kb::KnowledgeBaseService;
 use tauri::State;
@@ -67,6 +67,15 @@ pub async fn kb_import(
     services: State<'_, Services>,
 ) -> Result<OperationHandle, AppError> {
     services.kb.import(payload).await
+}
+
+/// 融合两个知识库（复制/移动；完成/失败通过 `kb://op-done` 通知）。
+#[tauri::command]
+pub async fn kb_merge(
+    payload: MergeRequest,
+    services: State<'_, Services>,
+) -> Result<OperationHandle, AppError> {
+    services.kb.merge(payload).await
 }
 
 /// 取消长任务（幂等；未知/已完成返回 Ok）。

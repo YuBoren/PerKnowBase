@@ -16,6 +16,7 @@ use perknow_storage::{AppRepo, SqliteKbRepo};
 
 use crate::defaults::default_app_settings;
 use crate::patch::{apply_app_patch, apply_kb_patch, invalid, validate_app_settings};
+use crate::secrets::{validate_provider, KeyringSecretStore, SecretProvider, SecretStore};
 
 /// 设置服务端口（`contracts/interface-contracts.md` §3.2）。
 #[async_trait]
@@ -45,16 +46,25 @@ pub struct SettingsServiceImpl {
     app: Arc<dyn AppRepo>,
     storage_root: PathBuf,
     events: Arc<dyn EventSink>,
+    /// LLM 密钥后端：默认系统凭据库；测试用 `with_secret_store` 注入内存实现。
+    secrets: Arc<dyn SecretStore>,
 }
 
 impl SettingsServiceImpl {
-    /// 构造：`storage_root` 用于生成默认值；事件用于 `kb://changed(settings)`。
+    /// 构造：`storage_root` 用于生成默认值；事件用于 `kb://changed(settings)`；密钥走系统凭据库。
     pub fn new(app: Arc<dyn AppRepo>, storage_root: PathBuf, events: Arc<dyn EventSink>) -> Self {
         Self {
             app,
             storage_root,
             events,
+            secrets: Arc::new(KeyringSecretStore::new()),
         }
+    }
+
+    /// 替换密钥后端（测试/无系统凭据库环境）。
+    pub fn with_secret_store(mut self, secrets: Arc<dyn SecretStore>) -> Self {
+        self.secrets = secrets;
+        self
     }
 
     fn load_app(&self) -> AppResult<AppSettings> {
@@ -158,11 +168,39 @@ impl SettingsService for SettingsServiceImpl {
         Ok(imported)
     }
 
-    async fn set_llm_secret(&self, _provider: &str, _secret: &str) -> AppResult<()> {
-        Err(AppError::new(
-            ErrorCode::Internal,
-            "LLM secret storage is not available yet (settings panel lands in W3)",
-        ))
+    async fn set_llm_secret(&self, provider: &str, secret: &str) -> AppResult<()> {
+        let provider = provider.trim();
+        validate_provider(provider)?;
+        let mut settings = self.load_app()?;
+        if secret.is_empty() {
+            // 空串 = 清除（契约 §3.2）。
+            self.secrets.delete(provider)?;
+            settings.llm.cfg.has_key = false;
+        } else {
+            self.secrets.set(provider, secret)?;
+            settings.llm.cfg.has_key = true;
+        }
+        // 只持久化 `has_key` 位；明文密钥从不进入 app_settings/日志/事件。
+        self.app.app_settings_put(&settings)?;
+        Ok(())
+    }
+}
+
+impl SecretProvider for SettingsServiceImpl {
+    fn get_llm_secret(&self, provider: &str) -> AppResult<String> {
+        validate_provider(provider)?;
+        match self.secrets.get(provider)? {
+            Some(secret) => Ok(secret),
+            None => Err(AppError::new(
+                ErrorCode::LlmNotConfigured,
+                "no LLM secret is configured for this provider",
+            )),
+        }
+    }
+
+    fn has_llm_secret(&self, provider: &str) -> AppResult<bool> {
+        validate_provider(provider)?;
+        Ok(self.secrets.get(provider)?.is_some())
     }
 }
 
@@ -225,4 +263,64 @@ fn check_app_settings_keys(value: &serde_json::Value) -> AppResult<()> {
         reject(group, &["max_tabs", "locale", "theme"], "ui")?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::secrets::MemorySecretStore;
+    use perknow_core::NoopEventSink;
+    use perknow_storage::SqliteAppRepo;
+
+    fn service(store: Arc<MemorySecretStore>) -> SettingsServiceImpl {
+        let app: Arc<dyn AppRepo> =
+            Arc::new(SqliteAppRepo::open(Path::new(":memory:")).expect("open app db"));
+        let events: Arc<dyn EventSink> = Arc::new(NoopEventSink);
+        SettingsServiceImpl::new(app, PathBuf::from("/tmp/perknow-settings-test"), events)
+            .with_secret_store(store)
+    }
+
+    #[tokio::test]
+    async fn secret_set_and_clear_only_persists_has_key() {
+        let store = Arc::new(MemorySecretStore::new());
+        let svc = service(store.clone());
+        assert!(!svc.get_app().await.expect("get").llm.cfg.has_key);
+
+        svc.set_llm_secret("openai_compat", "sk-test-secret")
+            .await
+            .expect("set");
+        assert!(svc.get_app().await.expect("get").llm.cfg.has_key);
+        assert_eq!(
+            svc.get_llm_secret("openai_compat").expect("read"),
+            "sk-test-secret"
+        );
+        assert!(svc.has_llm_secret("openai_compat").expect("has"));
+        assert_eq!(
+            store.get("openai_compat").expect("store read").as_deref(),
+            Some("sk-test-secret")
+        );
+        let exported = svc.export_json().await.expect("export");
+        assert!(
+            !exported.contains("sk-test-secret"),
+            "export_json must never contain the secret"
+        );
+
+        svc.set_llm_secret("openai_compat", "")
+            .await
+            .expect("clear");
+        assert!(!svc.get_app().await.expect("get").llm.cfg.has_key);
+        let error = svc.get_llm_secret("openai_compat").expect_err("missing");
+        assert_eq!(error.code, ErrorCode::LlmNotConfigured);
+    }
+
+    #[tokio::test]
+    async fn secret_rejects_unknown_provider() {
+        let store = Arc::new(MemorySecretStore::new());
+        let svc = service(store);
+        let error = svc
+            .set_llm_secret("not-a-provider", "x")
+            .await
+            .expect_err("invalid provider");
+        assert_eq!(error.code, ErrorCode::SettingsInvalid);
+    }
 }

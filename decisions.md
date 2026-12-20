@@ -70,6 +70,9 @@
 
 | 编号 | 标题 | 状态 | 影响 | 契约版本 |
 |---|---|---|---|---|
+| DEC-20261220-49 | 契约 0.1.5：密钥只读端口 `SecretProvider` 与 `settings_set_llm_secret` 语义 | Accepted | A、B、D | 0.1.5 |
+| DEC-20261220-48 | `kb_merge` 初版：复制/移动 + merge_op/merge_journal + 失败回滚 | Accepted | A、B、C、D | 0.1.2（实现，无契约改动） |
+| DEC-20261220-47 | 引入 `keyring` 3.6 存 LLM 密钥（系统凭据库）；`SecretStore`/`SecretProvider` 端口 | Accepted | A、B、D、CI | —（0.1.5 文档见 49） |
 | DEC-20261219-46 | 系统打开/定位改为进程内 `ShellExecuteW`（windows-sys）；修复 `open::that` 仍派生子进程的问题 | Accepted | C、A | — |
 | DEC-20261219-45 | 系统打开/定位改用 `open` crate（ShellExecute，无子进程）；拖拽目标放宽到文件/空白=根目录 | Accepted（实现由 46 修订） | C、D、A | — |
 | DEC-20261219-44 | W2 验收续修：向量统计回读、删除级联（temp_store=MEMORY）、查询扩展兜底、系统打开/reveal 走 shell start | Accepted | A、B、C、D | — |
@@ -122,6 +125,62 @@
 
 ## 4. 决策详情（最新在上）
 
+
+### DEC-20261220-49 契约 0.1.5：密钥只读端口 `SecretProvider` 与 `settings_set_llm_secret` 语义
+
+- 日期：2026-12-20　决策者：A　状态：Accepted　契约版本：**0.1.4 → 0.1.5（MINOR）**
+- 影响：A（contracts/settings/CRATE 导出）、B（`LlmGateway` 注入取密钥端口）、D（设置面板调用命令）　通知：@B @C @D　确认：W3-X1 已列入看板；48h 无异议视为同意　关联：DEC-20261220-47、`interface-contracts.md` §3.2/§4
+
+**决策**：`interface-contracts.md` §3.2 新增 Rust-only 端口 `SecretProvider { get_llm_secret(provider) -> Result<String>; has_llm_secret(provider) -> Result<bool> }`；由 `perknow-settings` 实现，外壳把 `Arc<dyn SecretProvider>` 注入 B 的 `LlmGateway`（`llm` crate 仍不依赖 `settings`，不禁令）。同时明确：`settings_set_llm_secret.provider` 取 `LlmProvider` 字面值（`openai_compat|ollama|llama_cpp|custom`），否则 `SETTINGS_INVALID`；`secret=""` 清除并回写 `has_key=false`；不发事件、不写日志；前端不可调用 `SecretProvider`。
+
+**理由**：契约原先只规定「密钥存起来」与 `has_key`，未规定 B 的 `LlmGateway` 如何取密钥；不给只读端口，B 只能自建存储或绕过 `settings`。
+
+**影响**：
+- [x] A：`contracts/*.md`、`CHANGELOG.md`、`crates/contracts/src/version.rs`、生成 `version.ts` 同步到 0.1.5。
+- [x] A：`perknow-settings` 导出 `SecretProvider`、`SecretStore`、`KeyringSecretStore`、`MemorySecretStore`；`SettingsServiceImpl: SecretProvider`。
+- [ ] B（W3-B1）：`LlmGateway` 通过注入的 `Arc<dyn SecretProvider>` 取密钥；未配置 → `LLM_NOT_CONFIGURED`。
+- [ ] D（W3-D3）：只调 `settings_set_llm_secret` / `settings_get_app`，不保存明文密钥。
+
+**回滚**：删除 §3.2 的端口小节并把版本回退到 0.1.4；已导出的 Rust 类型可保留（不新增 DTO/命令）。
+
+### DEC-20261220-48 `kb_merge` 初版：复制/移动 + `merge_op`/`merge_journal` + 失败回滚
+
+- 日期：2026-12-20　决策者：A　状态：Accepted　契约版本：0.1.2（实现，无契约字段变化）
+- 影响：A（storage/kb/shell）、B（索引重建复用 `ingest_paths`）、C（`ingest` 目录节点约定）　通知：@B @C @D　确认：W3-A1 已列入看板；48h 无异议视为同意　关联：`interface-contracts.md` §3.1/§7.5、`data-model.md` §5.5、STATUS W3-A1
+
+**决策**：
+- journal 与 `merge_op` 写在**目标库** `kb.sqlite3`；`journal_append` 从同 `op_id` 的 `merge_op` 行取 `kb_id_src`/`kb_id_dst` 填 NOT NULL 列；`entry_id = <op_id>-<seq 4 位>`。
+- 融合期间两库注册表状态置 `busy`（`kb_list.in_flight_op` 可见）；若其中一库正处于「已打开」，先关闭（与 `delete` 同口径），合并完成后由用户重新打开。
+- 计划阶段一次算好冲突：`skip` 不入计划；`rename` 追加 ` (2)`…；`overwrite` 先把目标文件备份到 `<target>/.merge-backup/<op_id>/<seq>.bin`。
+- 每个落盘文件在目标库调用 `ingest_paths`（与建库同口径：解析/分块/嵌入/索引）；再次入库同一 `rel_path` 会替换旧节点/块/索引项（顺带修复导入重建的重复节点风险）。
+- 状态只走 `planned → copying → committed`（中间态 `meta_updating/indexing` 初版不落，W4 完善）；失败/取消 → `rolling_back → rolled_back | failed`。回滚逆序处理已开始条目：删新建文件（含元数据/索引）、恢复覆盖文件并重建其索引；未开始条目保持 `planned`。
+- `move` 在 `committed` **之后**删除源库（目录 + 注册表行）；删源失败不回滚已提交的融合（`source_deleted=false` 写入结果）。
+- 本版要求已装配解析/索引管线（`KbServiceImpl.with_ingest`）；未装配时 `kb_merge` 返回 `INTERNAL`。
+
+**理由**：先交付可回滚、可审计的最小闭环；索引 payload 更新复用同一入库口径，避免另造一套写索引路径。
+
+**影响**：
+- [x] A：storage `journal_append`/`merge_op_put`/`rebuild_state_put`（+ `merge_op_get`/`journal_entries` 读助手）；`crates/kb/src/merge.rs`；命令 `kb_merge` 注册；测试 3 个（重命名冲突、move 删源、失败回滚）。
+- [ ] B（W4 融合完善）：`upsert_index` 独立 journal 动作、`meta_updating/indexing` 状态、断点续跑（`rebuild_state` 已可写）。
+- [ ] D（后续）：设置/知识库页的融合入口与结果展示（当前仅命令可用）。
+
+**回滚**：删除 `kb_merge` 命令注册并恢复 `merge()` 返回 `INTERNAL`；已写 journal 行保留可审计。
+
+### DEC-20261220-47 引入 `keyring` 3.6 存 LLM 密钥；`SecretStore` / `SecretProvider` 端口
+
+- 日期：2026-12-20　决策者：A　状态：Accepted　契约版本：—（配套文档见 DEC-20261220-49）
+- 影响：A（`crates/settings`、shell）、CI（Linux 编译依赖）、许可清单　通知：@B @C @D　确认：A 自决（依赖归属 A）；48h 无异议视为同意　关联：BAN-20、`LICENSES/THIRD-PARTY.md` §1、STATUS W3-A2
+
+**决策**：workspace 增加 `keyring = { version = "3.6", default-features = false, features = ["windows-native", "apple-native", "linux-native"] }`；`perknow-settings::secrets` 定义 `SecretStore`（set/get/delete）与只读 `SecretProvider`；`SettingsServiceImpl::new` 默认 `KeyringSecretStore`，`with_secret_store` 供测试注入 `MemorySecretStore`。凭据库 service=`PerKnowBase.llm`，user=`llm:<provider>`。许可 MIT OR Apache-2.0。
+
+**理由**：Windows/macOS/Linux 都用系统凭据库，密钥不落设置 JSON/SQLite；Linux 选 `linux-native`（内核 keyutils）避免 CI 依赖 dbus/secret-service；不引入 Openssl。
+
+**影响**：
+- [x] A：services 默认使用系统凭据库；`settings_set_llm_secret` 命令已注册（`table.rs` → Implemented）。
+- [x] `LICENSES/THIRD-PARTY.md` §1 登记 `keyring` 3.6.3；`crates/settings/Cargo.toml` dev-dependency `tokio`（测试）。
+- [ ] B（W3-B1）：通过注入的 `SecretProvider` 读取明文。
+
+**回滚**：改用 `aes-gcm` 文件加密（需另写 DEC）或移除密钥功能；接口不变。
 
 ### DEC-20261219-46 系统打开/定位改为进程内 `ShellExecuteW`（修正 DEC-45）
 

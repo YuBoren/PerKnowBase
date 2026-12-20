@@ -18,3 +18,8 @@ perknow-storage = { workspace = true }
 async-trait = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+# 系统凭据库（W3-A2，DEC-20261220-47）
+keyring = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }

@@ -7,7 +7,7 @@ use perknow_settings::SettingsService;
 use tauri::State;
 
 use crate::dto::kb::KbIdPayload;
-use crate::dto::settings::{JsonPayload, KbSettingsPayload};
+use crate::dto::settings::{JsonPayload, KbSettingsPayload, SecretPayload};
 use crate::services::Services;
 
 /// 读应用设置（密钥只返回 `has_key`）。
@@ -43,6 +43,18 @@ pub async fn settings_update_kb(
     services
         .settings
         .update_kb(&payload.kb_id, payload.patch)
+        .await
+}
+
+/// 写入/清除 LLM 密钥（空串清除）；只回写 `has_key` 位，明文不回显、不记日志。
+#[tauri::command]
+pub async fn settings_set_llm_secret(
+    payload: SecretPayload,
+    services: State<'_, Services>,
+) -> Result<(), AppError> {
+    services
+        .settings
+        .set_llm_secret(&payload.provider, &payload.secret)
         .await
 }
 

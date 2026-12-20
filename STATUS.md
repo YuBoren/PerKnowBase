@@ -13,7 +13,7 @@
 | 分支 | `ybr`（开发分支；`master` 稳定） |
 | 当前里程碑 | W3：LLM 总结/测试模式、历史服务、自动监听与引用跳转 |
 | 本地启动 | 普通模式用 `powershell -ExecutionPolicy Bypass -File scripts/run-desktop.ps1`；约定见 [`AGENTS.md`](AGENTS.md) §11，执行要点见 §6 |
-| 更新日期 | 2026-12-19 |
+| 更新日期 | 2026-12-20 |
 
 W2（BM25+向量+RRF 混合检索、手动增量同步、文件系统命令、多标签/预览/跳转）已完成并收尾：0.1.3 落地 `FileNode.is_dir`、`sync_task` 持久化、`kb::ingest` 目录节点与空任务终态修复；混合检索实测 `degraded=false`（`bm25_candidates=1`、`vector_candidates=2`）。**2026-12-19 验收修复（0.1.4）**：知识依据页目录树、默认混合检索请求、知识库页手动更新/刷新反馈、内置文本查看器按命中行高亮（不依赖管理员或系统默认应用）；`fs_read_text` 新增。**2026-12-19 浏览器操作补齐（DEC-20261219-43）**：文件夹行图标（导入文件/文件夹、删除、打开位置、刷新该文件夹）、拖拽移动、顶部“刷新”合并对账/打开知识库位置/导入；文件预览增加删除/打开位置/手动更新；引入 Tauri dialog 插件（仅 `dialog:allow-open`）；Windows 系统应用打开/定位改为进程内 `ShellExecuteW`（`windows-sys`；`open` 仅非 Windows），普通模式需以 Medium 完整性启动（见 [`AGENTS.md`](AGENTS.md) §11）；窗口 `dragDropEnabled=false` 让目录树 HTML5 拖拽在管理员模式也可用；拖到文件=同级目录、拖到页面空白/边缘=根目录。
 
@@ -36,9 +36,9 @@ W2（BM25+向量+RRF 混合检索、手动增量同步、文件系统命令、�
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W3-A1 | `kb_merge` 初版（复制/移动 + merge journal） | 未开始 | 两库可融合；失败可按 journal 回滚；先写 DEC |
-| W3-A2 | `set_llm_secret` + 密钥存储后端 | 未开始 | 密钥走系统凭据库/加密存储；不落日志/事件；先写 DEC/许可 |
-| W3-A3 | 导出接入索引快照（B 提供 snapshot 后） | 未开始 | 导出包含 `kb/index/**` 并可回导；`manifest.index.tantivy=true` |
+| W3-A1 | `kb_merge` 初版（复制/移动 + merge journal） | 完成 | `merge.rs`：`copy`/`move`、冲突 `skip`/`overwrite`/`rename`、`merge_op`+`merge_journal` 写入目标库、失败/取消逆序回滚；`kb_merge` 命令已注册；测试 3 个（重命名冲突、move 删源、失败回滚）；DEC-20261220-48 |
+| W3-A2 | `set_llm_secret` + 密钥存储后端 | 完成 | `keyring` 3.6 系统凭据库（DEC-20261220-47）+ `MemorySecretStore` 测试注入；空串清除、只回写 `has_key`、不落 JSON/日志/事件；`settings_set_llm_secret` 已注册；`SecretProvider` 只读端口（DEC-20261220-49） |
+| W3-A3 | 导出接入索引快照（B 提供 snapshot 后） | 阻塞 | 等 B 实现 `IndexService::snapshot/restore`（`crates/index/src/service.rs` 仍是 `not_implemented("index snapshot (W4)")` 占位）；B 交付后 A 在 `archive.rs` 打包 `kb/index/**` 并恢复索引 |
 
 ### B — 检索与 AI
 
@@ -70,8 +70,8 @@ W2（BM25+向量+RRF 混合检索、手动增量同步、文件系统命令、�
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W3-X1 | `0.1.5` 契约增量（LLM/History/密钥相关） | 未开始 | 先 DEC 再改契约/类型/生成物；不阻塞 W3 主线 |
-| W3-X2 | GitHub 分支保护勾选 `onnx` required check | 未开始 | 人工在仓库设置确认；代码侧 CI 作业已存在 |
+| W3-X1 | `0.1.5` 契约增量（LLM/History/密钥相关） | 完成 | 0.1.5 已冻结：§3.2 新增 `SecretProvider` 只读端口 + `settings_set_llm_secret` 语义（DEC-20261220-49）；`version.rs`/CHANGELOG/TS `version.ts` 同步；History 相关无缺口（B 可直接用现有 trait/命令） |
+| W3-X2 | GitHub 分支保护勾选 `onnx` required check | 阻塞 | 需要仓库管理员在 GitHub 分支保护里勾选（代码侧 CI 作业已存在）；Agent 无仓库设置权限 |
 
 **W3 联调顺序**：B1/B2 → B3 → D1/D2；B5 独立并行（先 DEC/许可）；C1/C2 独立并行；A2 → D3；A1/A3 在 B2/B1 稳定后接入。
 
@@ -87,6 +87,7 @@ W2（BM25+向量+RRF 混合检索、手动增量同步、文件系统命令、�
 
 > 已实现或已形成约定的运行事项统一见 [`AGENTS.md`](AGENTS.md) §11，执行要点摘要见 §6。
 
+- **W3-A1/A2 已完成**：融合初版与系统凭据库密钥；`W3-A3` 等 B 的索引快照实现，`W3-X2` 等管理员勾选 required check（见 §3 状态）。
 - **sidecar round-trip 本机失败**：Windows 长临时路径下 `cargo test -p perknow-pipeline --test sidecar_roundtrip` 仍失败（2026-12-19 复测：`parse failed: INTERNAL: sidecar 内部异常`；sidecar 直接调用同参数可成功）；CI Linux 该集成测试为必过项。需 C 复现并判断是缩短临时路径还是调整 sidecar 参数/工作目录传递；修复前本机以 CI 结果为准。
 
 ## 6. 交接约定
@@ -95,7 +96,7 @@ W2（BM25+向量+RRF 混合检索、手动增量同步、文件系统命令、�
 
 - 普通模式启动用 `powershell -ExecutionPolicy Bypass -File scripts/run-desktop.ps1`；不要直接 `cargo run`（仓库低完整性标签使进程为 Low IL，AppData 与 `ShellExecuteW` 会被拒）。
 - 完整混合检索需确认 `<app_data>/qdrant/bin/qdrant(.exe)` 存在；缺失时自动 BM25-only 属预期降级。ONNX 运行库缺失自动退回 `HashingEmbedder`（不是语义模型）。
-- W2 导出包不含索引快照（W3-A3）；语义召回目前只是词形/小概念表兜底（真实模型见 W3-B5）；新依赖按 BAN-20 先 DEC + `LICENSES/`。
+- W2 导出包不含索引快照（W3-A3 阻塞等 B）；语义召回目前只是词形/小概念表兜底（真实模型见 W3-B5）；新依赖按 BAN-20 先 DEC + `LICENSES/`。
 
 **新会话阅读顺序**：`AGENTS.md` §1 → 本文件 → `decisions.md` §3 索引 → 与任务相关的契约/代码。
 

@@ -286,6 +286,116 @@ impl SqliteKbRepo {
         self.kb_id = new_kb_id.to_owned();
         Ok(())
     }
+    /// 读融合操作行（测试/恢复用）。
+    pub fn merge_op_get(&self, op_id: &str) -> AppResult<Option<MergeOpRow>> {
+        let guard = self.lock()?;
+        let row = guard
+            .query_row(
+                "SELECT op_id, source_kb_id, target_kb_id, target_rel_dir, mode, conflict, \
+                        status, entry_count, done_count, error, created_at, finished_at \
+                 FROM merge_op WHERE op_id = ?1",
+                params![op_id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
+                        row.get::<_, String>(5)?,
+                        row.get::<_, String>(6)?,
+                        row.get::<_, i64>(7)?,
+                        row.get::<_, i64>(8)?,
+                        row.get::<_, Option<String>>(9)?,
+                        row.get::<_, i64>(10)?,
+                        row.get::<_, Option<i64>>(11)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(error::db)?;
+        match row {
+            Some((
+                op_id,
+                source_kb_id,
+                target_kb_id,
+                target_rel_dir,
+                mode,
+                conflict,
+                status,
+                entry_count,
+                done_count,
+                error_json,
+                created_at,
+                finished_at,
+            )) => {
+                let error_value = match error_json {
+                    Some(text) => Some(
+                        serde_json::from_str(&text)
+                            .map_err(|_| error::corrupted("invalid json column: merge_op.error"))?,
+                    ),
+                    None => None,
+                };
+                Ok(Some(MergeOpRow {
+                    op_id,
+                    source_kb_id,
+                    target_kb_id,
+                    target_rel_dir,
+                    mode: wire::enum_from_string(&mode)?,
+                    conflict: wire::enum_from_string(&conflict)?,
+                    status: wire::enum_from_string(&status)?,
+                    entry_count: entry_count.max(0) as u32,
+                    done_count: done_count.max(0) as u32,
+                    error: error_value,
+                    created_at,
+                    finished_at,
+                }))
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// 读一次融合的全部 journal 条目（按 seq 升序）。
+    pub fn journal_entries(&self, op_id: &str) -> AppResult<Vec<MergeJournalEntry>> {
+        let guard = self.lock()?;
+        let mut statement = guard
+            .prepare(
+                "SELECT entry_id, op_id, seq, action, source_path, target_path, status, created_at \
+                 FROM merge_journal WHERE op_id = ?1 ORDER BY seq",
+            )
+            .map_err(error::db)?;
+        let rows = statement
+            .query_map(params![op_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, i64>(7)?,
+                ))
+            })
+            .map_err(error::db)?;
+        let mut entries = Vec::new();
+        for row in rows {
+            let (entry_id, op_id, seq, action, source_path, target_path, status, created_at) =
+                row.map_err(error::db)?;
+            entries.push(MergeJournalEntry {
+                entry_id,
+                op_id,
+                seq: seq.max(0) as u32,
+                action: wire::enum_from_string(&action)?,
+                source_path,
+                target_path,
+                status: wire::enum_from_string(&status)?,
+                created_at: wire::ts(created_at),
+            });
+        }
+        Ok(entries)
+    }
+
     fn lock(&self) -> AppResult<MutexGuard<'_, Connection>> {
         self.conn.lock().map_err(|_| error::poisoned())
     }
@@ -927,16 +1037,117 @@ impl MetadataRepo for SqliteKbRepo {
         Err(error::pending("history_trim"))
     }
 
-    fn journal_append(&self, _entry: &MergeJournalEntry) -> AppResult<()> {
-        Err(error::pending("journal_append"))
+    fn journal_append(&self, entry: &MergeJournalEntry) -> AppResult<()> {
+        let action = wire::enum_to_string(&entry.action)?;
+        let status = wire::enum_to_string(&entry.status)?;
+        let created_at = wire::ts_ms(&entry.created_at)?;
+        let guard = self.lock()?;
+        // merge_journal 的 kb_id_src/kb_id_dst 是 NOT NULL；来源取同一 op 的 merge_op 行。
+        let ids = guard
+            .query_row(
+                "SELECT source_kb_id, target_kb_id FROM merge_op WHERE op_id = ?1",
+                params![entry.op_id],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()
+            .map_err(error::db)?;
+        let (src, dst) =
+            ids.ok_or_else(|| error::corrupted("merge_op row is missing for the journal entry"))?;
+        guard
+            .execute(
+                "INSERT INTO merge_journal \
+                   (entry_id, op_id, seq, kb_id_src, kb_id_dst, action, source_path, target_path, \
+                    status, created_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
+                 ON CONFLICT(entry_id) DO UPDATE SET \
+                   action = excluded.action, source_path = excluded.source_path, \
+                   target_path = excluded.target_path, status = excluded.status",
+                params![
+                    entry.entry_id,
+                    entry.op_id,
+                    i64::from(entry.seq),
+                    src,
+                    dst,
+                    action,
+                    entry.source_path,
+                    entry.target_path,
+                    status,
+                    created_at,
+                ],
+            )
+            .map_err(error::db)?;
+        Ok(())
     }
 
-    fn merge_op_put(&self, _op: &MergeOpRow) -> AppResult<()> {
-        Err(error::pending("merge_op_put"))
+    fn merge_op_put(&self, op: &MergeOpRow) -> AppResult<()> {
+        let mode = wire::enum_to_string(&op.mode)?;
+        let conflict = wire::enum_to_string(&op.conflict)?;
+        let status = wire::enum_to_string(&op.status)?;
+        let error_json = match op.error.as_ref() {
+            Some(value) => Some(
+                serde_json::to_string(value)
+                    .map_err(|_| error::corrupted("cannot encode merge error"))?,
+            ),
+            None => None,
+        };
+        let guard = self.lock()?;
+        guard
+            .execute(
+                "INSERT INTO merge_op \
+                   (op_id, source_kb_id, target_kb_id, target_rel_dir, mode, conflict, status, \
+                    entry_count, done_count, error, created_at, finished_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12) \
+                 ON CONFLICT(op_id) DO UPDATE SET \
+                   source_kb_id = excluded.source_kb_id, target_kb_id = excluded.target_kb_id, \
+                   target_rel_dir = excluded.target_rel_dir, mode = excluded.mode, \
+                   conflict = excluded.conflict, status = excluded.status, \
+                   entry_count = excluded.entry_count, done_count = excluded.done_count, \
+                   error = excluded.error, finished_at = excluded.finished_at",
+                params![
+                    op.op_id,
+                    op.source_kb_id,
+                    op.target_kb_id,
+                    op.target_rel_dir,
+                    mode,
+                    conflict,
+                    status,
+                    i64::from(op.entry_count),
+                    i64::from(op.done_count),
+                    error_json,
+                    op.created_at,
+                    op.finished_at,
+                ],
+            )
+            .map_err(error::db)?;
+        Ok(())
     }
 
-    fn rebuild_state_put(&self, _state: &RebuildStateRow) -> AppResult<()> {
-        Err(error::pending("rebuild_state_put"))
+    fn rebuild_state_put(&self, state: &RebuildStateRow) -> AppResult<()> {
+        let reason = wire::enum_to_string(&state.reason)?;
+        let step = wire::enum_to_string(&state.step)?;
+        let guard = self.lock()?;
+        guard
+            .execute(
+                "INSERT INTO rebuild_state \
+                   (kb_id, op_id, reason, step, done, total, started_at, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
+                 ON CONFLICT(kb_id) DO UPDATE SET \
+                   op_id = excluded.op_id, reason = excluded.reason, step = excluded.step, \
+                   done = excluded.done, total = excluded.total, \
+                   started_at = excluded.started_at, updated_at = excluded.updated_at",
+                params![
+                    state.kb_id,
+                    state.op_id,
+                    reason,
+                    step,
+                    i64::from(state.done),
+                    i64::from(state.total),
+                    state.started_at,
+                    state.updated_at,
+                ],
+            )
+            .map_err(error::db)?;
+        Ok(())
     }
 
     fn tx<T, F>(&self, f: F) -> AppResult<T>
