@@ -88,6 +88,7 @@ W2（BM25+向量+RRF 混合检索、手动增量同步、文件系统命令、�
 > 已实现或已形成约定的运行事项统一见 [`AGENTS.md`](AGENTS.md) §11，执行要点摘要见 §6。
 
 - **W3-A1/A2 已完成**：融合初版与系统凭据库密钥；`W3-A3` 等 B 的索引快照实现，`W3-X2` 等管理员勾选 required check（见 §3 状态）。
+- **本机 `cargo test` 观察（待 C 确认）**：`crates/sync/tests/sync_service.rs::manual_sync_is_incremental_and_skips_unchanged_files` 断言根子节点顺序为 `["b.txt","notes"]`，而契约 0.1.3 的 `file_children` 目录优先返回 `["notes","b.txt"]`；2026-12-20 复跑失败，与 A 的 W3 改动无关，请 C 更新断言（若 CI 同样失败以此为准）。
 - **sidecar round-trip 本机失败**：Windows 长临时路径下 `cargo test -p perknow-pipeline --test sidecar_roundtrip` 仍失败（2026-12-19 复测：`parse failed: INTERNAL: sidecar 内部异常`；sidecar 直接调用同参数可成功）；CI Linux 该集成测试为必过项。需 C 复现并判断是缩短临时路径还是调整 sidecar 参数/工作目录传递；修复前本机以 CI 结果为准。
 
 ## 6. 交接约定
