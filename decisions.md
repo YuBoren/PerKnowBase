@@ -138,11 +138,11 @@
 **决策**：
 ① `crates/llm` 新增 `SecretProvider` 只读端口（与 0.1.5 契约同签名；因依赖矩阵 `llm` 不依赖 `settings`，由外壳把 `perknow_settings::SecretProvider` 适配后注入）；`OpenAiCompatGateway::with_secret_provider(cfg, provider)` 每次 `complete/probe` 实时取密钥，支持运行期更换/清除；脱敏按本次实际密钥替换 `[redacted]`。未注入时保留原构造参数密钥（测试/环境兜底）。
 ② 桌面 `services::resolve_llm(&settings)` 每次检索/`llm_probe` 调用时解析：`AppSettings.llm.enabled=true` → 用 `AppSettings.llm.cfg`（`base_url`/`model`/`timeout_ms`/`max_tokens`）+ 经 `SecretProvider` 读取系统凭据库密钥；缺密钥/缺 base_url/model → 不配置（总结按契约 `LLM_NOT_CONFIGURED` 降级，不再偷偷读 env）；`enabled=false`（默认）→ 开发兜底环境变量 `PKE_LLM_*`（本机 `E:/dev/llm.env`，不入库）。移除 `Services` 启动期固定的 `llm/llm_cfg` 字段与 `llm_probe` 的启动期网关，配置/密钥变更即时生效（D3 面板可用）。
-③ 测试：`crates/llm/tests/llm_it.rs` 新增 `secret_provider_is_queried_per_call_and_rotates`（mock 验证每次调用取新密钥、清除后 `LLM_NOT_CONFIGURED` 不回显旧 key）；原有真实 DeepSeek（env 兜底）与 mock 测试全部通过；本地 E2E 通过 `resolve_llm` 走 env 兜底真实总结通过。
+③ 测试：`crates/llm/tests/llm_it.rs` 新增 `secret_provider_is_queried_per_call_and_rotates`（mock 验证每次调用取新密钥、清除后 `LLM_NOT_CONFIGURED` 不回显旧 key）；原有真实 DeepSeek（env 兜底）与 mock 测试全部通过；`apps/desktop/tests/llm_wiring_it.rs` 验证 `AppSettings.llm` + 内存凭据库路径；本地 E2E 通过 `resolve_llm` 走 env 兜底真实总结通过。
 
 **影响**：
 - [x] `crates/llm/src/{gateway.rs,openai.rs,lib.rs}`、`tests/llm_it.rs`
-- [x] `apps/desktop/src-tauri/src/{services.rs,commands/search.rs,commands/llm.rs}`、`tests/e2e_local_it.rs`
+- [x] `apps/desktop/src-tauri/src/{services.rs,commands/search.rs,commands/llm.rs}`、`tests/e2e_local_it.rs`、`tests/llm_wiring_it.rs`（设置+内存凭据库接线：无密钥不配置、写入后 probe 携带密钥、清除后失效）
 - [x] `LICENSES/THIRD-PARTY.md`（reqwest 行确认 MIT OR Apache-2.0）
 - [ ] D：W3-D3 设置面板写入 `settings_set_llm_secret` / `AppSettings.llm` 后直接生效
 
