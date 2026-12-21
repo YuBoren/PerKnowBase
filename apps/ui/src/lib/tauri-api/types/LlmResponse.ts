@@ -25,4 +25,4 @@ finish_reason: FinishReason,
 /**
  * 耗时毫秒。
  */
-elapsed_ms: bigint, };
+elapsed_ms: number, };

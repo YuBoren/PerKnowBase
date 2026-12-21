@@ -28,4 +28,4 @@ stream: boolean,
 /**
  * 超时毫秒。
  */
-timeout_ms: bigint, };
+timeout_ms: number, };

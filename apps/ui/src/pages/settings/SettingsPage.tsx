@@ -130,6 +130,7 @@ export function SettingsPage() {
             {error ? (
               <p className="kb-alert" role="alert">
                 {errorText(error)} [{error.code}]
+                {error.code === "INTERNAL" && error.message ? `：${error.message}` : ""}
               </p>
             ) : null}
             {notice ? <p className="kb-notice">{notice}</p> : null}

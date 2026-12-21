@@ -17,6 +17,8 @@
 
 W3（总结/测试 + 自动同步）已完成并收尾：A 完成 `kb_merge` 初版、keyring 系统凭据库密钥与 0.1.5 `SecretProvider`；B 完成 `LlmGateway`/`llm_probe`、`HistoryService` + `history_*`、真实引用总结与真实多语种语义嵌入（`distiluse-base-multilingual-cased-v2-int8` + WordPiece + 旧库 `rebuild_vectors`），并统一 `LlmProvider` 字面值为 `openai_compat`；C 完成 `notify` watcher、`start/stop`、四类被动事件去抖/周期兜底与缓存/进度收尾（DEC-20261221-51 Accepted）；D 完成三模式检索 UI、引用跳转与 LLM 设置面板。W3-A3（导出索引快照）因 B 的 `snapshot/restore` 尚未实现，顺延 W4-A1/W4-B1。
 
+**W3 验收修复（2026-12-21）**：修复 LLM 设置保存返回 `INTERNAL`（`LlmCfg.timeout_ms` 等大整数 TS 类型改为 `number`，前端不再发送 `BigInt`）；设置页 `INTERNAL` 附加底层 message；保存配置、保存/清除系统凭据库密钥均已实测通过。
+
 ## 2. Phase-1 里程碑
 
 | 周 | 目标 | 出口判据 |

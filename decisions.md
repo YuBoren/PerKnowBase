@@ -178,6 +178,8 @@
 
 **后续（2026-12-21，W3 收尾）**：`LlmProvider::OpenAiCompat` 重命名为 `OpenaiCompat`，使 `serde(rename_all="snake_case")` 与契约/TS 统一输出 `openai_compat`；删除前端临时映射 `secretProviderSlug`，`settings_update_app` 与 `settings_set_llm_secret` 使用同一 provider 键（`W3-D3` 已实测生效）。
 
+**后续（2026-12-21，W3 验收修复）**：`LlmCfg.timeout_ms`（及 `LlmRequest.timeout_ms`、`LlmResponse.elapsed_ms`、`LlmProbeResult.latency_ms`）的 TS 生成类型改为 `number`（`#[ts(type = "number")]`）；前端不再用 `BigInt` 构造 `settings_update_app` payload，避免 Tauri JSON 序列化抛错被 `toAppError` 包装成 `INTERNAL`。设置页对 `INTERNAL` 同时展示底层 message；保存配置、保存/清除密钥均实测通过。
+
 **回滚**：`resolve_llm` 退回启动期 env 构造网关即可；`SecretProvider` 端口与适配保留无害。
 
 ---

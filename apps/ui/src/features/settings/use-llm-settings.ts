@@ -54,7 +54,7 @@ export function useLlmSettings() {
         provider: input.provider,
         base_url: input.baseUrl.trim(),
         model: input.model.trim(),
-        timeout_ms: BigInt(input.timeoutMs),
+        timeout_ms: input.timeoutMs,
         max_tokens: input.maxTokens,
         // 密钥不在 patch 里：后端以已存值为准，忽略此位（settings/patch.rs）。
         has_key: false,

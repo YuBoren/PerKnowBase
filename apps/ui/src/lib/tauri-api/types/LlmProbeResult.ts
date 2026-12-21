@@ -16,7 +16,7 @@ model: string | null,
 /**
  * 往返毫秒。
  */
-latency_ms: bigint, 
+latency_ms: number, 
 /**
  * 失败原因（已脱敏，不含密钥）。
  */
