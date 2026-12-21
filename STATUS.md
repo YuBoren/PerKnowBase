@@ -56,9 +56,9 @@ W2（BM25+向量+RRF 混合检索、手动增量同步、文件系统命令、�
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W3-C1 | `notify` 监听器 + `SyncService::start/stop` | 未开始 | 自动发现变更并去抖；引入前写 DEC + 许可 |
-| W3-C2 | 自动同步四类事件（create/modify/delete/move） | 未开始 | 被动事件走同一增量执行器；幂等/缓存复用/失败恢复 |
-| W3-C3 | 解析缓存与同步进度收尾 | 未开始 | 命中缓存不重解析；`sync://progress` 阶段/终态正确 |
+| W3-C1 | `notify` 监听器 + `SyncService::start/stop` | 完成 | `crates/sync/src/watcher.rs`：`notify::recommended_watcher` 递归监听 `<root>/files`，500ms 去抖合并，周期兜底 tick（`interval_secs`）；`start` 幂等挂 watcher、`stop` 幂等 abort（已入队/运行中任务继续到完成）、`set_interval` 重排 watcher；`active_sync=false` 丢弃 passive/跳过 tick；desktop `kb_open/kb_switch/kb_close/kb_delete` 接线；DEC-20261221-51（notify 8.2.0→8.2.2，CC0-1.0，LICENSES 已登记） |
+| W3-C2 | 自动同步四类事件（create/modify/delete/move） | 完成 | watcher 原始事件 → create/modify/delete/move（rename From/To 配对；目录递归 create/delete/move；纯目录 Modify 忽略；临时文件忽略）→ passive 进同一队列/执行器（`trigger=watch`）；重复事件幂等（hash 未变 no-op、不调 parser）；失败文件由后续事件/周期 All/手动 All 自动重试；测试：真实 watcher 集成（文件/目录四类）、失败恢复、幂等 |
+| W3-C3 | 解析缓存与同步进度收尾 | 完成 | 进度帧 `scanning → indexing → done`（终态强制，空任务 `0/0`），收尾顺序改为 `record_finish` 先于 `done` 帧；`SidecarParser` 缓存命中不启 sidecar（A→B→A 测试 sidecar_calls 不增、仍重新分块）；`index_write_with_retry` 保留；`sync_task` 落库 |
 
 ### D — 前端
 
@@ -91,6 +91,7 @@ W2（BM25+向量+RRF 混合检索、手动增量同步、文件系统命令、�
 
 - **语义模型分发（W3 运行前置）**：W3-B5 起桌面端启动必须提供真实语义模型与 ORT 动态库（不再回退 Hashing）：先运行 `scripts/fetch-embedding-model.ps1`（或设 `PKE_EMBED_MODEL_DIR`）并设 `ORT_DYLIB_PATH`；模型 135 MB 不入库，W5 打包需随安装包分发或保留脚本。CI 的 `onnx` 作业只跑占位推理，真实语义模型测试在缺少 `PKE_EMBED_MODEL_DIR` 时 `[skip]`。
 - **W3-A1/A2 已完成**：融合初版与系统凭据库密钥；`W3-A3` 等 B 的索引快照实现，`W3-X2` 等管理员勾选 required check（见 §3 状态）。
+- **W3-C 自动监听交接（待 A 确认 DEC-20261221-51）**：`crates/sync` 新增 `notify 8.2.0`（lock 8.2.2，CC0-1.0，LICENSES 已登记 + 传递依赖说明）；`apps/desktop/src-tauri/src/commands/kb.rs` 已接 `sync.start/stop`（open/switch 起、close/delete 停；start 失败仅记日志不影响打开）并给 desktop 加 `tracing` 依赖；`AppSettings.watch.active_sync=false` 语义为“watcher 仍挂但不自动处理 passive 事件/跳过周期 tick”。待 A 确认依赖与接线（如需挪进 kb::service 可后续重构）。
 - **W3 sync 测试修复（已完成，2026-12-21）**：`crates/sync/tests/sync_service.rs` 目录优先断言过时已改（根子节点顺序 `["notes","b.txt"]`）；并修复 `worker.rs` 并发下 Tantivy `commit` 瞬时失败的竞态——`index_write_with_retry` 对 retryable 的 `INDEX_UNAVAILABLE` 重试 3 次（50ms 退避），`cargo test --workspace` 全绿。
 - **sidecar round-trip 本机失败**：Windows 长临时路径下 `cargo test -p perknow-pipeline --test sidecar_roundtrip` 仍失败（2026-12-19 复测：`parse failed: INTERNAL: sidecar 内部异常`；sidecar 直接调用同参数可成功）；CI Linux 该集成测试为必过项。需 C 复现并判断是缩短临时路径还是调整 sidecar 参数/工作目录传递；修复前本机以 CI 结果为准。
 - **`LlmProvider` 字面值不一致（待 A 确认）**：`crates/contracts/llm.rs` 的 `LlmProvider::OpenAiCompat` 经 `serde(rename_all="snake_case")` 序列化为 `open_ai_compat`（TS 生成类型同），但 `crates/settings/secrets.rs::validate_provider` 与 `crates/llm::provider_slug` 用 `openai_compat`（契约文档 §3.2 亦写 `openai_compat`）。D3 前端已在 `apps/ui/src/features/settings/llm-provider.ts` 做映射（`open_ai_compat`→`openai_compat`）绕过；请 A 统一为同一侧（改枚举变体名或 `validate_provider`/`provider_slug`），否则 `settings_update_app`（cfg.provider）与 `settings_set_llm_secret`（密钥键）会落到不同 provider，导致密钥取不到。

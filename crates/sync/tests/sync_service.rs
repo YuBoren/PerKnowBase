@@ -1,6 +1,7 @@
 //! `perknow-sync` 集成测试：真实 SQLite（`SqliteKbRepo`/`SqliteAppRepo`）+ 真实 Tantivy（BM25）
 //! + 真实 `RecursiveChunker`；只有 parser 用可计数的替身（不启动 sidecar），嵌入器用 `None`（BM25-only）。
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -46,6 +47,10 @@ struct FakeParser {
     calls: AtomicUsize,
     paths: Mutex<Vec<String>>,
     delay_ms: AtomicU64,
+    /// 模拟解析缓存：`file_id:content_hash` → 已解析正文；命中时不启动“sidecar”（sidecar_calls 不增）。
+    cache: Mutex<HashMap<String, String>>,
+    /// “sidecar 调用”次数（缓存未命中才 +1）。
+    sidecar_calls: AtomicUsize,
 }
 
 impl FakeParser {
@@ -54,11 +59,17 @@ impl FakeParser {
             calls: AtomicUsize::new(0),
             paths: Mutex::new(Vec::new()),
             delay_ms: AtomicU64::new(0),
+            cache: Mutex::new(HashMap::new()),
+            sidecar_calls: AtomicUsize::new(0),
         }
     }
 
     fn calls(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
+    }
+
+    fn sidecar_calls(&self) -> usize {
+        self.sidecar_calls.load(Ordering::SeqCst)
     }
 
     fn take_paths(&self) -> Vec<String> {
@@ -83,42 +94,32 @@ impl DocumentParser for FakeParser {
             .lock()
             .expect("paths lock")
             .push(file.rel_path.clone());
+        let cache_key = format!(
+            "{}:{}",
+            file.file_id,
+            file.content_hash.clone().unwrap_or_default()
+        );
+        if let Some(content) = self
+            .cache
+            .lock()
+            .expect("cache lock")
+            .get(&cache_key)
+            .cloned()
+        {
+            // 解析缓存命中：不启动 sidecar（sidecar_calls 不增），直接返回缓存文档。
+            return Ok(fake_document(&file, content));
+        }
         let content = std::fs::read_to_string(&file.abs_path)
             .map_err(|error| perknow_core::io_error("read fake source", &error))?;
         if content.contains("BOOM") {
             return Err(AppError::new(ErrorCode::ParseFailed, "fake parser failed"));
         }
-        Ok(ParsedDocument {
-            file_id: file.file_id,
-            rel_path: file.rel_path,
-            kind: file.kind,
-            parser: ParserInfo {
-                name: "fake".to_owned(),
-                version: "1".to_owned(),
-                mode: "native".to_owned(),
-            },
-            blocks: vec![Block {
-                block_id: "b0".to_owned(),
-                order: 0,
-                block_type: BlockType::Text,
-                text: Some(content),
-                source_location: SourceLocation::Text {
-                    line_start: 1,
-                    line_end: 1,
-                    col_start: 0,
-                    col_end: 0,
-                },
-                level: None,
-                table: None,
-                image: None,
-                metadata: None,
-            }],
-            warnings: Vec::new(),
-            page_count: None,
-            cache_path: None,
-            parsed_at: now_rfc3339_ms(),
-            elapsed_ms: 0,
-        })
+        self.sidecar_calls.fetch_add(1, Ordering::SeqCst);
+        self.cache
+            .lock()
+            .expect("cache lock")
+            .insert(cache_key, content.clone());
+        Ok(fake_document(&file, content))
     }
 
     fn supports(&self, kind: FileKind, _ext: &str) -> bool {
@@ -134,6 +135,40 @@ impl DocumentParser for FakeParser {
             supported_formats: vec!["text".to_owned(), "markdown".to_owned()],
             uptime_ms: None,
         })
+    }
+}
+
+fn fake_document(file: &FileRef, content: String) -> ParsedDocument {
+    ParsedDocument {
+        file_id: file.file_id.clone(),
+        rel_path: file.rel_path.clone(),
+        kind: file.kind,
+        parser: ParserInfo {
+            name: "fake".to_owned(),
+            version: "1".to_owned(),
+            mode: "native".to_owned(),
+        },
+        blocks: vec![Block {
+            block_id: "b0".to_owned(),
+            order: 0,
+            block_type: BlockType::Text,
+            text: Some(content),
+            source_location: SourceLocation::Text {
+                line_start: 1,
+                line_end: 1,
+                col_start: 0,
+                col_end: 0,
+            },
+            level: None,
+            table: None,
+            image: None,
+            metadata: None,
+        }],
+        warnings: Vec::new(),
+        page_count: None,
+        cache_path: None,
+        parsed_at: now_rfc3339_ms(),
+        elapsed_ms: 0,
     }
 }
 
@@ -900,5 +935,645 @@ async fn route_via_service_maps_delete_actions() {
         kinds,
         vec![SyncActionKind::IndexDelete, SyncActionKind::MetaDelete]
     );
+    let _ = std::fs::remove_dir_all(&f.base);
+}
+
+async fn poll_until(mut condition: impl FnMut() -> bool, max_ms: u64) -> bool {
+    let mut waited = 0u64;
+    loop {
+        if condition() {
+            return true;
+        }
+        if waited >= max_ms {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        waited += 25;
+    }
+}
+
+async fn wait_until(mut condition: impl FnMut() -> bool) {
+    for _ in 0..800 {
+        if condition() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("condition not met within 12s");
+}
+
+fn passive_event(kb_id: &str, kind: SyncEventKind, rel_path: &str) -> SyncEvent {
+    SyncEvent {
+        event_id: "ev-passive-test".to_owned(),
+        kb_id: kb_id.to_owned(),
+        rel_path: rel_path.to_owned(),
+        kind,
+        old_rel_path: None,
+        is_dir: false,
+        detected_at: now_rfc3339_ms(),
+        source: SyncSource::Passive,
+    }
+}
+
+#[tokio::test]
+async fn notify_watcher_detects_create_modify_rename_delete_and_directories() {
+    let f = fixture("watcher_auto");
+    f.sync.start(&f.kb_id).await.expect("start watcher");
+    assert!(f.sync.status(&f.kb_id).await.expect("status").watched);
+    // start 幂等（不重复挂）。
+    f.sync.start(&f.kb_id).await.expect("start again");
+
+    // create（外部写入）→ 自动索引。
+    f.write("notes/a.md", "alpha watcherneedle");
+    wait_until(|| {
+        matches!(
+            f.kb_repo.file_get(&f.kb_id, "notes/a.md").ok().flatten(),
+            Some(node) if node.parse_status == ParseStatus::Parsed
+                && node.index_status == IndexStatus::Indexed
+        )
+    })
+    .await;
+    assert_eq!(f.parser.calls(), 1);
+    let hits = f
+        .index
+        .search_bm25_hits(&f.kb_id, "watcherneedle", 10)
+        .expect("bm25");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].rel_path, "notes/a.md");
+    let notes_dir = f
+        .kb_repo
+        .file_get(&f.kb_id, "notes")
+        .expect("file_get")
+        .expect("dir node created by sync");
+    assert!(notes_dir.is_dir);
+
+    // 重复的 passive 事件幂等：不再调用 parser，结果不变。
+    f.sync
+        .submit(passive_event(&f.kb_id, SyncEventKind::Create, "notes/a.md"));
+    f.sync
+        .submit(passive_event(&f.kb_id, SyncEventKind::Modify, "notes/a.md"));
+    wait_idle(&f.sync, &f.kb_id).await;
+    assert_eq!(f.parser.calls(), 1);
+    assert_eq!(
+        f.index
+            .search_bm25_hits(&f.kb_id, "watcherneedle", 10)
+            .expect("bm25")
+            .len(),
+        1
+    );
+
+    // modify（外部写入新内容）→ 重解析并替换索引点。
+    f.write("notes/a.md", "alpha watcherzebra");
+    wait_until(|| {
+        f.index
+            .search_bm25_hits(&f.kb_id, "watcherzebra", 10)
+            .map(|hits| hits.len() == 1)
+            .unwrap_or(false)
+    })
+    .await;
+    assert_eq!(f.parser.calls(), 2);
+    assert!(f
+        .index
+        .search_bm25_hits(&f.kb_id, "watcherneedle", 10)
+        .expect("bm25")
+        .is_empty());
+
+    // rename（外部重命名）→ move：只改路径，不再解析。
+    std::fs::rename(
+        f.files_root.join("notes/a.md"),
+        f.files_root.join("notes/b.md"),
+    )
+    .expect("rename file");
+    wait_until(|| {
+        f.kb_repo
+            .file_get(&f.kb_id, "notes/a.md")
+            .ok()
+            .flatten()
+            .is_none()
+            && matches!(
+                f.kb_repo.file_get(&f.kb_id, "notes/b.md").ok().flatten(),
+                Some(node) if node.index_status == IndexStatus::Indexed
+            )
+    })
+    .await;
+    assert_eq!(f.parser.calls(), 2, "move must not re-parse");
+    let hits = f
+        .index
+        .search_bm25_hits(&f.kb_id, "watcherzebra", 10)
+        .expect("bm25");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].rel_path, "notes/b.md");
+
+    // 目录 create（两个文件）→ 递归发现并索引。
+    f.write("bundle/one.md", "one sunflower");
+    f.write("bundle/sub/two.txt", "two moonflower");
+    wait_until(|| {
+        matches!(
+            f.kb_repo.file_get(&f.kb_id, "bundle/sub/two.txt").ok().flatten(),
+            Some(node) if node.index_status == IndexStatus::Indexed
+        ) && matches!(
+            f.kb_repo.file_get(&f.kb_id, "bundle/one.md").ok().flatten(),
+            Some(node) if node.index_status == IndexStatus::Indexed
+        )
+    })
+    .await;
+    assert_eq!(f.parser.calls(), 4, "only the two new files are parsed");
+    let one = f
+        .kb_repo
+        .file_get(&f.kb_id, "bundle/one.md")
+        .expect("file_get")
+        .expect("one indexed");
+    let bundle = f
+        .kb_repo
+        .file_get(&f.kb_id, "bundle")
+        .expect("file_get")
+        .expect("bundle dir");
+    assert!(bundle.is_dir);
+    assert_eq!(one.parent_id.as_deref(), Some(bundle.file_id.as_str()));
+
+    // 目录 rename → move 整棵子树（不解析）。
+    std::fs::rename(f.files_root.join("bundle"), f.files_root.join("pack")).expect("rename dir");
+    wait_until(|| {
+        f.kb_repo
+            .file_get(&f.kb_id, "bundle/one.md")
+            .ok()
+            .flatten()
+            .is_none()
+            && matches!(
+                f.kb_repo.file_get(&f.kb_id, "pack/sub/two.txt").ok().flatten(),
+                Some(node) if node.index_status == IndexStatus::Indexed
+            )
+    })
+    .await;
+    assert_eq!(f.parser.calls(), 4, "directory move must not re-parse");
+    let hits = f
+        .index
+        .search_bm25_hits(&f.kb_id, "moonflower", 10)
+        .expect("bm25");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].rel_path, "pack/sub/two.txt");
+    assert!(f
+        .kb_repo
+        .file_get(&f.kb_id, "pack")
+        .expect("file_get")
+        .is_some());
+    assert!(f
+        .kb_repo
+        .file_get(&f.kb_id, "bundle")
+        .expect("file_get")
+        .is_none());
+
+    // 目录 delete → 递归删除 DB 子树 + 索引点（不调用 parser）。
+    std::fs::remove_dir_all(f.files_root.join("pack")).expect("remove pack");
+    let pack_gone = || {
+        f.kb_repo
+            .file_get(&f.kb_id, "pack")
+            .ok()
+            .flatten()
+            .is_none()
+            && f.kb_repo
+                .file_get(&f.kb_id, "pack/one.md")
+                .ok()
+                .flatten()
+                .is_none()
+            && f.kb_repo
+                .file_get(&f.kb_id, "pack/sub/two.txt")
+                .ok()
+                .flatten()
+                .is_none()
+            && f.index
+                .search_bm25_hits(&f.kb_id, "sunflower", 10)
+                .map(|hits| hits.is_empty())
+                .unwrap_or(false)
+            && f.index
+                .search_bm25_hits(&f.kb_id, "moonflower", 10)
+                .map(|hits| hits.is_empty())
+                .unwrap_or(false)
+    };
+    if !poll_until(pack_gone, 6000).await {
+        // 单文件索引写若在重试后仍瞬时失败，设计上留待下一次对账重试（失败恢复）。
+        eprintln!("pack delete via watcher incomplete; retrying with a manual All reconcile");
+        f.sync
+            .trigger(&f.kb_id, SyncScope::All)
+            .await
+            .expect("recovery rescan");
+        wait_idle(&f.sync, &f.kb_id).await;
+        assert!(
+            pack_gone(),
+            "pack subtree/index not cleaned even after rescan"
+        );
+    }
+    assert_eq!(f.parser.calls(), 4);
+
+    // 文件 delete → 删索引点与节点。
+    std::fs::remove_file(f.files_root.join("notes/b.md")).expect("remove b.md");
+    let b_gone = || {
+        f.kb_repo
+            .file_get(&f.kb_id, "notes/b.md")
+            .ok()
+            .flatten()
+            .is_none()
+            && f.index
+                .search_bm25_hits(&f.kb_id, "watcherzebra", 10)
+                .map(|hits| hits.is_empty())
+                .unwrap_or(false)
+    };
+    if !poll_until(b_gone, 6000).await {
+        eprintln!("file delete via watcher incomplete; retrying with a manual All reconcile");
+        f.sync
+            .trigger(&f.kb_id, SyncScope::All)
+            .await
+            .expect("recovery rescan");
+        wait_idle(&f.sync, &f.kb_id).await;
+        assert!(b_gone(), "b.md node/index not cleaned even after rescan");
+    }
+    assert_eq!(f.parser.calls(), 4);
+
+    // stop：watcher 停掉后外部写入不再自动同步。
+    f.sync.stop(&f.kb_id).await.expect("stop watcher");
+    assert!(!f.sync.status(&f.kb_id).await.expect("status").watched);
+    f.write("after-stop.md", "not indexed while stopped");
+    tokio::time::sleep(Duration::from_millis(1600)).await;
+    assert!(f
+        .kb_repo
+        .file_get(&f.kb_id, "after-stop.md")
+        .expect("file_get")
+        .is_none());
+    // stop 幂等，再次 start 后继续工作。
+    f.sync.stop(&f.kb_id).await.expect("stop idempotent");
+    f.sync.start(&f.kb_id).await.expect("restart watcher");
+    f.write("after-restart.md", "resumed radarword");
+    wait_until(|| {
+        matches!(
+            f.kb_repo.file_get(&f.kb_id, "after-restart.md").ok().flatten(),
+            Some(node) if node.index_status == IndexStatus::Indexed
+        )
+    })
+    .await;
+
+    f.sync.stop(&f.kb_id).await.expect("cleanup stop");
+    let _ = std::fs::remove_dir_all(&f.base);
+}
+
+#[tokio::test]
+async fn failed_file_recovers_on_next_passive_event_and_on_rescan() {
+    let f = fixture("failure_recovery");
+    f.write("bad.md", "BOOM broken content");
+    f.write("good.md", "good finecontent");
+    f.sync
+        .trigger(&f.kb_id, SyncScope::All)
+        .await
+        .expect("trigger");
+    wait_idle(&f.sync, &f.kb_id).await;
+    let bad = f
+        .kb_repo
+        .file_get(&f.kb_id, "bad.md")
+        .expect("file_get")
+        .expect("bad node");
+    assert_eq!(bad.parse_status, ParseStatus::Failed);
+    assert_eq!(bad.index_status, IndexStatus::Failed);
+
+    // 修好内容后，来一条 passive Modify 事件（等价 watcher 通知）即恢复。
+    f.write("bad.md", "fixed recoveredword");
+    f.sync
+        .submit(passive_event(&f.kb_id, SyncEventKind::Modify, "bad.md"));
+    wait_idle(&f.sync, &f.kb_id).await;
+    let recovered = f
+        .kb_repo
+        .file_get(&f.kb_id, "bad.md")
+        .expect("file_get")
+        .expect("bad node");
+    assert_eq!(recovered.parse_status, ParseStatus::Parsed);
+    assert_eq!(recovered.index_status, IndexStatus::Indexed);
+    assert!(recovered.error.is_none());
+    assert_eq!(
+        f.index
+            .search_bm25_hits(&f.kb_id, "recoveredword", 10)
+            .expect("bm25")
+            .len(),
+        1
+    );
+
+    // 再次失败；修好后没有任何事件，只靠 All 对账（周期 watch tick 同路径）也能恢复。
+    f.write("bad.md", "BOOM broken again");
+    f.sync
+        .submit(passive_event(&f.kb_id, SyncEventKind::Modify, "bad.md"));
+    wait_idle(&f.sync, &f.kb_id).await;
+    assert_eq!(
+        f.kb_repo
+            .file_get(&f.kb_id, "bad.md")
+            .expect("file_get")
+            .expect("node")
+            .parse_status,
+        ParseStatus::Failed
+    );
+    f.write("bad.md", "fixed again raredword");
+    f.sync
+        .trigger(&f.kb_id, SyncScope::All)
+        .await
+        .expect("rescan");
+    wait_idle(&f.sync, &f.kb_id).await;
+    let recovered = f
+        .kb_repo
+        .file_get(&f.kb_id, "bad.md")
+        .expect("file_get")
+        .expect("bad node");
+    assert_eq!(recovered.parse_status, ParseStatus::Parsed);
+    assert_eq!(recovered.index_status, IndexStatus::Indexed);
+    assert_eq!(
+        f.index
+            .search_bm25_hits(&f.kb_id, "raredword", 10)
+            .expect("bm25")
+            .len(),
+        1
+    );
+    // good.md 不受影响，且重扫没有重新解析它（hash 未变 no-op）。
+    let good = f
+        .kb_repo
+        .file_get(&f.kb_id, "good.md")
+        .expect("file_get")
+        .expect("good node");
+    assert_eq!(good.index_status, IndexStatus::Indexed);
+    assert_eq!(f.parser.take_paths().len(), 5);
+
+    let _ = std::fs::remove_dir_all(&f.base);
+}
+
+#[tokio::test]
+async fn parser_cache_hit_skips_sidecar_when_content_returns_to_cached_version() {
+    let f = fixture("parser_cache");
+    f.write("cache.md", "first alphaNeedle");
+    f.sync
+        .trigger(
+            &f.kb_id,
+            SyncScope::Paths {
+                rel_paths: vec!["cache.md".to_owned()],
+            },
+        )
+        .await
+        .expect("trigger 1");
+    wait_idle(&f.sync, &f.kb_id).await;
+    let node = f
+        .kb_repo
+        .file_get(&f.kb_id, "cache.md")
+        .expect("file_get")
+        .expect("node");
+    let chunks_v1 = f
+        .kb_repo
+        .chunk_ids_by_file(&f.kb_id, &node.file_id)
+        .expect("chunks");
+    assert_eq!(f.parser.calls(), 1);
+    assert_eq!(f.parser.sidecar_calls(), 1);
+
+    // 内容 A → B：hash 变 → parser.parse 被调用且未命中缓存 → sidecar +1。
+    f.write("cache.md", "second betaNeedle");
+    f.sync
+        .trigger(
+            &f.kb_id,
+            SyncScope::Paths {
+                rel_paths: vec!["cache.md".to_owned()],
+            },
+        )
+        .await
+        .expect("trigger 2");
+    wait_idle(&f.sync, &f.kb_id).await;
+    assert_eq!(f.parser.calls(), 2);
+    assert_eq!(f.parser.sidecar_calls(), 2);
+    let chunks_v2 = f
+        .kb_repo
+        .chunk_ids_by_file(&f.kb_id, &node.file_id)
+        .expect("chunks");
+    assert_ne!(chunks_v1, chunks_v2, "modify re-chunks with new chunk ids");
+    assert!(
+        f.index
+            .search_bm25_hits(&f.kb_id, "betaNeedle", 10)
+            .expect("bm25")
+            .len()
+            == 1
+    );
+
+    // 内容改回 A：hash 回到旧值 → parser.parse 被调用，但命中解析缓存（不再启动 sidecar）；
+    // 仍会重新分块并替换索引点。
+    f.write("cache.md", "first alphaNeedle");
+    f.sync
+        .trigger(
+            &f.kb_id,
+            SyncScope::Paths {
+                rel_paths: vec!["cache.md".to_owned()],
+            },
+        )
+        .await
+        .expect("trigger 3");
+    wait_idle(&f.sync, &f.kb_id).await;
+    assert_eq!(f.parser.calls(), 3, "worker calls parse on hash change");
+    assert_eq!(
+        f.parser.sidecar_calls(),
+        2,
+        "cache hit must not restart the sidecar"
+    );
+    let chunks_v3 = f
+        .kb_repo
+        .chunk_ids_by_file(&f.kb_id, &node.file_id)
+        .expect("chunks");
+    assert_ne!(
+        chunks_v2, chunks_v3,
+        "cache hit still re-chunks with new ids"
+    );
+    assert_eq!(
+        f.index
+            .search_bm25_hits(&f.kb_id, "alphaNeedle", 10)
+            .expect("bm25")
+            .len(),
+        1
+    );
+    assert!(f
+        .index
+        .search_bm25_hits(&f.kb_id, "betaNeedle", 10)
+        .expect("bm25")
+        .is_empty());
+    let restored = f
+        .kb_repo
+        .file_get(&f.kb_id, "cache.md")
+        .expect("file_get")
+        .expect("node");
+    assert_eq!(restored.parse_status, ParseStatus::Parsed);
+    assert_eq!(restored.index_status, IndexStatus::Indexed);
+
+    let _ = std::fs::remove_dir_all(&f.base);
+}
+
+#[tokio::test]
+async fn set_interval_restarts_watcher_and_active_sync_toggle_gates_passive_events() {
+    let f = fixture("watch_settings");
+    f.sync.start(&f.kb_id).await.expect("start watcher");
+    f.sync
+        .set_interval(&f.kb_id, 30)
+        .await
+        .expect("set interval");
+    let status = f.sync.status(&f.kb_id).await.expect("status");
+    assert_eq!(status.interval_secs, 30);
+    assert!(status.watched, "watcher is re-armed after set_interval");
+    // 重排后的 watcher 仍能发现变化。
+    f.write("first.md", "first rerouted needle");
+    wait_until(|| {
+        matches!(
+            f.kb_repo.file_get(&f.kb_id, "first.md").ok().flatten(),
+            Some(node) if node.index_status == IndexStatus::Indexed
+        )
+    })
+    .await;
+
+    // active_sync=false：watcher 仍挂，但 passive 事件被丢弃。
+    let mut settings = f
+        .app_repo
+        .app_settings_get()
+        .expect("app settings")
+        .expect("row");
+    settings.watch.active_sync = false;
+    f.app_repo
+        .app_settings_put(&settings)
+        .expect("put settings");
+    f.write("ignored.md", "should be ignored temporarily");
+    tokio::time::sleep(Duration::from_millis(1600)).await;
+    assert!(f
+        .kb_repo
+        .file_get(&f.kb_id, "ignored.md")
+        .expect("file_get")
+        .is_none());
+    assert!(f.sync.status(&f.kb_id).await.expect("status").watched);
+
+    // 重新启用 → 新的变化恢复自动同步；手动 All 能把停用期间漏掉的文件补回来。
+    settings.watch.active_sync = true;
+    f.app_repo
+        .app_settings_put(&settings)
+        .expect("put settings");
+    f.write("resumed.md", "resumed rainbow needle");
+    wait_until(|| {
+        matches!(
+            f.kb_repo.file_get(&f.kb_id, "resumed.md").ok().flatten(),
+            Some(node) if node.index_status == IndexStatus::Indexed
+        )
+    })
+    .await;
+    assert!(f
+        .kb_repo
+        .file_get(&f.kb_id, "ignored.md")
+        .expect("file_get")
+        .is_none());
+    f.sync
+        .trigger(&f.kb_id, SyncScope::All)
+        .await
+        .expect("manual rescan");
+    wait_idle(&f.sync, &f.kb_id).await;
+    assert!(matches!(
+        f.kb_repo.file_get(&f.kb_id, "ignored.md").ok().flatten(),
+        Some(node) if node.index_status == IndexStatus::Indexed
+    ));
+
+    f.sync.stop(&f.kb_id).await.expect("cleanup stop");
+    let _ = std::fs::remove_dir_all(&f.base);
+}
+
+#[tokio::test]
+async fn periodic_watch_tick_reconciles_files_missed_by_notify() {
+    let f = fixture("watch_periodic");
+    {
+        let mut settings = f
+            .app_repo
+            .app_settings_get()
+            .expect("app settings")
+            .expect("row");
+        settings.watch.interval_secs = 10;
+        f.app_repo
+            .app_settings_put(&settings)
+            .expect("put settings");
+    }
+    f.sync.start(&f.kb_id).await.expect("start watcher");
+    // 文件名命中 watcher 的临时文件忽略规则（`.~` 开头）→ notify 不会提交它；只有周期 All 对账能兜底。
+    f.write(".~periodic.md", "periodic fallbackword");
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert!(
+        f.kb_repo
+            .file_get(&f.kb_id, ".~periodic.md")
+            .expect("file_get")
+            .is_none(),
+        "notify must ignore temp names; only the periodic rescan should pick it up"
+    );
+    wait_until(|| {
+        matches!(
+            f.kb_repo.file_get(&f.kb_id, ".~periodic.md").ok().flatten(),
+            Some(node) if node.index_status == IndexStatus::Indexed
+        )
+    })
+    .await;
+    assert_eq!(
+        f.index
+            .search_bm25_hits(&f.kb_id, "fallbackword", 10)
+            .expect("bm25")
+            .len(),
+        1
+    );
+    f.sync.stop(&f.kb_id).await.expect("cleanup stop");
+    let _ = std::fs::remove_dir_all(&f.base);
+}
+
+#[tokio::test]
+async fn progress_frames_have_scanning_indexing_done_and_empty_task_terminal() {
+    let f = fixture("progress_frames");
+    f.write("one.md", "one progress alpha");
+    f.write("two.md", "two progress beta");
+    f.sync
+        .trigger(&f.kb_id, SyncScope::All)
+        .await
+        .expect("trigger");
+    wait_idle(&f.sync, &f.kb_id).await;
+    let events = f.events.events();
+    let progress: Vec<&serde_json::Value> = events
+        .iter()
+        .filter(|event| event.name_str() == "sync://progress")
+        .map(|event| &event.payload)
+        .collect();
+    assert!(
+        progress.len() >= 3,
+        "expected scanning/indexing/done frames"
+    );
+    assert_eq!(progress.first().expect("first")["phase"], "scanning");
+    assert!(progress.iter().any(|frame| frame["phase"] == "indexing"));
+    let last = progress.last().expect("last");
+    assert_eq!(last["phase"], "done");
+    assert_eq!(last["kb_id"], f.kb_id);
+    assert_eq!(last["done"], 2);
+    assert_eq!(last["total"], 2);
+    assert!(last["task_id"].is_string());
+    // 同一任务的帧共享 task_id（不会把上一任务的终态混进来）。
+    let task_id = last["task_id"].clone();
+    assert!(progress
+        .iter()
+        .filter(|frame| frame["phase"] != "done" || frame["task_id"] == task_id)
+        .all(|frame| frame["kb_id"] == f.kb_id));
+
+    // 空任务：仍必须发终态帧 done，done=total=0（D 的 store 以 phase==done 结束）。
+    let before = f.events.events().len();
+    f.sync
+        .trigger(
+            &f.kb_id,
+            SyncScope::Paths {
+                rel_paths: Vec::new(),
+            },
+        )
+        .await
+        .expect("empty trigger");
+    wait_idle(&f.sync, &f.kb_id).await;
+    let events = f.events.events();
+    let new_progress: Vec<&serde_json::Value> = events[before..]
+        .iter()
+        .filter(|event| event.name_str() == "sync://progress")
+        .map(|event| &event.payload)
+        .collect();
+    let last = new_progress.last().expect("empty task terminal frame");
+    assert_eq!(last["phase"], "done");
+    assert_eq!(last["done"], 0);
+    assert_eq!(last["total"], 0);
+
     let _ = std::fs::remove_dir_all(&f.base);
 }

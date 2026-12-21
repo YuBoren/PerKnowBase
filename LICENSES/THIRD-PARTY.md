@@ -30,8 +30,11 @@
 | tantivy-jieba | 0.21.0 | MIT | 中文分词（DEC-20261026-13） | B（DEC-20261208-32） |
 | keyring | 3.6.3 | MIT OR Apache-2.0 | LLM 密钥存系统凭据库（`crates/settings`，仅 windows-native/apple-native/linux-native） | A（DEC-20261220-47） |
 | zip | 2.6.1 | MIT | 导入导出 ZIP 读写（`crates/kb`，仅 deflate） | A（DEC-20261213-36） |
+| notify | 8.2.2（`crates/sync` 约束 8.2.0，caret 解析） | CC0-1.0 | 被动文件监听（W3-C1；默认特征） | C（DEC-20261221-51） |
 
 > **ort 的 lock 级传递依赖**（未直接使用，随特征解析出现）：`ndarray`、`num-complex`、`num-integer`、`matrixmultiply`、`rawpointer`、`autocfg`，许可均为 MIT OR Apache-2.0。引入记录见 DEC-20261211-34。
+>
+> **notify 的 lock 级传递依赖**（未直接使用，随默认特征/平台解析出现）：notify-types 2.3.1、walkdir 2.5.1（Unlicense/MIT）、bitflags（MIT OR Apache-2.0）、mio（MIT）、log（MIT OR Apache-2.0）、libc（MIT OR Apache-2.0）、windows-sys 0.61.2（MIT OR Apache-2.0）；Linux：inotify 0.11.5 / inotify-sys（ISC）；macOS：kqueue / kqueue-sys（MIT）、objc2-core-foundation / objc2-core-services 0.3.2（Zlib OR Apache-2.0 OR MIT）。引入记录见 DEC-20261221-51。
 
 ## 2. 前端（apps/ui，D；版本与 `pnpm-lock.yaml` 一致）
 
@@ -65,7 +68,6 @@
 | 依赖 | 计划用途 | 引入者 | 许可（待确认） |
 |---|---|---|---|
 | qdrant-client | Qdrant 访问（唯一出口 `crates/index`） | B | 待确认 |
-| notify | 文件监听（`crates/sync`） | C | 待确认 |
 | walkdir | 目录遍历（`crates/fs`） | C | 待确认 |
 | reqwest | LLM HTTP 客户端（`crates/llm`，0.12 rustls-tls，已确认，DEC-20261219-47） | B | MIT OR Apache-2.0 |
 | image | 图片解码（`crates/pipeline`） | C | 待确认 |

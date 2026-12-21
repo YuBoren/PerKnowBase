@@ -70,6 +70,7 @@
 
 | 编号 | 标题 | 状态 | 影响 | 契约版本 |
 |---|---|---|---|---|
+| DEC-20261221-51 | W3-C 自动监听：引入 `notify` 8.2.0（BAN-20）+ 被动事件去抖/周期兜底 + 外壳起停接线 | Proposed | C、A、D | 0.1.5 |
 | DEC-20261220-50 | W3-B1 接线：外壳适配 `SecretProvider` 注入 `LlmGateway` + `AppSettings.llm` 动态配置（env 仅作开发兜底） | Accepted | B、A、D | 0.1.5 |
 | DEC-20261220-49 | 契约 0.1.5：密钥只读端口 `SecretProvider` 与 `settings_set_llm_secret` 语义 | Accepted | A、B、D | 0.1.5 |
 | DEC-20261220-48 | `kb_merge` 初版：复制/移动 + merge_op/merge_journal + 失败回滚 | Accepted | A、B、C、D | 0.1.2（实现，无契约改动） |
@@ -129,6 +130,35 @@
 
 ## 4. 决策详情（最新在上）
 
+
+### DEC-20261221-51 W3-C 自动监听：引入 `notify` 8.2.0（BAN-20）+ 被动事件去抖/周期兜底 + 外壳起停接线
+
+- 日期：2026-12-21　决策者：C　状态：Proposed　契约版本：0.1.5（无契约字段/命令/事件改动）
+- 影响：C（`crates/sync`）、A（`apps/desktop/src-tauri/src/commands/kb.rs` 起停接线、LICENSES）、D（自动同步无需改前端类型）　通知：@A @D　确认：C 已实现并测试，待 A 确认依赖/接线　关联：W3-C1/C2/C3、DEC-20261026-04、BAN-20、interface-contracts.md §3.6/§7.2、data-model.md §2.10/§5.4、立项报告 FR-08/F-06
+
+**决策**：
+① **依赖**：`crates/sync` 新增 `notify = "8.2.0"`（caret 解析到 lock 的 **8.2.2**；crates.io 最新 9.x 未采用；MSRV 1.77、许可 **CC0-1.0**，纯 Rust 跨平台文件监听）。`LICENSES/THIRD-PARTY.md` 的 Rust 表补 notify 行并从“计划引入”移除；lock 级传递依赖（未直接使用）：notify-types 2.3.1（MIT OR Apache-2.0）、walkdir 2.5.1（Unlicense/MIT）、bitflags（MIT OR Apache-2.0）、mio（MIT）、log（MIT OR Apache-2.0）、libc（MIT OR Apache-2.0）、windows-sys 0.61.2（MIT OR Apache-2.0）；Linux inotify/inotify-sys（ISC）；macOS kqueue/kqueue-sys（MIT）、objc2-core-foundation/core-services 0.3.2（Zlib OR Apache-2.0 OR MIT）。sync 依赖矩阵本就允许 `notify`（architecture-boundaries §2），`scripts/check-deps.ps1` 白名单无需改；无前端/契约/表结构改动。
+② **监听器**（`crates/sync/src/watcher.rs`）：每个 KB 一个后台 watcher 任务（`tokio::spawn`），`notify::recommended_watcher` 递归 watch `<root>/files`；回调把 `notify::Event` 送入 tokio unbounded channel；`SyncServiceImpl::start` 幂等挂 watcher（`KbRuntime.watcher = Some(AbortHandle)`，`status.watched=true`），`stop` 幂等 abort 并置 false（已入队/运行中任务继续到完成，不取消）。start 只挂 watcher **不触发扫描**（§3.6）。
+③ **去抖与事件映射（passive）**：同路径的原始事件按到达顺序进 `Debouncer`，最后一次事件后静默 **500ms** 合并输出（§7.2）：Create/Modify(数据/元数据) → upsert（`SyncEventKind::Create|Modify`，文件已存在则交给同一个 `process_file` 按 content_hash 判 no-op/modify）；Remove → Delete；`Modify(Name(From/To))|Name(Both)` 配对成 **Move**（`old_rel_path=from`，不解析不嵌入；跨 500ms 只到 From 的残留按 Delete；只到 To 无 From 按 upsert）。目录事件 `is_dir=true`（Create 目录在 worker 里递归列文件，Delete 目录递归 DB 子树）；**目录的纯 Modify 事件忽略**（Windows 子项变化会顺手报父目录元数据变化，避免整目录重扫）；Create+Delete 同路径在窗口内抵消；删除后同类 upsert/子路径 upsert 被丢弃。忽略：Access/Other、`files/` 之外、空路径、非法 rel_path、常见临时文件名（每段以 `.~`/`~$` 开头、以 `~`/`.swp`/`.swx`/`.tmp`/`.part`/`.partial`/`.crdownload` 结尾）。paths 用 `strip_prefix(files_root)`（含 canonical 回退）转 POSIX 相对路径。
+④ **同一执行器**：passive 事件与 fs 的 active 事件进同一个 `KbRuntime.queue`，空闲时由 `maybe_start_next` 领取为批量 `SyncTrigger::Watch`（队列里有 passive）或 `Active`（纯 active）任务，逐条走 `route_event` → `apply_event`（create/modify/delete/move 同一套）。重复事件幂等：第二次处理见 `content_hash` 未变且 `parsed+indexed` 直接 no-op、不调用 parser；move 后再收到同路径 upsert 也是 no-op。自写（fs_* active）与 watcher 的重复通知允许重复入队，靠幂等兜底。
+⑤ **周期兜底**：watcher 任务内有 `tokio::time::interval(interval_secs)` 定时器；每个 tick 仅当该库空闲时起一个 `trigger=watch`、`scope=All` 的对账任务（复用 `run_manual_task`/reconcile_all；忙则跳过本次 tick）。`set_interval` 校验 10..=3600 → 写 `AppSettings.watch.interval_secs` → 若 watcher 在跑则 **abort 旧任务并重挂**（“重排 watcher”）；未运行只写设置。`AppSettings.watch.active_sync=false` 时 watcher 仍挂（`watched` 真实为 true）但**丢弃 passive 事件且跳过周期 tick**（不自动同步）；true（默认）才自动。
+⑥ **失败恢复**：保留 A 的 `index_write_with_retry`（对 retryable 的 `INDEX_UNAVAILABLE` 最多 3 次 ×50ms）；单文件失败写 `file_node.error` + `parse_status/index_status=failed|stale`，事件任务 `partial_failed`；失败/悬空文件在后续被动事件、周期 All 对账或手动触发时因 no-op 条件不满足会自动重试（因而不设单独死信队列）。取消（token）仍不在 W3-C 范围。
+⑦ **外壳接线（跨 owner，小改 A 的 `commands/kb.rs`）**：`kb_open` 成功后 best-effort `services.sync.start(kb_id)`；`kb_switch` 成功后停旧库 watcher 并 start 新库；`kb_close` → stop；`kb_delete` → 先 stop 再删除；start 失败只记日志不影响 open（§3.1 不因索引/监听取证失败）。不改 kb crate 本身（kb 仍不依赖 sync）。
+⑧ **进度/终态收尾（W3-C3）**：阶段 `scanning`（开始）→ `indexing`（逐项，≥200ms 节流合并）→ `done`（强制终态帧，`done=total`；空任务 `0/0`）。调整收尾顺序：先 `persist_task` + `record_finish`（清 `running_task_id`、写 `last_success_at/last_error`）→ 发 `done` 帧 → `maybe_start_next`，保证订阅方收到终态帧后立刻查 `sync_status` 不再看到已完成任务为 running。缓存：不变量“hash 未变且已入库 → 不调 parser；hash 变化才 parse（`SidecarParser` 按 file_id+parser_version+options_hash+content_hash 自行缓存，命中不启 sidecar），改回旧内容时可命中缓存”；补测试验证。
+
+**理由**：FR-08/F-06 要求文件增删改后手动或自动更新索引（默认监听周期 1 分钟、可配置）；立项报告“被动监听：系统定时同步”，DEC-20261026-04 定 Rust `notify`。W3-C1/C2 要求在 W2 active 增量执行器之上补被动发现与四类事件；`notify` 是矩阵允许但未登记的依赖，故先 DEC + LICENSES。起停需在 open/close 生命周期触发，而 kbcrate 不依赖 sync，最小改动是外壳命令层。
+
+**影响**：
+- [x] C：`crates/sync/Cargo.toml`（+notify 8.2.0）、`src/watcher.rs`（分类/去抖/监听任务/周期 tick + 单测）、`src/service.rs`（start/stop/set_interval、passive 入队、Watch 触发、周期任务）、`src/worker.rs`（终态帧顺序/注释）、`src/lib.rs` 文档、`README.md`；`Cargo.lock`
+- [x] C：`apps/desktop/src-tauri/src/commands/kb.rs`（kb_open/switch/close/delete 接 sync.start/stop，best-effort）
+- [x] C：`LICENSES/THIRD-PARTY.md` 登记 notify 8.2.0（CC0-1.0）及 lock 级传递依赖
+- [x] C：`crates/sync/tests/` 补 watcher 集成（真实 notify：create/modify/delete/move、start/stop 幂等、重复事件幂等、失败后重扫恢复、缓存命中）与去抖/分类单测
+- [ ] A：确认 notify 8.2.0 依赖与 license 行；知悉 `commands/kb.rs` 的起停接线（如希望挪进 kb::service 可后续重构，行为不变）
+- [ ] D：无需改前端；状态栏会因新任务收到 `watch` 任务产生的 `sync://progress`（已有 `phase==="done"` 判定可直接用）
+
+**回滚**：删除 `crates/sync` 的 `notify` 依赖与 `watcher.rs`、`start/stop/set_interval` 回退 W2 语义、撤回 `commands/kb.rs` 的 start/stop 调用；无 schema/契约/生成物变更。
+
+---
 
 ### DEC-20261220-50 W3-B1 接线：外壳适配 `SecretProvider` 注入 `LlmGateway` + `AppSettings.llm` 动态配置
 

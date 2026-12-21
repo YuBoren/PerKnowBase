@@ -98,7 +98,7 @@ pub(crate) fn persist_task(repo: &SqliteKbRepo, task: &SyncTask, create: bool) {
     }
 }
 
-/// 手动触发的任务：按 `scope` 对账。
+/// 按 `scope` 对账的任务（`manual` 手动触发与 `watch` 周期兜底共用）。
 pub(crate) async fn run_manual_task(shared: Arc<Shared>, handle: KbHandle, mut task: SyncTask) {
     task.status = SyncTaskStatus::Running;
     task.started_at = Some(now_rfc3339_ms());
@@ -125,7 +125,7 @@ async fn ensure_index(shared: &Arc<Shared>, handle: &KbHandle) -> AppResult<()> 
     shared.index.ensure_collection(&handle.kb_id, &cfg).await
 }
 
-/// active 事件批次任务：逐条事件按路由处理。
+/// 事件批次任务（active/passive）：逐条事件按路由处理（W3 起 passive 与 active 同一执行器）。
 pub(crate) async fn run_event_task(
     shared: Arc<Shared>,
     mut task: SyncTask,
@@ -194,8 +194,9 @@ fn finalize(
         let _ = handle.repo.stats_refresh();
     }
     persist_task(handle.repo.as_ref(), &task, false);
-    progress.report("done", task.done, task.total, None, true);
+    // 先释放运行占位并更新快照，再发终态帧：订阅方收到 done 后立刻查 sync_status 不会还看到本任务 running。
     record_finish(shared, &handle.kb_id, success_at, last_error);
+    progress.report("done", task.done, task.total, None, true);
     maybe_start_next(shared, &handle.kb_id);
 }
 
@@ -205,8 +206,8 @@ fn abort_task(shared: &Arc<Shared>, mut task: SyncTask, error: &AppError) {
     record_failure(&mut task, "", error);
     task.finished_at = Some(now_rfc3339_ms());
     let mut progress = ProgressEmitter::new(shared.events.clone(), &task.kb_id, &task.task_id);
-    progress.report("done", task.done, task.total, None, true);
     record_finish(shared, &task.kb_id, None, Some(error.message.clone()));
+    progress.report("done", task.done, task.total, None, true);
     maybe_start_next(shared, &task.kb_id);
 }
 
