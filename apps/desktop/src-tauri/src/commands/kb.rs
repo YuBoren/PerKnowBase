@@ -100,6 +100,15 @@ pub async fn kb_merge(
     services.kb.merge(payload).await
 }
 
+/// 按当前设置重建索引（命令只带 kb_id；服务端据设置差异生成 RebuildPlan）。
+#[tauri::command]
+pub async fn kb_rebuild(
+    payload: KbIdPayload,
+    services: State<'_, Services>,
+) -> Result<OperationHandle, AppError> {
+    services.kb.rebuild_for_kb(&payload.kb_id).await
+}
+
 /// 取消长任务（幂等；未知/已完成返回 Ok）。
 #[tauri::command]
 pub async fn kb_cancel_op(

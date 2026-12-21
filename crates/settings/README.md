@@ -25,7 +25,7 @@
 | `get_app` / `update_app` | 已实现：缺行返回默认值；patch 字段级校验；写单行 |
 | `get_kb` / `update_kb` | 已实现：不要求库已打开；`settings` 缺行 → `KB_CORRUPTED` |
 | `requires_rebuild` | 按 `data-model.md` §4.4 的触发字段比对，返回 `plan`（`requires_confirm=true`），**不自动重建** |
-| `export_json` / `import_json` | 已实现：导入拒绝未知字段、不覆盖已存密钥 |
+| `export_json` / `import_json` | 已实现（W4-A3 补测）：导出脱敏不含密钥；导入拒绝未知字段（含手写 `api_key`）、`has_key` 以现有状态为准、坏 JSON → `SETTINGS_INVALID`、不覆盖已存密钥 |
 | `set_llm_secret` | 已实现：`SecretStore`（默认 `KeyringSecretStore`，系统凭据库）写入/清除；空串清除；只回写 `has_key` 位；不写日志/事件；`provider` 必须是 `LlmProvider` 字面值 |
 | `SecretProvider`（Rust-only） | 已实现：`get_llm_secret`/`has_llm_secret`；未配置 → `LLM_NOT_CONFIGURED`；供 B 的 `LlmGateway` 注入使用（0.1.5 / DEC-20261220-49） |
 

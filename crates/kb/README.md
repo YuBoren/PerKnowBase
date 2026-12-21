@@ -1,6 +1,6 @@
 # perknow-kb（L3）
 
-> owner：A　|　状态：Phase-1 / W3 已实现（W1 建库/入库 + W2 导入导出 + W3 融合初版）　|　契约：见下
+> owner：A　|　状态：Phase-1 / W4 已实现（W1 建库/入库 + W2 导入导出 + W3 融合初版）　|　契约：见下
 
 ## 职责
 
@@ -27,16 +27,16 @@
 | `open` | 已实现：校验 `KB_SCHEMA_TOO_NEW`/`KB_CORRUPTED`、更新 `last_opened_at`、发 `kb://changed(meta)` |
 | `close` / `switch` | 已实现：关闭幂等；切换失败恢复旧库 |
 | `delete` | 已实现：后台删目录 + 注册表，结束发 `kb://op-done`；`keep_export=true` 在 W3 |
-| `export` | 已实现（W2 骨架）：导出当前打开库 → `manifest.json` + `checksums.sha256` + `kb/kb.sqlite3` + `kb/files/**`（`include_cache` 可含缓存）；暂不打包索引（DEC-20261213-37） |
-| `import` | 已实现（W2 骨架）：§2.12 校验顺序 → 解压到 `.import-tmp` → 重写主键/root_dir → 注册 → 重建 BM25 |
+| `export` | 已实现：导出当前打开库 → `manifest.json` + `checksums.sha256` + `kb/kb.sqlite3` + `kb/files/**`（`include_cache` 可含缓存）+ `kb/index/**` 索引快照（`include_index=true` 且 `IndexService::snapshot` 成功；失败降级为不含索引并带 `index_warning`） |
+| `import` | 已实现：§2.12 校验顺序 → 解压到 `.import-tmp` → 重写主键/root_dir → 注册 → 有索引快照则 `IndexService::restore(new_kb_id)`，失败/无快照先标 `stale` 再整库重建 BM25 |
 | `cancel` | 已实现：在途任务发 `kb://op-progress`，取消触发 `CANCELLED` 并清理半成品 |
 | `merge` | 已实现（W3-A1 初版，`merge.rs`）：`copy`/`move`；冲突 `skip`/`overwrite`/`rename`；`merge_op`+`merge_journal`；失败/取消逆序回滚；`move` 提交后删源库（DEC-20261220-48） |
-| `rebuild` | 未实现（W3/W4，返回 `INTERNAL`；`rebuild_state` 存储已可写） |
+| `rebuild` | 已实现（W4-A2 初版，`rebuild.rs`）：`ClearCache` → 按旧 chunk id 删索引项 → `reset_files` → `ingest_files`（当前设置）→ `Verify`；每步写 `rebuild_state`，成功清行；`rebuild_for_kb(kb_id)` 供 `kb_rebuild {kb_id}` 生成计划（DEC-20261221-55） |
 
 **入库**：`ingest.rs` 写 `file_node` → 调 C 的 `DocumentParser`/`Chunker` → 交 B 的 `IndexService` 建 BM25；单文件失败写 `file_node.error` 并计入 `partial_failed`。向量通道随 W2-B4 接入。
 **导入导出**：`archive.rs`；导出前对 WAL 做 `checkpoint(TRUNCATE)`，导入成功后清空旧 `file_node/chunk` 再重建索引。
 **融合/覆盖入库**：`ingest_paths` 只处理指定 rel_path；同一 rel_path 再入库会替换旧节点、旧块与旧索引项。
-**未做**：`locks/kb.lock` 文件锁（需要 flock 能力，见 STATUS §5）；`exclude_globs`（随解析管线）；导出索引快照（W3-A3，等 B 的 `IndexService::snapshot/restore`，当前仍是返回 `not_implemented` 的占位）。
+**未做**：`locks/kb.lock` 文件锁；`exclude_globs`；重建按步骤断点续跑（初版=幂等重跑整库）；嵌入维度变化时的 Qdrant collection 重建（`recreate_collection` 不在 `IndexService` trait 内，见 DEC-20261221-55）。
 
 ## 测试
 

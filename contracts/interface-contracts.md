@@ -1,6 +1,6 @@
 # 接口契约（interface-contracts）
 
-> 版本：`contract_version = 0.1.5`　|　状态：**已冻结（2026-12-20，W3 增量）**　|　owner：A（sidecar 段 C，检索/索引段 B）
+> 版本：`contract_version = 0.1.6`　|　状态：**已冻结（2026-12-21，W4 增量）**　|　owner：A（sidecar 段 C，检索/索引段 B）
 > 本文件规定：模块间 Rust 接口、前端↔后端命令与事件、Rust↔Python sidecar 协议、错误码与关键时序。
 > 字段级定义在 `data-model.md`；分层与禁令在 `architecture-boundaries.md`。**本文件与 `data-model.md` 冲突时，以 `data-model.md` 的字段定义为准，并立即提 PR 修正本文件。**
 

@@ -70,8 +70,10 @@
 
 | 编号 | 标题 | 状态 | 影响 | 契约版本 |
 |---|---|---|---|---|
-| DEC-20261221-53 | W4-B2 图片向量化 + `SearchFilters` 全链路：多语种 CLIP（512 维 `image` 命名向量）+ 引入 `image` 0.25；`ImageRef`/`Embedder` 增图片字段与方法（契约 0.1.6 候选） | Proposed | B、C、A、D、CI | 0.1.6（待 A 落版本号） |
-| DEC-20261221-52 | W4-B1 `IndexService::snapshot/restore`：Tantivy + Qdrant 组合快照（`kb/index/{tantivy,qdrant.snapshot}`）+ 导入 rekey | Proposed | B、A、C | 0.1.5（实现，无外部字段变化） |
+| DEC-20261221-55 | W4-A2 `kb_rebuild` 初版编排：整库重建 + `rebuild_state` 断点 + 设置快照对齐 | Accepted | A、B、C、D | 0.1.6（实现） |
+| DEC-20261221-54 | W4-A1 导出/导入接入索引快照：`kb/index/**`、`manifest.index.tantivy`、恢复失败回退整库重建 | Accepted | A、B、C | 0.1.6（实现） |
+| DEC-20261221-53 | W4-B2 图片向量化 + `SearchFilters` 全链路：多语种 CLIP（512 维 `image` 命名向量）+ 引入 `image` 0.25；`ImageRef`/`Embedder` 增图片字段与方法（契约 0.1.6 候选） | Accepted | B、C、A、D、CI | 0.1.6（待 A 落版本号） |
+| DEC-20261221-52 | W4-B1 `IndexService::snapshot/restore`：Tantivy + Qdrant 组合快照（`kb/index/{tantivy,qdrant.snapshot}`）+ 导入 rekey | Accepted | B、A、C | 0.1.5（实现，无外部字段变化） |
 | DEC-20261221-51 | W3-C 自动监听：引入 `notify` 8.2.0（BAN-20）+ 被动事件去抖/周期兜底 + 外壳起停接线 | Accepted | C、A、D | 0.1.5 |
 | DEC-20261220-50 | W3-B1 接线：外壳适配 `SecretProvider` 注入 `LlmGateway` + `AppSettings.llm` 动态配置（env 仅作开发兜底） | Accepted | B、A、D | 0.1.5 |
 | DEC-20261220-49 | 契约 0.1.5：密钥只读端口 `SecretProvider` 与 `settings_set_llm_secret` 语义 | Accepted | A、B、D | 0.1.5 |
@@ -133,10 +135,45 @@
 ## 4. 决策详情（最新在上）
 
 
+### DEC-20261221-55 W4-A2 `kb_rebuild` 初版编排：整库重建 + `rebuild_state` 断点 + 设置快照对齐
+
+- 日期：2026-12-21　决策者：A　状态：Accepted　契约版本：0.1.6（实现，无新字段）
+- 影响：A（`crates/kb/src/rebuild.rs`、`kb_rebuild` 命令、storage 助手）、B（索引按 chunk id 删除复用 `IndexService::delete`）、C（重建期间同步应被 `KB_BUSY` 挡住）　通知：@B @C @D　确认：W4-A2 已列入看板，48h 无异议视为同意　关联：DEC-20261220-48、`interface-contracts.md` §3.1/§4/§7.4、`data-model.md` §5.5
+
+**决策**：
+- `KnowledgeBaseService::rebuild(plan)` 在后台线程执行：`ClearCache`（删 `<kb>/cache`）→ 按旧 `chunk_id` 调 `IndexService::delete` 清索引项 → `repo.reset_files()` → `ingest_files` 用**当前设置**整库重新解析/分块/嵌入/索引 → `Verify`（`stats_refresh` + `metadata.settings_snapshot` 对齐 + `vector_model`/`vector_dim` 同步）。
+- 每步写 `rebuild_state`（`rebuild_state_put`）；成功 `rebuild_state_clear`，失败/取消保留断点。初版“续跑”= 重跑整库重建（幂等）；按步骤断点续跑留 W5。
+- 命令 `kb_rebuild {kb_id}` 的 payload 只有 `kb_id`：服务新增 inherent `rebuild_for_kb(kb_id)`，用 `perknow_settings::patch::collect_rebuild_reasons(meta.settings_snapshot, settings)` 生成 `RebuildPlan`（reason 按差异字段归类，steps 固定六步）再调 trait `rebuild(plan)`。`rebuild(plan)` 直接调用时使用 plan.op_id。
+- 重建前若该库在当前进程打开，先关闭（同 delete/merge）；期间注册表状态 `busy`、`in_flight_op` 可见；结束恢复。索引旧项删除失败只记 `warnings`（元数据库是权威，未知 chunk 命中会被检索层丢弃），有 warning 时 op-done 为 `partial_failed`。
+- 冲突/回滚边界补测（W4-A2 判据）：merge 新增 `skip`/`overwrite` 策略测试与“取消后目标不变”测试；`overwrite` 备份恢复路径已由 W3 的失败回滚测试覆盖。
+**理由**：设置变更（chunk/embedding/parse）后必须让元数据、索引、`settings_snapshot` 一起回到一致状态；复用 `ingest_files` 与 `IndexService::delete` 不扩 trait。
+**影响**：
+- [x] A：`crates/kb/src/rebuild.rs`、`service.rs`（`rebuild`、`rebuild_for_kb`）、`storage`（`all_chunk_ids`/`rebuild_state_clear`/`rebuild_state_get`/`meta_update_settings_snapshot`）、桌面 `kb_rebuild` 注册（`table.rs` → Implemented）、单测 `rebuild_for_kb_rebuilds_index_and_aligns_snapshot`。
+- [ ] B（W5）：嵌入维度变化时 Qdrant collection 需重建（`IndexStore::recreate_collection` 未进 trait；当前 rebuild 假定维度不变，维度变更会由 `ensure_collection` 报 `INDEX_VERSION_MISMATCH`）。
+- [ ] C：重建期间被动 watcher 事件应被 `busy` 拒绝/排队（沿用 W2 `KB_BUSY`）。
+**回滚**：把 `rebuild` 恢复为返回 `INTERNAL` 并移除 `kb_rebuild` 注册即可；`rebuild_state` 表与存储方法保留。
+
+### DEC-20261221-54 W4-A1 导出/导入接入索引快照：`kb/index/**`、`manifest.index.tantivy`、恢复失败回退整库重建
+
+- 日期：2026-12-21　决策者：A　状态：Accepted　契约版本：0.1.6（实现，字段已在 0.1.5 存在）
+- 影响：A（`crates/kb/src/archive.rs`、`service.rs`）、B（`IndexService::snapshot/restore`，DEC-20261221-52）　通知：@B @C @D　确认：DEC-20261221-52 已由 A 确认；48h 无异议视为同意　关联：DEC-20261221-52、DEC-20261213-37、`data-model.md` §2.12/§6
+
+**决策**：
+- 导出（`include_index=true` 默认）：对当前打开库调 `IndexService::snapshot(kb_id, <storage_root>/.export-tmp/<op_id>)`；成功后 `archive::export_kb` 把快照目录打进 `kb/index/**`（`tantivy/**` + 可选 `qdrant.snapshot`），`manifest.index.tantivy=true`；op-done result 增 `index_included`。
+- **快照失败不阻断导出**：`snapshot` 报错（如 Qdrant 未就绪）时清理临时目录、按“不含索引”导出（`tantivy=false`），result 带 `index_warning`；导入时按无快照路径重建。
+- 导入：`manifest.index.tantivy=true` 时校验必须存在 `kb/index/tantivy/meta.json`（否则 `EXPORT_INVALID`）；解压/重命名后先 `IndexService::restore(new_kb_id, <kb根>/index)`（索引层负责 kb_id rekey）。成功则**不** reset 元数据、不重建索引，保留快照里的 file/chunk 行与统计。
+- `restore` 失败（或未装配索引管线）：先把文件节点标 `index_status=stale`（`mark_index_stale`），再 `reset_files()` + `ingest_files` 整库重建（等价于 W2 无快照路径）；result 带 `index_restored=false`、`rebuilt=true` 与 `index_restore_error`。
+- 无快照（`tantivy=false`）包：保持 W2 行为（reset + 重建）。
+**理由**：导出/导入是跨进程的“可回导”契约；快照带来的是可选的加速/保真，不能让 Qdrant 暂时不可用把导出也堵死。恢复失败必须收敛到可检索的整库重建。
+**影响**：
+- [x] A：`archive.rs`（`export_kb(..., index_snapshot: Option<&Path>, ...)`、`ExportOutcome.index_included`、导入校验索引目录）；`service.rs` 导出/导入 worker；`storage.mark_index_stale`；测试 `export_import_restores_index_snapshot`（导出 zip 含 `kb/index/tantivy/meta.json`、manifest.true、导入后对新 kb 检索有命中）。
+- [ ] W5：Qdrant 快照体积/耗时（约 386–430MB）与 `.export-tmp` 磁盘峰值在性能验收中验证。
+**回滚**：`include_index=false` 或让 `export_kb` 固定不传快照即可回退 W2 行为；导入的 restore 失败已自动回退重建。
+
 ### DEC-20261221-53 W4-B2 图片向量化 + `SearchFilters` 全链路（多语种 CLIP 512 维 + image 依赖）
 
-- 日期：2026-12-21　决策者：B　状态：Proposed　契约版本：0.1.6 候选（待 A 在 W4-X1 落版本号）
-- 影响：B（`crates/pipeline`、`crates/index`、`crates/search`、`apps/desktop`、`crates/contracts`）、C（解析图片块/缓存资产）、A（契约/许可/集合重建）、D（图片结果 UI）、CI（依赖/模型分发）　通知：@A @C @D　确认：待 A/C 确认　关联：W4-B2、W4-X1、FR-04/F-11、DEC-20261219-48、BAN-20
+- 日期：2026-12-21　决策者：B　状态：Accepted　契约版本：**0.1.6**（W4-X1 落版）
+- 影响：B（`crates/pipeline`、`crates/index`、`crates/search`、`apps/desktop`、`crates/contracts`）、C（解析图片块/缓存资产）、A（契约/许可/集合重建）、D（图片结果 UI）、CI（依赖/模型分发）　通知：@A @C @D　确认：**A 2026-12-21 确认**（接受 `ImageRef`/`Embedder` 新方法/命名向量 `image` 进 0.1.6；`image` 依赖已登记 LICENSES）→ **W4-X1 落版**；C 待确认　关联：W4-B2、W4-X1、FR-04/F-11、DEC-20261219-48、BAN-20
 
 **决策**：
 ① **图片模型（真实多语种 CLIP，512 维共享空间）**：文本塔用 `sentence-transformers/clip-ViT-B-32-multilingual-v1`（Apache-2.0；ONNX 导出 `canavar/clip-ViT-B-32-multilingual-v1-ONNX`，`text_model.onnx` + `vocab.txt`，distilbert 多语种 WordPiece 复用 `BertWordPiece`）；视觉塔用 OpenAI CLIP ViT-B/32（MIT；`Xenova/clip-vit-base-patch32` 的 `vision_model_quantized.onnx`）。两者输出同一 512 维空间（L2 归一化），`IMAGE_MODEL_ID = multilingual-clip-vit-b32-int8`；模型文件不入库，由 `scripts/fetch-embedding-model.ps1` 下载到 `<app_data>/models/multilingual-clip-vit-b32/`（可用 `PKE_IMAGE_MODEL_DIR` 覆盖）。预处理按 CLIPFeatureExtractor（RGB、短边 224 双三次、中心裁剪 224、mean/std 归一化、CHW）。
@@ -150,7 +187,7 @@
 - [x] `crates/contracts/src/parse.rs`（`ImageRef`）、`crates/pipeline`（`onnx.rs`/`ports.rs`/`embedding.rs`/`chunker.rs`/`lib.rs`/`Cargo.toml`/`README.md`）、`crates/kb/src/ingest.rs`、`crates/index`（`qdrant.rs`/`bm25.rs`/`service.rs`/`README.md`）、`crates/search`（`service.rs`/`rebuild.rs`/`README.md`）
 - [x] `apps/desktop/src-tauri/src/{services.rs,commands/search.rs}`、`tests/e2e_local_it.rs`；`scripts/fetch-embedding-model.ps1`、`LICENSES/THIRD-PARTY.md`
 - [ ] C（W4-C1）：native 图片解析输出 `IMAGE` 块（`source_location=image`），抽取图走 `cache_path/assets`，并在 fixtures 回归通过
-- [ ] A（W4-X1）：契约 0.1.6 版本号与 CHANGELOG/TS 生成物落版；`kb_export/import` 接 W4-A1 快照
+- [x] A（W4-X1）：契约 0.1.6 版本号与 CHANGELOG/TS 生成物落版；`kb_export/import` 接 W4-A1 快照
 - [ ] D（W4-D3）：图片结果 `file_type=image`/`chunk_type=image` 展示与跳转
 - [ ] W5：图片模型（约 602 MiB）随安装包分发或保留下载脚本
 
@@ -160,8 +197,8 @@
 
 ### DEC-20261221-52 W4-B1 `IndexService::snapshot/restore`：Tantivy + Qdrant 组合快照
 
-- 日期：2026-12-21　决策者：B　状态：Proposed　契约版本：0.1.5（实现，无外部字段变化）
-- 影响：B（`crates/index`）、A（W4-A1 `archive.rs`）、C（同步/重建协调）　通知：@A @C　确认：待 A 确认快照布局　关联：W4-B1、W4-A1（承接 W3-A3）、DEC-20261213-37、`data-model.md` §6
+- 日期：2026-12-21　决策者：B　状态：Accepted　契约版本：0.1.6（随 W4-X1 落版；快照实现）
+- 影响：B（`crates/index`）、A（W4-A1 `archive.rs`）、C（同步/重建协调）　通知：@A @C　确认：**A 2026-12-21 确认**：W4-A1 已按该布局接入（`kb/index/tantivy/**` + `kb/index/qdrant.snapshot`，`restore` 失败回退整库重建并标 stale）；C 待确认　关联：W4-B1、W4-A1（承接 W3-A3）、DEC-20261213-37、`data-model.md` §6
 
 **决策**：
 ① **快照目录布局（`snapshot(kb_id, out)`，`out` 必须不存在或为空目录；非空 → `PATH_CONFLICT`）**：直接对齐 `data-model.md` §6 的 `kb/index/**`：
@@ -178,7 +215,7 @@
 
 **影响**：
 - [x] `crates/index/src/{qdrant.rs,bm25.rs,service.rs,README.md}`、`tests/snapshot_it.rs`
-- [ ] A（W4-A1）：`crates/kb/src/archive.rs` 打包/恢复 `kb/index/**`，`manifest.index.tantivy` 反映是否含快照；导入失败保留整库重建路径
+- [x] A（W4-A1）：`crates/kb/src/archive.rs` 打包/恢复 `kb/index/**`，`manifest.index.tantivy` 反映是否含快照；导入失败保留整库重建路径
 - [x] 备注：Qdrant collection 快照按 `on_disk=true` 页文件大小约 386–430MB（空/小库也占这么多，deflate 可压缩零页）；导出/导入耗时与磁盘峰值需在 W5 性能/打包验证
 
 **回滚**：撤掉 `snapshot/restore` 实现恢复占位（`EXPORT_INVALID`/`not_implemented`），A 退回 W2-A1 重建路径；`data-model.md` §6 布局不变。

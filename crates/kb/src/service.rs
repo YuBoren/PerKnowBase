@@ -18,7 +18,8 @@ use perknow_contracts::{
     AppError, AppResult, AppSettings, CreateKbRequest, ErrorCode, Event, ExportRequest,
     ImportKbRequest, KbChangeKind, KbChangedEvent, KbMetaRow, KbOpDoneEvent, KbOpProgressEvent,
     KbSettings, KbStats, KbStatus, KbSummary, KnowledgeBase, MergeRequest, MineruMode, OpKind,
-    OpStatus, OperationHandle, RebuildPlan, CONTRACT_VERSION, SCHEMA_VERSION,
+    OpStatus, OperationHandle, RebuildPlan, RebuildReason, RebuildStep, CONTRACT_VERSION,
+    SCHEMA_VERSION,
 };
 use perknow_core::{
     io_error, new_kb_id, new_op_id, now_ms, now_rfc3339_ms, to_rfc3339_ms, CancelToken, EventSink,
@@ -31,6 +32,7 @@ use perknow_storage::{AppRepo, MetadataRepo, SqliteKbRepo};
 use crate::archive::{export_kb, import_kb};
 use crate::ingest::ingest_files;
 use crate::merge::{run_merge, MergeDeps};
+use crate::rebuild::{run_rebuild, RebuildDeps};
 
 /// 知识库服务端口（`contracts/interface-contracts.md` §3.1）。
 #[async_trait]
@@ -167,6 +169,61 @@ impl KbServiceImpl {
             }));
         }
         self
+    }
+
+    /// `kb_rebuild {kb_id}` 的入口：按“当前库级设置 vs `kb_meta.settings_snapshot`”的差异生成计划，
+    /// 再交给 `KnowledgeBaseService::rebuild(plan)`（契约 §4 的命令只带 kb_id）。
+    pub async fn rebuild_for_kb(&self, kb_id: &str) -> AppResult<OperationHandle> {
+        let summary = self.app.registry_get(kb_id)?.ok_or_else(|| {
+            AppError::new(ErrorCode::KbNotFound, "knowledge base is not registered")
+        })?;
+        let root = PathBuf::from(&summary.root_dir);
+        if !root.is_dir() {
+            return Err(AppError::new(
+                ErrorCode::KbNotFound,
+                "knowledge base directory is missing",
+            ));
+        }
+        let (meta, current) = {
+            let repo = SqliteKbRepo::open_existing(kb_id, &root.join("kb.sqlite3"))?;
+            let meta = repo
+                .kb_meta_get(kb_id)?
+                .ok_or_else(|| AppError::new(ErrorCode::KbCorrupted, "kb_meta row is missing"))?;
+            let current = repo.settings_get()?;
+            (meta, current)
+        };
+        let reasons_detail =
+            perknow_settings::patch::collect_rebuild_reasons(&meta.settings_snapshot, &current);
+        let reason = if reasons_detail.iter().any(|d| d.field.starts_with("chunk.")) {
+            RebuildReason::ChunkStrategy
+        } else if reasons_detail
+            .iter()
+            .any(|d| d.field.starts_with("embedding."))
+        {
+            RebuildReason::EmbeddingModel
+        } else if reasons_detail.iter().any(|d| d.field.starts_with("parse.")) {
+            RebuildReason::ParseMode
+        } else {
+            RebuildReason::Manual
+        };
+        let plan = RebuildPlan {
+            kb_id: kb_id.to_owned(),
+            op_id: new_op_id(),
+            reason,
+            reasons_detail,
+            steps: vec![
+                RebuildStep::ClearCache,
+                RebuildStep::Reparse,
+                RebuildStep::Rechunk,
+                RebuildStep::Reembed,
+                RebuildStep::Reindex,
+                RebuildStep::Verify,
+            ],
+            affected_files: summary.stats.files.min(u64::from(u32::MAX)) as u32,
+            eta_ms: None,
+            requires_confirm: true,
+        };
+        self.rebuild(plan).await
     }
 
     /// 当前打开的知识库（供检索/同步编排读取）。
@@ -637,13 +694,11 @@ impl KnowledgeBaseService for KbServiceImpl {
                 &progress,
             ) {
                 Ok(imported) => {
-                    // 导入库清空旧 file/chunk 行后重建索引（DEC-20261213-37）。
                     let prepared = (|| -> AppResult<KbMetaRow> {
                         let repo = SqliteKbRepo::open(
                             &imported.kb_id,
                             &imported.root_dir.join("kb.sqlite3"),
                         )?;
-                        repo.reset_files()?;
                         repo.kb_meta_get(&imported.kb_id)?.ok_or_else(|| {
                             AppError::new(ErrorCode::KbCorrupted, "imported kb_meta row is missing")
                         })
@@ -673,48 +728,114 @@ impl KnowledgeBaseService for KbServiceImpl {
                     let mut result = serde_json::json!({
                         "files": imported.files,
                         "bytes": imported.size_bytes,
+                        "index_restored": false,
+                        "rebuilt": false,
                     });
                     let mut cancelled = false;
-                    let ingest_progress = |done: u32, total: u32| {
-                        progress("indexing", done, total);
-                    };
-                    if let Some(deps) = ingest.as_ref() {
-                        progress("indexing", 0, 0);
-                        match tokio::runtime::Builder::new_current_thread()
-                            .enable_all()
-                            .build()
-                        {
-                            Ok(runtime) => match runtime.block_on(ingest_files(
-                                &imported.kb_id,
-                                &imported.root_dir,
-                                deps.parser.as_ref(),
-                                deps.chunker.as_ref(),
-                                deps.index.as_ref(),
-                                deps.embedder.as_deref(),
-                                &worker_cancel,
-                                &ingest_progress,
-                            )) {
-                                Ok(summary) => {
-                                    if summary.failed > 0 {
-                                        status = OpStatus::PartialFailed;
+
+                    // 1) W4-A1：包里有索引快照 → 交给 IndexService::restore（内部负责 kb_id rekey）。
+                    let mut restore_failed = false;
+                    if imported.has_index {
+                        if let Some(deps) = ingest.as_ref() {
+                            progress("restoring_index", 0, 0);
+                            match tokio::runtime::Builder::new_current_thread()
+                                .enable_all()
+                                .build()
+                            {
+                                Ok(runtime) => match runtime.block_on(
+                                    deps.index
+                                        .restore(&imported.kb_id, &imported.root_dir.join("index")),
+                                ) {
+                                    Ok(()) => {
+                                        result["index_restored"] = serde_json::json!(true);
                                     }
-                                    result["indexed"] = serde_json::json!(summary.indexed);
-                                    result["skipped"] = serde_json::json!(summary.skipped);
-                                    result["failed"] = serde_json::json!(summary.failed);
+                                    Err(error) => {
+                                        restore_failed = true;
+                                        result["index_restore_error"] = serde_json::json!(format!(
+                                            "{}: {}",
+                                            error.code.as_str(),
+                                            error.message
+                                        ));
+                                    }
+                                },
+                                Err(error) => {
+                                    restore_failed = true;
+                                    result["index_restore_error"] =
+                                        serde_json::json!(format!("runtime: {error}"));
                                 }
-                                Err(error) if error.code == ErrorCode::Cancelled => {
-                                    cancelled = true;
-                                    result["indexing_error"] = serde_json::json!(error.message);
-                                }
+                            }
+                        } else {
+                            restore_failed = true;
+                            result["index_restore_error"] =
+                                serde_json::json!("ingest pipeline is not assembled");
+                        }
+                    }
+
+                    // 2) 无快照 / 恢复失败 → 先标 stale，再清空旧 file/chunk 行并整库重建索引。
+                    let needs_rebuild = !imported.has_index || restore_failed;
+                    if needs_rebuild {
+                        if restore_failed {
+                            if let Ok(repo) = SqliteKbRepo::open(
+                                &imported.kb_id,
+                                &imported.root_dir.join("kb.sqlite3"),
+                            ) {
+                                let _ = repo.mark_index_stale();
+                            }
+                        }
+                        let reset = SqliteKbRepo::open(
+                            &imported.kb_id,
+                            &imported.root_dir.join("kb.sqlite3"),
+                        )
+                        .and_then(|repo| repo.reset_files());
+                        if let Err(error) = reset {
+                            finish(OpStatus::Failed, Some(result), Some(error));
+                            if let Ok(mut ops) = ops.lock() {
+                                ops.remove(&worker_handle.op_id);
+                            }
+                            return;
+                        }
+                        result["rebuilt"] = serde_json::json!(true);
+                        let ingest_progress = |done: u32, total: u32| {
+                            progress("indexing", done, total);
+                        };
+                        if let Some(deps) = ingest.as_ref() {
+                            progress("indexing", 0, 0);
+                            match tokio::runtime::Builder::new_current_thread()
+                                .enable_all()
+                                .build()
+                            {
+                                Ok(runtime) => match runtime.block_on(ingest_files(
+                                    &imported.kb_id,
+                                    &imported.root_dir,
+                                    deps.parser.as_ref(),
+                                    deps.chunker.as_ref(),
+                                    deps.index.as_ref(),
+                                    deps.embedder.as_deref(),
+                                    &worker_cancel,
+                                    &ingest_progress,
+                                )) {
+                                    Ok(summary) => {
+                                        if summary.failed > 0 {
+                                            status = OpStatus::PartialFailed;
+                                        }
+                                        result["indexed"] = serde_json::json!(summary.indexed);
+                                        result["skipped"] = serde_json::json!(summary.skipped);
+                                        result["failed"] = serde_json::json!(summary.failed);
+                                    }
+                                    Err(error) if error.code == ErrorCode::Cancelled => {
+                                        cancelled = true;
+                                        result["indexing_error"] = serde_json::json!(error.message);
+                                    }
+                                    Err(error) => {
+                                        status = OpStatus::PartialFailed;
+                                        result["indexing_error"] = serde_json::json!(error.message);
+                                    }
+                                },
                                 Err(error) => {
                                     status = OpStatus::PartialFailed;
-                                    result["indexing_error"] = serde_json::json!(error.message);
+                                    result["indexing_error"] =
+                                        serde_json::json!(format!("runtime: {error}"));
                                 }
-                            },
-                            Err(error) => {
-                                status = OpStatus::PartialFailed;
-                                result["indexing_error"] =
-                                    serde_json::json!(format!("runtime: {error}"));
                             }
                         }
                     }
@@ -726,7 +847,9 @@ impl KnowledgeBaseService for KbServiceImpl {
                             Some(AppError::cancelled()),
                         );
                     } else {
-                        let _ = refresh_registry(&app, &imported.kb_id, &imported.root_dir);
+                        if needs_rebuild {
+                            let _ = refresh_registry(&app, &imported.kb_id, &imported.root_dir);
+                        }
                         finish(status, Some(result), None);
                         events.emit(Event::kb_changed(&KbChangedEvent {
                             kb_id: imported.kb_id.clone(),
@@ -776,6 +899,8 @@ impl KnowledgeBaseService for KbServiceImpl {
         let app = self.app.clone();
         let events = self.events.clone();
         let ops = self.ops.clone();
+        let ingest = self.ingest.clone();
+        let storage_root = self.storage_root.clone();
 
         // 导出期间持“忙”：UI 显示进度，且该库的写操作会被 `KB_BUSY` 挡住（§6）。
         app.registry_set_status(&worker_handle.kb_id, KbStatus::Busy)?;
@@ -792,6 +917,42 @@ impl KnowledgeBaseService for KbServiceImpl {
                     message: None,
                 }));
             };
+            // W4-A1：导出索引快照到临时目录，再交给 archive 打进 kb/index/**。
+            // 快照失败不阻断导出：降级为「不含索引」，导入时整库重建（结果里带 index_warning）。
+            let mut snapshot_dir: Option<PathBuf> = None;
+            let mut index_warning: Option<String> = None;
+            if request.include_index {
+                if let Some(deps) = ingest.as_ref() {
+                    let dir = storage_root.join(".export-tmp").join(&worker_handle.op_id);
+                    let _ = std::fs::remove_dir_all(&dir);
+                    let snapshot = match std::fs::create_dir_all(&dir) {
+                        Err(error) => Err(perknow_core::io_error(
+                            "create export snapshot directory",
+                            &error,
+                        )),
+                        Ok(()) => match tokio::runtime::Builder::new_current_thread()
+                            .enable_all()
+                            .build()
+                        {
+                            Ok(runtime) => {
+                                runtime.block_on(deps.index.snapshot(&worker_handle.kb_id, &dir))
+                            }
+                            Err(error) => Err(AppError::new(
+                                ErrorCode::Internal,
+                                format!("export snapshot runtime: {error}"),
+                            )),
+                        },
+                    };
+                    match snapshot {
+                        Ok(()) => snapshot_dir = Some(dir),
+                        Err(error) => {
+                            let _ = std::fs::remove_dir_all(&dir);
+                            index_warning =
+                                Some(format!("{}: {}", error.code.as_str(), error.message));
+                        }
+                    }
+                }
+            }
             let outcome = (|| -> AppResult<crate::archive::ExportOutcome> {
                 let repo =
                     SqliteKbRepo::open_existing(&worker_handle.kb_id, &root.join("kb.sqlite3"))?;
@@ -800,10 +961,14 @@ impl KnowledgeBaseService for KbServiceImpl {
                     &root,
                     &repo,
                     &request,
+                    snapshot_dir.as_deref(),
                     &worker_cancel,
                     &progress,
                 )
             })();
+            if let Some(dir) = snapshot_dir.as_ref() {
+                let _ = std::fs::remove_dir_all(dir);
+            }
             let _ = app.registry_set_status(&worker_handle.kb_id, previous_status);
             match outcome {
                 Ok(outcome) => {
@@ -817,6 +982,8 @@ impl KnowledgeBaseService for KbServiceImpl {
                             "files": outcome.files,
                             "bytes": outcome.bytes,
                             "chunks": outcome.chunks,
+                            "index_included": outcome.index_included,
+                            "index_warning": index_warning,
                         })),
                         error: None,
                     }));
@@ -1018,8 +1185,159 @@ impl KnowledgeBaseService for KbServiceImpl {
         Ok(handle)
     }
 
-    async fn rebuild(&self, _plan: RebuildPlan) -> AppResult<OperationHandle> {
-        Err(pending("rebuild", "W3"))
+    async fn rebuild(&self, plan: RebuildPlan) -> AppResult<OperationHandle> {
+        let kb_id = plan.kb_id.clone();
+        if kb_id.trim().is_empty() {
+            return Err(AppError::new(
+                ErrorCode::SettingsInvalid,
+                "rebuild plan has an empty kb_id",
+            ));
+        }
+        let summary = self.app.registry_get(&kb_id)?.ok_or_else(|| {
+            AppError::new(ErrorCode::KbNotFound, "knowledge base is not registered")
+        })?;
+        let root = PathBuf::from(&summary.root_dir);
+        if !root.is_dir() {
+            return Err(AppError::new(
+                ErrorCode::KbNotFound,
+                "knowledge base directory is missing",
+            ));
+        }
+        if self.has_op_for(&kb_id) {
+            return Err(AppError::new(
+                ErrorCode::KbBusy,
+                "knowledge base has an operation in flight",
+            ));
+        }
+        let deps = self.ingest.clone().ok_or_else(|| {
+            AppError::new(
+                ErrorCode::ModelNotReady,
+                "rebuild requires the parse/embedding pipeline and models",
+            )
+        })?;
+        if self.current().map(|kb| kb.kb_id == kb_id).unwrap_or(false) {
+            let _ = self.take_opened();
+        }
+
+        let op_id = if plan.op_id.trim().is_empty() {
+            new_op_id()
+        } else {
+            plan.op_id.clone()
+        };
+        let worker_plan = RebuildPlan {
+            op_id: op_id.clone(),
+            ..plan
+        };
+        let handle = OperationHandle {
+            op_id,
+            kb_id: kb_id.clone(),
+            kind: OpKind::KbRebuild,
+            started_at: now_rfc3339_ms(),
+        };
+        let cancel = self.begin_op(&handle);
+        let worker_handle = handle.clone();
+        let worker_cancel = cancel.clone();
+        let app = self.app.clone();
+        let events = self.events.clone();
+        let ops = self.ops.clone();
+        let previous_status = summary.status;
+        let restore_status = if previous_status == KbStatus::Busy {
+            KbStatus::Ready
+        } else {
+            previous_status
+        };
+        app.registry_set_status(&kb_id, KbStatus::Busy)?;
+
+        let _ = std::thread::spawn(move || {
+            let progress = |phase: &str, done: u32, total: u32| {
+                events.emit(Event::kb_op_progress(&KbOpProgressEvent {
+                    op_id: worker_handle.op_id.clone(),
+                    kb_id: worker_handle.kb_id.clone(),
+                    kind: OpKind::KbRebuild,
+                    phase: phase.to_owned(),
+                    done,
+                    total,
+                    message: None,
+                }));
+            };
+            let outcome = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => {
+                    let rebuild_deps = RebuildDeps {
+                        parser: deps.parser.as_ref(),
+                        chunker: deps.chunker.as_ref(),
+                        index: deps.index.as_ref(),
+                        embedder: deps.embedder.as_deref(),
+                    };
+                    runtime.block_on(run_rebuild(
+                        &worker_plan,
+                        &root,
+                        &rebuild_deps,
+                        &worker_cancel,
+                        &progress,
+                    ))
+                }
+                Err(error) => Err(AppError::new(
+                    ErrorCode::Internal,
+                    format!("rebuild runtime: {error}"),
+                )),
+            };
+            let _ = app.registry_set_status(&kb_id, restore_status);
+            match outcome {
+                Ok(result) => {
+                    let _ = refresh_registry(&app, &kb_id, &root);
+                    let status = if result.failed > 0 || result.warnings > 0 {
+                        OpStatus::PartialFailed
+                    } else {
+                        OpStatus::Succeeded
+                    };
+                    events.emit(Event::kb_op_done(&KbOpDoneEvent {
+                        op_id: worker_handle.op_id.clone(),
+                        kb_id: worker_handle.kb_id.clone(),
+                        kind: OpKind::KbRebuild,
+                        status,
+                        result: Some(serde_json::json!({
+                            "files": result.files,
+                            "failed": result.failed,
+                            "skipped": result.skipped,
+                            "warnings": result.warnings,
+                        })),
+                        error: None,
+                    }));
+                    events.emit(Event::kb_changed(&KbChangedEvent {
+                        kb_id: worker_handle.kb_id.clone(),
+                        what: KbChangeKind::Index,
+                    }));
+                }
+                Err(error) if error.code == ErrorCode::Cancelled => {
+                    events.emit(Event::kb_op_done(&KbOpDoneEvent {
+                        op_id: worker_handle.op_id.clone(),
+                        kb_id: worker_handle.kb_id.clone(),
+                        kind: OpKind::KbRebuild,
+                        status: OpStatus::Cancelled,
+                        result: None,
+                        error: Some(error),
+                    }));
+                }
+                Err(error) => {
+                    events.emit(Event::kb_op_done(&KbOpDoneEvent {
+                        op_id: worker_handle.op_id.clone(),
+                        kb_id: worker_handle.kb_id.clone(),
+                        kind: OpKind::KbRebuild,
+                        status: OpStatus::Failed,
+                        result: None,
+                        error: Some(error),
+                    }));
+                }
+            }
+            if let Ok(mut ops) = ops.lock() {
+                ops.remove(&worker_handle.op_id);
+            }
+        });
+
+        Ok(handle)
     }
 
     async fn cancel(&self, op_id: &str) -> AppResult<()> {
@@ -1321,16 +1639,16 @@ fn knowledge_base_from(meta: &KbMetaRow, settings: &KbSettings, root: &Path) -> 
     }
 }
 
-fn pending(operation: &str, milestone: &str) -> AppError {
-    AppError::new(
-        ErrorCode::Internal,
-        format!("KnowledgeBaseService::{operation} lands in {milestone}"),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use async_trait::async_trait;
+    use perknow_contracts::{
+        Block, BlockType, Bm25Query, ExportManifest, FileKind, FileRef, ParseOptions,
+        ParsedDocument, ParserHealth, ParserInfo, SourceLocation,
+    };
+    use perknow_index::IndexStore;
+    use perknow_pipeline::RecursiveChunker;
     use perknow_settings::default_app_settings;
     use perknow_storage::SqliteAppRepo;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -1580,8 +1898,16 @@ mod tests {
         let cancel = CancelToken::new();
         let repo =
             SqliteKbRepo::open_existing("0199export", &root.join("kb.sqlite3")).expect("open kb");
-        let outcome = export_kb("0199export", &root, &repo, &request, &cancel, &|_, _, _| {})
-            .expect("export");
+        let outcome = export_kb(
+            "0199export",
+            &root,
+            &repo,
+            &request,
+            None,
+            &cancel,
+            &|_, _, _| {},
+        )
+        .expect("export");
         assert_eq!(outcome.files, 2, "kb.sqlite3 + a.md");
         drop(repo);
 
@@ -1612,6 +1938,320 @@ mod tests {
         );
         drop(repo);
 
+        let _ = std::fs::remove_dir_all(&storage_root);
+        let _ = std::fs::remove_dir_all(&source);
+    }
+
+    struct IndexTestParser;
+
+    #[async_trait]
+    impl DocumentParser for IndexTestParser {
+        async fn parse(
+            &self,
+            file: FileRef,
+            _opts: ParseOptions,
+            _cancel: CancelToken,
+        ) -> AppResult<ParsedDocument> {
+            Ok(ParsedDocument {
+                file_id: file.file_id,
+                rel_path: file.rel_path,
+                kind: file.kind,
+                parser: ParserInfo {
+                    name: "fake".to_owned(),
+                    version: "1".to_owned(),
+                    mode: "raw".to_owned(),
+                },
+                blocks: vec![Block {
+                    block_id: "b0".to_owned(),
+                    order: 0,
+                    block_type: BlockType::Text,
+                    text: Some("hello index snapshot body".to_owned()),
+                    source_location: SourceLocation::Text {
+                        line_start: 1,
+                        line_end: 1,
+                        col_start: 0,
+                        col_end: 0,
+                    },
+                    level: None,
+                    table: None,
+                    image: None,
+                    metadata: None,
+                }],
+                warnings: Vec::new(),
+                page_count: None,
+                cache_path: None,
+                parsed_at: now_rfc3339_ms(),
+                elapsed_ms: 0,
+            })
+        }
+
+        fn supports(&self, kind: FileKind, _ext: &str) -> bool {
+            kind == FileKind::Markdown
+        }
+
+        async fn health(&self) -> AppResult<ParserHealth> {
+            Err(AppError::new(
+                ErrorCode::ParserUnavailable,
+                "fake parser is not a process",
+            ))
+        }
+    }
+
+    async fn wait_for_op(service: &KbServiceImpl, kb_id: &str) {
+        for _ in 0..400 {
+            if !service.has_op_for(kb_id) {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        panic!("operation for {kb_id} did not finish in time");
+    }
+
+    /// W4-A1：导出带索引快照（kb/index/** + manifest.index.tantivy=true），导入为新库恢复索引后可检索。
+    #[tokio::test]
+    async fn export_import_restores_index_snapshot() {
+        let storage_root = temp_root("kb-idx-export");
+        let source = temp_root("kb-idx-export-src");
+        std::fs::write(source.join("note.md"), b"# hello\n\nindex snapshot body")
+            .expect("write source");
+        let app: std::sync::Arc<dyn AppRepo> = std::sync::Arc::new(
+            SqliteAppRepo::open(&storage_root.join("app.sqlite3")).expect("open app db"),
+        );
+        let app_settings = default_app_settings(&storage_root);
+        run_create(
+            &storage_root,
+            &app,
+            &app_settings,
+            "0199idx",
+            "索引导出",
+            &source,
+            None,
+            &CancelToken::new(),
+            &|_, _, _| {},
+        )
+        .expect("create knowledge base");
+        let root = storage_root.join("0199idx");
+        let tantivy_root = storage_root.join("tantivy-root");
+        let index: std::sync::Arc<dyn IndexService> =
+            std::sync::Arc::new(IndexStore::bm25_only(tantivy_root.clone()));
+        let ingest_summary = ingest_files(
+            "0199idx",
+            &root,
+            &IndexTestParser,
+            &RecursiveChunker,
+            index.as_ref(),
+            None,
+            &CancelToken::new(),
+            &|_, _| {},
+        )
+        .await
+        .expect("ingest");
+        assert_eq!(ingest_summary.indexed, 1);
+
+        let events: std::sync::Arc<dyn EventSink> =
+            std::sync::Arc::new(perknow_core::NoopEventSink);
+        let settings = std::sync::Arc::new(perknow_settings::SettingsServiceImpl::new(
+            app.clone(),
+            storage_root.clone(),
+            events.clone(),
+        ));
+        let service = KbServiceImpl::new(app.clone(), settings, events, storage_root.clone())
+            .with_ingest(
+                std::sync::Arc::new(IndexTestParser),
+                std::sync::Arc::new(RecursiveChunker),
+                index.clone(),
+            );
+        let _opened = service.open_kb("0199idx").expect("open kb");
+
+        let zip = storage_root.join(".exports").join("idx.zip");
+        service
+            .export(ExportRequest {
+                zip_path: zip.to_string_lossy().to_string(),
+                include_cache: false,
+                include_index: true,
+            })
+            .await
+            .expect("start export");
+        wait_for_op(&service, "0199idx").await;
+        assert!(zip.is_file(), "export zip missing");
+        assert!(
+            !storage_root.join(".export-tmp").join("leftover").exists(),
+            "snapshot temp dir must be cleaned"
+        );
+
+        let file = std::fs::File::open(&zip).expect("open zip");
+        let mut archive = zip::ZipArchive::new(file).expect("zip archive");
+        let names: Vec<String> = (0..archive.len())
+            .filter_map(|i| archive.by_index(i).ok().map(|e| e.name().to_owned()))
+            .collect();
+        assert!(
+            names
+                .iter()
+                .any(|name| name == "kb/index/tantivy/meta.json"),
+            "index snapshot missing from zip: {names:?}"
+        );
+        let mut manifest_text = String::new();
+        std::io::Read::read_to_string(
+            &mut archive.by_name("manifest.json").expect("manifest entry"),
+            &mut manifest_text,
+        )
+        .expect("read manifest");
+        let manifest: ExportManifest =
+            serde_json::from_str(&manifest_text).expect("parse manifest");
+        assert!(
+            manifest.index.tantivy,
+            "manifest.index.tantivy must be true"
+        );
+
+        let import_handle = service
+            .import(ImportKbRequest {
+                zip_path: zip.to_string_lossy().to_string(),
+                target_name: Some("导入索引库".to_owned()),
+                target_storage_root: None,
+            })
+            .await
+            .expect("start import");
+        let new_id = import_handle.kb_id.clone();
+        assert_ne!(new_id, "0199idx");
+        wait_for_op(&service, &new_id).await;
+        let new_kb = app
+            .registry_get(&new_id)
+            .expect("registry")
+            .expect("imported kb registered");
+        assert_eq!(new_kb.name, "导入索引库");
+
+        let probe = IndexStore::bm25_only(tantivy_root.clone());
+        let hits = probe
+            .search_bm25(
+                &new_id,
+                &Bm25Query {
+                    query: "snapshot".to_owned(),
+                    top_k: 5,
+                    filters: None,
+                },
+            )
+            .await
+            .expect("search imported index");
+        assert!(
+            !hits.is_empty(),
+            "restored index must return hits for new kb_id"
+        );
+
+        drop(probe);
+        drop(service);
+        drop(index);
+        let _ = std::fs::remove_dir_all(&storage_root);
+        let _ = std::fs::remove_dir_all(&source);
+    }
+
+    /// W4-A2：kb_rebuild 按当前设置整库重建；成功后清断点并把 settings_snapshot 对齐到当前设置。
+    #[tokio::test]
+    async fn rebuild_for_kb_rebuilds_index_and_aligns_snapshot() {
+        let storage_root = temp_root("kb-rebuild");
+        let source = temp_root("kb-rebuild-src");
+        std::fs::write(source.join("note.md"), b"# hello\n\nrebuild body").expect("write source");
+        let app: std::sync::Arc<dyn AppRepo> = std::sync::Arc::new(
+            SqliteAppRepo::open(&storage_root.join("app.sqlite3")).expect("open app db"),
+        );
+        let app_settings = default_app_settings(&storage_root);
+        run_create(
+            &storage_root,
+            &app,
+            &app_settings,
+            "0199rebuild",
+            "重建测试",
+            &source,
+            None,
+            &CancelToken::new(),
+            &|_, _, _| {},
+        )
+        .expect("create knowledge base");
+        let root = storage_root.join("0199rebuild");
+        let tantivy_root = storage_root.join("tantivy-rebuild");
+        let index: std::sync::Arc<dyn IndexService> =
+            std::sync::Arc::new(IndexStore::bm25_only(tantivy_root.clone()));
+        ingest_files(
+            "0199rebuild",
+            &root,
+            &IndexTestParser,
+            &RecursiveChunker,
+            index.as_ref(),
+            None,
+            &CancelToken::new(),
+            &|_, _| {},
+        )
+        .await
+        .expect("ingest");
+
+        // 改库级设置（触发 requires_rebuild 的字段），模拟“设置已改、待用户确认重建”。
+        let mut settings = {
+            let repo = SqliteKbRepo::open_existing("0199rebuild", &root.join("kb.sqlite3"))
+                .expect("open kb");
+            repo.settings_get().expect("settings")
+        };
+        settings.chunk.max_chars += 100;
+        {
+            let repo = SqliteKbRepo::open_existing("0199rebuild", &root.join("kb.sqlite3"))
+                .expect("open kb");
+            repo.settings_put(&settings).expect("put settings");
+        }
+
+        let events: std::sync::Arc<dyn EventSink> =
+            std::sync::Arc::new(perknow_core::NoopEventSink);
+        let svc_settings = std::sync::Arc::new(perknow_settings::SettingsServiceImpl::new(
+            app.clone(),
+            storage_root.clone(),
+            events.clone(),
+        ));
+        let service = KbServiceImpl::new(app.clone(), svc_settings, events, storage_root.clone())
+            .with_ingest(
+                std::sync::Arc::new(IndexTestParser),
+                std::sync::Arc::new(RecursiveChunker),
+                index.clone(),
+            );
+
+        service
+            .rebuild_for_kb("0199rebuild")
+            .await
+            .expect("start rebuild");
+        wait_for_op(&service, "0199rebuild").await;
+
+        let repo =
+            SqliteKbRepo::open_existing("0199rebuild", &root.join("kb.sqlite3")).expect("open kb");
+        let meta = repo
+            .kb_meta_get("0199rebuild")
+            .expect("meta")
+            .expect("meta row");
+        assert_eq!(
+            meta.settings_snapshot.chunk.max_chars,
+            settings.chunk.max_chars
+        );
+        assert_eq!(meta.stats_files, 1);
+        assert!(
+            repo.rebuild_state_get("0199rebuild")
+                .expect("state")
+                .is_none(),
+            "successful rebuild clears the checkpoint row"
+        );
+        drop(repo);
+
+        let probe = IndexStore::bm25_only(tantivy_root.clone());
+        let hits = probe
+            .search_bm25(
+                "0199rebuild",
+                &Bm25Query {
+                    query: "snapshot".to_owned(),
+                    top_k: 5,
+                    filters: None,
+                },
+            )
+            .await
+            .expect("search rebuilt");
+        assert!(!hits.is_empty(), "rebuilt index must be searchable");
+
+        drop(probe);
+        drop(service);
+        drop(index);
         let _ = std::fs::remove_dir_all(&storage_root);
         let _ = std::fs::remove_dir_all(&source);
     }

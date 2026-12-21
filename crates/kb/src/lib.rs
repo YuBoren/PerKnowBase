@@ -17,9 +17,11 @@
 mod archive;
 mod ingest;
 mod merge;
+mod rebuild;
 mod service;
 
 pub use archive::{export_kb, import_kb, ExportOutcome, ImportedKb};
 pub use ingest::{ingest_files, ingest_paths, IngestSummary};
 pub use merge::{run_merge, MergeDeps, MergeOutcome};
+pub use rebuild::{run_rebuild, RebuildDeps, RebuildOutcome};
 pub use service::{KbServiceImpl, KnowledgeBaseService};

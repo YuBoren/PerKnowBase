@@ -49,7 +49,7 @@ pub const COMMANDS: [CommandSpec; 40] = [
     spec("kb_export", Owner::A, Status::Implemented),
     spec("kb_import", Owner::A, Status::Implemented),
     spec("kb_merge", Owner::A, Status::Implemented),
-    spec("kb_rebuild", Owner::A, Status::Pending),
+    spec("kb_rebuild", Owner::A, Status::Implemented),
     spec("kb_cancel_op", Owner::A, Status::Implemented),
     spec("fs_list_children", Owner::C, Status::Implemented),
     spec("fs_add_files", Owner::C, Status::Implemented),

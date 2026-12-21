@@ -9,11 +9,11 @@
 | 项 | 值 |
 |---|---|
 | 阶段 | **Phase-1 / W4：多格式、历史与设置** |
-| 契约版本 | `0.1.5` 已冻结（2026-12-20，密钥只读端口 `SecretProvider`）；下一增量走 `0.1.6`，流程见 `contracts/README.md` §2/§3 |
+| 契约版本 | `0.1.6` 已冻结（2026-12-21，W4 增量：图片向量化/过滤/索引快照）；下一增量走 `0.1.7`，流程见 `contracts/README.md` §2/§3 |
 | 分支 | `ybr`（开发分支；`master` 稳定） |
-| 当前里程碑 | W4：多格式与图片、历史 UI、设置导入导出；索引快照与 W4-B 已就绪（等 A 接导出/导入） |
+| 当前里程碑 | W4：多格式与图片、历史 UI、设置导入导出；A 已接索引快照（W4-A1）、重建编排（W4-A2）、设置导入导出（W4-A3） |
 | 本地启动 | 普通模式用 `powershell -ExecutionPolicy Bypass -File scripts/run-desktop.ps1`；约定见 [`AGENTS.md`](AGENTS.md) §11，执行要点见 §6 |
-| 更新日期 | 2026-12-21 |
+| 更新日期 | 2026-12-21（ybr 已合并 origin/master 的 W4-B 与本地设置修复） |
 
 **2026-12-21 W4-B 已交付**：B 完成 `IndexService::snapshot/restore`（Tantivy + Qdrant 组合快照，`kb/index/{tantivy,qdrant.snapshot}`，DEC-20261221-52）与图片向量化 + `SearchFilters` 全链路（多语种 CLIP 512 维 `image` 命名向量、`image` 0.25、过滤下推/过采样，DEC-20261221-53）；真实模型 + Qdrant 的以文搜图与过滤集成测试、全工作区测试通过。W3（总结/测试 + 自动同步）已完成并收尾：A 完成 `kb_merge` 初版、keyring 系统凭据库密钥与 0.1.5 `SecretProvider`；B 完成 `LlmGateway`/`llm_probe`、`HistoryService` + `history_*`、真实引用总结与真实多语种语义嵌入（`distiluse-base-multilingual-cased-v2-int8` + WordPiece + 旧库 `rebuild_vectors`），并统一 `LlmProvider` 字面值为 `openai_compat`；C 完成 `notify` watcher、`start/stop`、四类被动事件去抖/周期兜底与缓存/进度收尾（DEC-20261221-51 Accepted）；D 完成三模式检索 UI、引用跳转与 LLM 设置面板。W3-A3（导出索引快照）因 B 的 `snapshot/restore` 尚未实现，顺延 W4-A1/W4-B1。
 
@@ -38,9 +38,9 @@
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W4-A1 | 导出/导入索引快照（承接 W3-A3） | 未开始 | **W4-B1 已交付，可开工**：导出调用 `snapshot(kb_id, <kb临时根>/index)` 打包 `kb/index/**`、`manifest.index.tantivy=true`；导入调用 `restore(new_kb_id, <kb根>/index)`（索引层负责 rekey），失败走整库重建 |
-| W4-A2 | `kb_merge` / `kb_rebuild` 编排完善 | 未开始 | 融合冲突/回滚边界补测；`RebuildPlan` 与重构编排贯通；先写 DEC（如需契约） |
-| W4-A3 | 设置导入导出（不含密钥） | 未开始 | 应用设置导出/导入（schema 校验、密钥不随文件导出），设置面板组件由 D 接入 |
+| W4-A1 | 导出/导入索引快照（承接 W3-A3） | 完成 | 导出调 `IndexService::snapshot` → 打包 `kb/index/**` + `manifest.index.tantivy=true`（快照失败降级为不含索引并带 `index_warning`）；导入 `restore(new_kb_id)` 成功则不重建，失败/无快照先标 `stale` 再整库重建；单测 `export_import_restores_index_snapshot`；DEC-20261221-54 |
+| W4-A2 | `kb_merge` / `kb_rebuild` 编排完善 | 完成 | `kb_rebuild {kb_id}` 注册 + `rebuild_for_kb` 生成 `RebuildPlan` + `rebuild.rs` 整库重建（ClearCache→删旧索引项→reset→ingest→Verify，写/清 `rebuild_state`，对齐 `settings_snapshot`）；merge 补 `skip`/`overwrite` 与取消测试；DEC-20261221-55 |
+| W4-A3 | 设置导入导出（不含密钥） | 完成 | `settings_export/import` 服务与命令（W1 起已有）：导出脱敏不含密钥、导入拒绝未知字段且 `has_key` 以现有状态为准、坏 JSON → `SETTINGS_INVALID`；补测 `export_import_roundtrip_never_carries_secret`；设置面板交互由 D（W4-D2）接入 |
 
 ### B — 检索与 AI
 
@@ -68,7 +68,7 @@
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W4-X1 | `0.1.6` 契约增量 | 未开始 | 先 DEC 再改契约/类型/生成物；按 W4 多格式/过滤/设置需求评估 |
+| W4-X1 | `0.1.6` 契约增量 | 完成 | 0.1.6 已冻结：`Embedder` 新方法、`ImageRef` 字段、`image` 命名向量、索引快照布局、`SearchFilters` 全链路、LLM u64 TS 数值修正；DEC-20261221-52/53 已由 A 确认；CHANGELOG/`version.rs`/`version.ts` 同步；`validate-contracts` 通过 |
 | W4-X2 | GitHub 分支保护勾选 `onnx` required check | 阻塞 | 承接 W3-X2；需仓库管理员人工确认（代码侧 CI 作业已存在） |
 
 **W4 联调顺序**：A1（B1 已就绪）；A3 ↔ D2；C1 ↔ D3（图片文件端到端需 C 先输出 IMAGE 块）；D1 独立并行。
@@ -84,9 +84,8 @@
 
 > 已实现或已形成约定的运行事项统一见 [`AGENTS.md`](AGENTS.md) §11，执行要点摘要见 §6。本节只保留真正未解决的阻塞。
 
-- **索引快照已就绪，等 A 接 `archive.rs`（W4-A1）**：B 已交付 `IndexService::snapshot/restore`（DEC-20261221-52）；导出接入后 `manifest.index.tantivy=true`，导入失败沿用整库重建。在此之前导出继续不含索引快照。
 - **图片解析端到端依赖 C（W4-C1）**：B 已完成图片嵌入/索引/以文搜图（CLIP 512 维 + Qdrant `image` 向量 + 过滤）；但 sidecar native 解析仍把 `image` 放在 `_DEFERRED_KINDS`，图片文件建库会标 `unsupported`，需 C 接入并输出 `IMAGE` 块（`source_location=image`）后才能从 UI 端到端建库搜图。
-- **契约 0.1.6 待 A 落版（W4-X1）**：W4-B2 已增 `ImageRef.chunk_id/content_hash`、`Embedder` 图片方法、Qdrant `image` 命名向量并在 `contracts/data-model.md`/`interface-contracts.md` 更新；`contract_version` 仍 0.1.5，需 A 在 W4-X1 统一升版并重生成 TS。
+- **索引快照的真 Qdrant 用例**：`crates/index/tests/snapshot_it.rs` 的 Qdrant 快照/覆盖恢复用例需 `PKE_QDRANT_BIN`，CI 默认 `[skip]`；W5 打包/性能阶段补实跑。
 - **sidecar round-trip 本机失败**：Windows 下 `cargo test -p perknow-pipeline --test sidecar_roundtrip` 仍失败（2026-12-21 复测：`parse failed: INTERNAL: sidecar 内部异常`；sidecar 直接调用同参数可成功）；CI Linux 该集成测试为必过项。需 C 复现并判断是缩短临时路径还是调整 sidecar 参数/工作目录传递；修复前本机以 CI 结果为准。
 - **GitHub 分支保护勾选 `onnx` required check**：需仓库管理员在 GitHub 分支保护中手动确认；Agent 无仓库设置权限（W4-X2）。
 

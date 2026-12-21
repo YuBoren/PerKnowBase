@@ -48,6 +48,8 @@ pub struct ExportOutcome {
     pub bytes: u64,
     /// 清单里的块数。
     pub chunks: u64,
+    /// 是否打包了索引快照（`kb/index/**`；`manifest.index.tantivy` 同值）。
+    pub index_included: bool,
 }
 
 /// 导入结果。
@@ -63,7 +65,7 @@ pub struct ImportedKb {
     pub files: u64,
     /// 解压出的字节数。
     pub size_bytes: u64,
-    /// 包内是否带索引（当前骨架恒为 `false`）。
+    /// 包内是否带索引快照（`manifest.index.tantivy`）。
     pub has_index: bool,
 }
 
@@ -80,6 +82,7 @@ pub fn export_kb(
     root: &Path,
     repo: &SqliteKbRepo,
     request: &ExportRequest,
+    index_snapshot: Option<&Path>,
     cancel: &CancelToken,
     progress: &dyn Fn(&str, u32, u32),
 ) -> AppResult<ExportOutcome> {
@@ -120,6 +123,10 @@ pub fn export_kb(
     collect_dir_payloads(&root.join("files"), "kb/files", &mut payloads)?;
     if request.include_cache {
         collect_dir_payloads(&root.join("cache"), "kb/cache", &mut payloads)?;
+    }
+    // 索引快照（W4-A1）：调用方用 IndexService::snapshot 产出到临时目录，内容按 §6 布局打进 kb/index/**。
+    if let Some(snapshot_dir) = index_snapshot {
+        collect_dir_payloads(snapshot_dir, "kb/index", &mut payloads)?;
     }
     let total = payloads.len() as u32;
 
@@ -168,7 +175,7 @@ pub fn export_kb(
             vector_model: meta.vector_model.clone(),
             dim: meta.vector_dim,
             index_version: meta.index_version,
-            tantivy: false,
+            tantivy: index_snapshot.is_some(),
         },
         counts: ManifestCounts {
             files: files.len() as u64,
@@ -242,6 +249,7 @@ pub fn export_kb(
             files: payloads.len() as u64,
             bytes: packed_bytes,
             chunks: manifest.counts.chunks,
+            index_included: index_snapshot.is_some(),
         })
     })();
     // 契约 §3.1：取消/失败后清理临时产物（不留半成品 zip）。
@@ -474,6 +482,12 @@ fn extract_and_verify(
         return Err(AppError::new(
             ErrorCode::ExportInvalid,
             "export zip has no kb/kb.sqlite3",
+        ));
+    }
+    if manifest.index.tantivy && !extracted.contains_key("kb/index/tantivy/meta.json") {
+        return Err(AppError::new(
+            ErrorCode::ExportInvalid,
+            "manifest.index.tantivy=true but kb/index/tantivy is missing",
         ));
     }
 
