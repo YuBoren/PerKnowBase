@@ -91,7 +91,7 @@ W2（BM25+向量+RRF 混合检索、手动增量同步、文件系统命令、�
 
 - **语义模型分发（W3 运行前置）**：W3-B5 起桌面端启动必须提供真实语义模型与 ORT 动态库（不再回退 Hashing）：先运行 `scripts/fetch-embedding-model.ps1`（或设 `PKE_EMBED_MODEL_DIR`）并设 `ORT_DYLIB_PATH`；模型 135 MB 不入库，W5 打包需随安装包分发或保留脚本。CI 的 `onnx` 作业只跑占位推理，真实语义模型测试在缺少 `PKE_EMBED_MODEL_DIR` 时 `[skip]`。
 - **W3-A1/A2 已完成**：融合初版与系统凭据库密钥；`W3-A3` 等 B 的索引快照实现，`W3-X2` 等管理员勾选 required check（见 §3 状态）。
-- **本机 `cargo test` 观察（待 C 确认）**：`crates/sync/tests/sync_service.rs::manual_sync_is_incremental_and_skips_unchanged_files` 断言根子节点顺序为 `["b.txt","notes"]`，而契约 0.1.3 的 `file_children` 目录优先返回 `["notes","b.txt"]`；2026-12-20 复跑失败，与 A 的 W3 改动无关，请 C 更新断言（若 CI 同样失败以此为准）。
+- **W3 sync 测试修复（已完成，2026-12-21）**：`crates/sync/tests/sync_service.rs` 目录优先断言过时已改（根子节点顺序 `["notes","b.txt"]`）；并修复 `worker.rs` 并发下 Tantivy `commit` 瞬时失败的竞态——`index_write_with_retry` 对 retryable 的 `INDEX_UNAVAILABLE` 重试 3 次（50ms 退避），`cargo test --workspace` 全绿。
 - **sidecar round-trip 本机失败**：Windows 长临时路径下 `cargo test -p perknow-pipeline --test sidecar_roundtrip` 仍失败（2026-12-19 复测：`parse failed: INTERNAL: sidecar 内部异常`；sidecar 直接调用同参数可成功）；CI Linux 该集成测试为必过项。需 C 复现并判断是缩短临时路径还是调整 sidecar 参数/工作目录传递；修复前本机以 CI 结果为准。
 - **`LlmProvider` 字面值不一致（待 A 确认）**：`crates/contracts/llm.rs` 的 `LlmProvider::OpenAiCompat` 经 `serde(rename_all="snake_case")` 序列化为 `open_ai_compat`（TS 生成类型同），但 `crates/settings/secrets.rs::validate_provider` 与 `crates/llm::provider_slug` 用 `openai_compat`（契约文档 §3.2 亦写 `openai_compat`）。D3 前端已在 `apps/ui/src/features/settings/llm-provider.ts` 做映射（`open_ai_compat`→`openai_compat`）绕过；请 A 统一为同一侧（改枚举变体名或 `validate_provider`/`provider_slug`），否则 `settings_update_app`（cfg.provider）与 `settings_set_llm_secret`（密钥键）会落到不同 provider，导致密钥取不到。
 

@@ -561,6 +561,33 @@ fn mark_index_stale(repo: &SqliteKbRepo, node: &mut FileNode, error: &AppError) 
     Ok(())
 }
 
+/// 索引写操作（`delete`/`upsert`）在并发下可能因 Tantivy 锁/IO 抖动瞬时失败
+/// （`INDEX_UNAVAILABLE`，retryable）。两者契约均幂等，这里对 retryable 错误做有限次重试，
+/// 避免把瞬时抖动误判成 `Stale`（W3 竞态修复）。
+const INDEX_WRITE_RETRIES: u32 = 3;
+const INDEX_WRITE_RETRY_DELAY: Duration = Duration::from_millis(50);
+
+async fn index_write_with_retry<F, Fut>(mut op: F) -> AppResult<()>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = AppResult<()>>,
+{
+    let mut last_error: Option<AppError> = None;
+    for _ in 0..INDEX_WRITE_RETRIES {
+        match op().await {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                if !error.retryable {
+                    return Err(error);
+                }
+                last_error = Some(error);
+                tokio::time::sleep(INDEX_WRITE_RETRY_DELAY).await;
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| internal_error("index write retries exhausted")))
+}
+
 /// 处理一个磁盘文件：no-op（hash 未变且已入库）→ 直接返回 `false`；
 /// 否则 parse（缓存命中不启 sidecar）→ chunk → embed → 先删旧点再 upsert → 写块/节点/哈希。
 async fn process_file(shared: &Arc<Shared>, handle: &KbHandle, rel_path: &str) -> AppResult<bool> {
@@ -731,7 +758,9 @@ async fn process_file(shared: &Arc<Shared>, handle: &KbHandle, rel_path: &str) -
 
     // modify：先删旧 point（chunk_id 每次重解析都会变），再 upsert 新 point（Tantivy 同 id 覆盖写）。
     if !old_chunk_ids.is_empty() {
-        if let Err(error) = shared.index.delete(kb_id, &old_chunk_ids).await {
+        if let Err(error) =
+            index_write_with_retry(|| shared.index.delete(kb_id, &old_chunk_ids)).await
+        {
             mark_index_stale(repo, &mut node, &error)?;
             return Err(error);
         }
@@ -755,7 +784,7 @@ async fn process_file(shared: &Arc<Shared>, handle: &KbHandle, rel_path: &str) -
         })
         .collect();
     if !items.is_empty() {
-        if let Err(error) = shared.index.upsert(kb_id, &items).await {
+        if let Err(error) = index_write_with_retry(|| shared.index.upsert(kb_id, &items)).await {
             mark_index_stale(repo, &mut node, &error)?;
             return Err(error);
         }
