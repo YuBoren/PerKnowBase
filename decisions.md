@@ -1,7 +1,7 @@
 # 决策日志（decisions.md）
 
 > **作用**：异步、版本化的上下文沉淀。会影响对方模块的决定，先写这里，再改契约，再改代码；聊天里的结论不算数。
-> **日志版本**：`v1.12`　|　**基线**：`contract_version = 0.1.4`　|　**最近更新**：2026-12-19
+> **日志版本**：`v1.13`　|　**基线**：`contract_version = 0.1.5`　|　**最近更新**：2026-12-21
 > **追加式**：条目只允许改 `状态` 与追加 `后续` 行，不删除、不改写既成事实。历史版本由 git 提供。
 > 阅读方式：先看 §3 索引，找与自己模块相关的 `Accepted` 条目，按“影响”执行。
 
@@ -70,14 +70,14 @@
 
 | 编号 | 标题 | 状态 | 影响 | 契约版本 |
 |---|---|---|---|---|
-| DEC-20261221-51 | W3-C 自动监听：引入 `notify` 8.2.0（BAN-20）+ 被动事件去抖/周期兜底 + 外壳起停接线 | Proposed | C、A、D | 0.1.5 |
+| DEC-20261221-51 | W3-C 自动监听：引入 `notify` 8.2.0（BAN-20）+ 被动事件去抖/周期兜底 + 外壳起停接线 | Accepted | C、A、D | 0.1.5 |
 | DEC-20261220-50 | W3-B1 接线：外壳适配 `SecretProvider` 注入 `LlmGateway` + `AppSettings.llm` 动态配置（env 仅作开发兜底） | Accepted | B、A、D | 0.1.5 |
 | DEC-20261220-49 | 契约 0.1.5：密钥只读端口 `SecretProvider` 与 `settings_set_llm_secret` 语义 | Accepted | A、B、D | 0.1.5 |
 | DEC-20261220-48 | `kb_merge` 初版：复制/移动 + merge_op/merge_journal + 失败回滚 | Accepted | A、B、C、D | 0.1.2（实现，无契约改动） |
 | DEC-20261220-47 | 引入 `keyring` 3.6 存 LLM 密钥（系统凭据库）；`SecretStore`/`SecretProvider` 端口 | Accepted | A、B、D、CI | —（0.1.5 文档见 49） |
 | DEC-20261219-49 | W3-B2 历史服务落地：`HistoryService` + storage `history_*` + `history_*` 四命令；检索经 `HistoryRecorder` 端口写历史 | Accepted | B、A、C、D | 0.1.4 |
 | DEC-20261219-48 | W3-B5 接入真实多语种语义嵌入模型（distiluse-base-multilingual-cased-v2 int8，768 维）+ WordPiece 分词 + 模型变更重建索引；移除 Hashing/小词表兜底 | Accepted | B、A、C、D、CI | 0.1.4（示例默认值） |
-| DEC-20261219-47 | W3-B 引入 `reqwest`（rustls）实现 OpenAI 兼容 `LlmGateway`，总结模式接真实 LLM（DeepSeek 实测） | Proposed | B、A、C、D | 0.1.2 |
+| DEC-20261219-47 | W3-B 引入 `reqwest`（rustls）实现 OpenAI 兼容 `LlmGateway`，总结模式接真实 LLM（DeepSeek 实测） | Accepted | B、A、C、D | 0.1.2 |
 | DEC-20261219-46 | 系统打开/定位改为进程内 `ShellExecuteW`（windows-sys）；修复 `open::that` 仍派生子进程的问题 | Accepted | C、A | — |
 | DEC-20261219-45 | 系统打开/定位改用 `open` crate（ShellExecute，无子进程）；拖拽目标放宽到文件/空白=根目录 | Accepted（实现由 46 修订） | C、D、A | — |
 | DEC-20261219-44 | W2 验收续修：向量统计回读、删除级联（temp_store=MEMORY）、查询扩展兜底、系统打开/reveal 走 shell start | Accepted | A、B、C、D | — |
@@ -133,8 +133,8 @@
 
 ### DEC-20261221-51 W3-C 自动监听：引入 `notify` 8.2.0（BAN-20）+ 被动事件去抖/周期兜底 + 外壳起停接线
 
-- 日期：2026-12-21　决策者：C　状态：Proposed　契约版本：0.1.5（无契约字段/命令/事件改动）
-- 影响：C（`crates/sync`）、A（`apps/desktop/src-tauri/src/commands/kb.rs` 起停接线、LICENSES）、D（自动同步无需改前端类型）　通知：@A @D　确认：C 已实现并测试，待 A 确认依赖/接线　关联：W3-C1/C2/C3、DEC-20261026-04、BAN-20、interface-contracts.md §3.6/§7.2、data-model.md §2.10/§5.4、立项报告 FR-08/F-06
+- 日期：2026-12-21　决策者：C　状态：Accepted　契约版本：0.1.5（无契约字段/命令/事件改动）
+- 影响：C（`crates/sync`）、A（`apps/desktop/src-tauri/src/commands/kb.rs` 起停接线、LICENSES）、D（自动同步无需改前端类型）　通知：@A @D　确认：C 已实现并测试；**A 于 2026-12-21 W3 收尾确认** notify 8.2.0→lock 8.2.2 依赖与 CC0-1.0 登记、`commands/kb.rs` 起停接线及 watcher 冒烟；D 无需改前端（`sync-status-store` 已用 `phase==="done"`）　关联：W3-C1/C2/C3、DEC-20261026-04、BAN-20、interface-contracts.md §3.6/§7.2、data-model.md §2.10/§5.4、立项报告 FR-08/F-06
 
 **决策**：
 ① **依赖**：`crates/sync` 新增 `notify = "8.2.0"`（caret 解析到 lock 的 **8.2.2**；crates.io 最新 9.x 未采用；MSRV 1.77、许可 **CC0-1.0**，纯 Rust 跨平台文件监听）。`LICENSES/THIRD-PARTY.md` 的 Rust 表补 notify 行并从“计划引入”移除；lock 级传递依赖（未直接使用）：notify-types 2.3.1（MIT OR Apache-2.0）、walkdir 2.5.1（Unlicense/MIT）、bitflags（MIT OR Apache-2.0）、mio（MIT）、log（MIT OR Apache-2.0）、libc（MIT OR Apache-2.0）、windows-sys 0.61.2（MIT OR Apache-2.0）；Linux inotify/inotify-sys（ISC）；macOS kqueue/kqueue-sys（MIT）、objc2-core-foundation/core-services 0.3.2（Zlib OR Apache-2.0 OR MIT）。sync 依赖矩阵本就允许 `notify`（architecture-boundaries §2），`scripts/check-deps.ps1` 白名单无需改；无前端/契约/表结构改动。
@@ -153,8 +153,8 @@
 - [x] C：`apps/desktop/src-tauri/src/commands/kb.rs`（kb_open/switch/close/delete 接 sync.start/stop，best-effort）
 - [x] C：`LICENSES/THIRD-PARTY.md` 登记 notify 8.2.0（CC0-1.0）及 lock 级传递依赖
 - [x] C：`crates/sync/tests/` 补 watcher 集成（真实 notify：create/modify/delete/move、start/stop 幂等、重复事件幂等、失败后重扫恢复、缓存命中）与去抖/分类单测
-- [ ] A：确认 notify 8.2.0 依赖与 license 行；知悉 `commands/kb.rs` 的起停接线（如希望挪进 kb::service 可后续重构，行为不变）
-- [ ] D：无需改前端；状态栏会因新任务收到 `watch` 任务产生的 `sync://progress`（已有 `phase==="done"` 判定可直接用）
+- [x] A：确认 notify 8.2.0 依赖与 license 行；知悉 `commands/kb.rs` 的起停接线（W3 收尾已确认，行为不变）
+- [x] D：无需改前端；状态栏会因新任务收到 `watch` 任务产生的 `sync://progress`（已有 `phase==="done"` 判定可直接用）
 
 **回滚**：删除 `crates/sync` 的 `notify` 依赖与 `watcher.rs`、`start/stop/set_interval` 回退 W2 语义、撤回 `commands/kb.rs` 的 start/stop 调用；无 schema/契约/生成物变更。
 
@@ -174,7 +174,9 @@
 - [x] `crates/llm/src/{gateway.rs,openai.rs,lib.rs}`、`tests/llm_it.rs`
 - [x] `apps/desktop/src-tauri/src/{services.rs,commands/search.rs,commands/llm.rs}`、`tests/e2e_local_it.rs`、`tests/llm_wiring_it.rs`（设置+内存凭据库接线：无密钥不配置、写入后 probe 携带密钥、清除后失效）
 - [x] `LICENSES/THIRD-PARTY.md`（reqwest 行确认 MIT OR Apache-2.0）
-- [ ] D：W3-D3 设置面板写入 `settings_set_llm_secret` / `AppSettings.llm` 后直接生效
+- [x] D：W3-D3 设置面板写入 `settings_set_llm_secret` / `AppSettings.llm` 后直接生效（W3 收尾已确认 provider 字面值为 `openai_compat`）
+
+**后续（2026-12-21，W3 收尾）**：`LlmProvider::OpenAiCompat` 重命名为 `OpenaiCompat`，使 `serde(rename_all="snake_case")` 与契约/TS 统一输出 `openai_compat`；删除前端临时映射 `secretProviderSlug`，`settings_update_app` 与 `settings_set_llm_secret` 使用同一 provider 键（`W3-D3` 已实测生效）。
 
 **回滚**：`resolve_llm` 退回启动期 env 构造网关即可；`SecretProvider` 端口与适配保留无害。
 
@@ -301,8 +303,8 @@
 
 ### DEC-20261219-47 W3-B 引入 `reqwest`（rustls）实现 OpenAI 兼容 `LlmGateway`，总结模式接真实 LLM（DeepSeek 实测）
 
-- 日期：2026-12-19　决策者：B　状态：Proposed　契约版本：0.1.2（不改字段）
-- 影响：B（`crates/llm`、`crates/search`）、A（`LICENSES/` 的 reqwest 行、`settings_set_llm_secret` 凭据库、desktop 装配）、CI（新增 reqwest/rustls 依赖树）　通知：@A @C @D　确认：B 已提出，待 A 确认　关联：W3-B LLM 网关、`interface-contracts.md` §3.8、BAN-20、BAN-16、DEC-20261219-39
+- 日期：2026-12-19　决策者：B　状态：Accepted　契约版本：0.1.2（不改字段）
+- 影响：B（`crates/llm`、`crates/search`）、A（`LICENSES/` 的 reqwest 行、`settings_set_llm_secret` 凭据库、desktop 装配）、CI（新增 reqwest/rustls 依赖树）　通知：@A @C @D　确认：B 已提出并实现；**A 于 2026-12-21 W3 收尾确认** reqwest（0.12 rustls-tls，MIT/Apache-2.0）已登记、LLM 网关/凭据库装配已接通、`llm_it`/`llm_wiring_it` 通过　关联：W3-B LLM 网关、`interface-contracts.md` §3.8、BAN-20、BAN-16、DEC-20261219-39
 
 **决策**：
 ① `crates/llm` 引入 `reqwest = "0.12"`（`default-features=false, features=["json","rustls-tls"]`，不依赖系统 OpenSSL），**直接声明在 crate 内**，未改根 `Cargo.toml`；其余新增依赖仅 `tokio`/`serde_json`/`async-trait`。`LICENSES/THIRD-PARTY.md` §3 的 `reqwest` 行由 A 从「待确认」改为已确认（MIT/Apache-2.0）。
@@ -320,10 +322,10 @@
 
 **影响**：
 - [x] `crates/llm`（`gateway.rs`/`openai.rs`/`tests/llm_it.rs`）、`crates/search`（`service.rs` 总结 + `Cargo.toml`）、`apps/desktop`（`services.rs`、`commands/llm.rs`、`dto/llm.rs`、`commands/search.rs`、`mod.rs`、`table.rs`、`lib.rs`、`Cargo.toml`）
-- [ ] A：`LICENSES/THIRD-PARTY.md` §3 的 `reqwest` 行改为已确认（MIT/Apache-2.0）
-- [ ] A：`settings_set_llm_secret` 与凭据库落地后，装配层改为从密钥库读密钥、从 `AppSettings.llm` 读配置
-- [ ] A：如需要，把 `reqwest` 收拢进根 `[workspace.dependencies]`（本次未改根 `Cargo.toml`）
-- [ ] CI：首次编译新增 reqwest/rustls 依赖树（约 +1–2 分钟）；CI 不发外网请求
+- [x] A：`LICENSES/THIRD-PARTY.md` §3 的 `reqwest` 行改为已确认（MIT/Apache-2.0）
+- [x] A：`settings_set_llm_secret` 与凭据库落地后，装配层改为从密钥库读密钥、从 `AppSettings.llm` 读配置（DEC-20261220-50）
+- [x] A：`reqwest` 保持 `crates/llm` 直接声明（根 Cargo.toml 未收拢，行为不变）
+- [x] CI：reqwest/rustls 依赖树已在 W3 收尾编译通过；测试不发外网真实请求
 
 **回滚**：移除 `crates/llm` 的 reqwest 实现、`search` 的 `with_llm` 接线与 desktop 网关装配，即回到「无网关 → 总结降级」的 W2 行为；契约字段不变。
 

@@ -13,7 +13,7 @@ use crate::error::AppError;
 #[cfg_attr(feature = "ts", ts(export))]
 pub enum LlmProvider {
     /// OpenAI 兼容接口。
-    OpenAiCompat,
+    OpenaiCompat,
     /// Ollama 本地服务。
     Ollama,
     /// llama.cpp server。

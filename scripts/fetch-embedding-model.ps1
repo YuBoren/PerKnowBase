@@ -35,8 +35,8 @@ if ($Dest) {
 }
 
 $expected = @{
-    "model_quantized.onnx" = @{ Sha256 = "1724c10ba3b33b58afb6ce73bbf3e0528921bd4d4e1bf5a569b6d73f234e72bf"; Url = "$BaseUrl/onnx/model_quantized.onnx" }
-    "vocab.txt"            = @{ Sha256 = "fe0fda7c425b48c516fc8f160d594c8022a0808447475c1a7c6d6479763f310c"; Url = "$BaseUrl/vocab.txt" }
+    "model_quantized.onnx" = @{ Sha256 = "1724c10ba3b33b58afb6ce73bbf3e0528921bd4d4e1bf5a569b6d73f234e72bf"; Urls = @("$BaseUrl/onnx/model_quantized.onnx", "https://hf-mirror.com/sentence-transformers/distiluse-base-multilingual-cased-v2/resolve/main/onnx/model_quantized.onnx") }
+    "vocab.txt" = @{ Sha256 = "fe0fda7c425b48c516fc8f160d594c8022a0808447475c1a7c6d6479763f310c"; Urls = @("$BaseUrl/vocab.txt", "https://hf-mirror.com/sentence-transformers/distiluse-base-multilingual-cased-v2/resolve/main/vocab.txt") }
 }
 
 New-Item -ItemType Directory -Force $modelDir | Out-Null
@@ -55,8 +55,23 @@ foreach ($name in $expected.Keys) {
         Remove-Item -LiteralPath $target -Force
     }
     $tmp = "$target.download"
-    Write-Host "下载 $name <- $($spec.Url)"
-    Invoke-WebRequest -Uri $spec.Url -OutFile $tmp -UseBasicParsing
+    $downloaded = $false
+    $lastError = ""
+    foreach ($url in $spec.Urls) {
+        Write-Host "下载 $name <- $url"
+        try {
+            Invoke-WebRequest -Uri $url -OutFile $tmp -UseBasicParsing
+            $downloaded = $true
+            break
+        } catch {
+            $lastError = $_.Exception.Message
+            Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+            Write-Host "[warn] 下载失败，尝试备用源：$lastError"
+        }
+    }
+    if (-not $downloaded) {
+        throw "$name 下载失败（已尝试所有镜像）：$lastError"
+    }
     $actual = (Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($actual -ne $spec.Sha256) {
         Remove-Item -LiteralPath $tmp -Force

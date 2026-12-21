@@ -1,4 +1,4 @@
-#requires -Version 5.1
+﻿#requires -Version 5.1
 <#
     启动 PerKnowBase 桌面应用（从普通/中等完整性级别运行）。
 
@@ -27,6 +27,22 @@ try {
     New-Item -ItemType Directory -Force $destDir | Out-Null
     $dest = Join-Path $destDir "PerKnowBase.exe"
     Copy-Item $source $dest -Force
+
+    # 语义嵌入模型需要 ONNX Runtime；优先使用输出目录旁的 dll，其次仓库 .tmp\ort-win 缓存。
+    $localOrt = Join-Path $destDir "onnxruntime.dll"
+    $ortCandidates = @()
+    if (Test-Path -LiteralPath $localOrt) { $ortCandidates += $localOrt }
+    $ortCache = Join-Path $root ".tmp\ort-win"
+    if (Test-Path -LiteralPath $ortCache) {
+        $ortCandidates += Get-ChildItem -LiteralPath $ortCache -Recurse -Filter "onnxruntime.dll" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }
+    }
+    $ortDll = $ortCandidates | Select-Object -First 1
+    if ($ortDll) {
+        if (-not (Test-Path -LiteralPath $localOrt)) { Copy-Item -LiteralPath $ortDll -Destination $localOrt -Force }
+        if (-not $env:ORT_DYLIB_PATH -and -not $env:PERKNOW_ORT_DYLIB) {
+            $env:ORT_DYLIB_PATH = $localOrt
+        }
+    }
 
     if (-not $env:PERKNOW_APP_DATA) {
         $env:PERKNOW_APP_DATA = Join-Path $root ".tmp\appdata"

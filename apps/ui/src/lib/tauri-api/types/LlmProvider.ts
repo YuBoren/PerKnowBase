@@ -3,4 +3,4 @@
 /**
  * LLM 提供方（`data-model.md` §5.6）。
  */
-export type LlmProvider = "open_ai_compat" | "ollama" | "llama_cpp" | "custom";
+export type LlmProvider = "openai_compat" | "ollama" | "llama_cpp" | "custom";

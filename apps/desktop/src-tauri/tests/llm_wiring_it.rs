@@ -67,7 +67,7 @@ async fn resolve_llm_uses_settings_and_secret_provider() {
         .update_app(AppSettingsPatch {
             llm: Some(LlmSettingsPatch {
                 cfg: Some(LlmCfg {
-                    provider: LlmProvider::OpenAiCompat,
+                    provider: LlmProvider::OpenaiCompat,
                     base_url: base_url.clone(),
                     model: "deepseek-chat".to_owned(),
                     timeout_ms: 5_000,

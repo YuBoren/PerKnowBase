@@ -53,7 +53,7 @@ pub struct OpenAiCompatGateway {
 pub fn provider_slug(provider: perknow_contracts::LlmProvider) -> &'static str {
     use perknow_contracts::LlmProvider;
     match provider {
-        LlmProvider::OpenAiCompat => "openai_compat",
+        LlmProvider::OpenaiCompat => "openai_compat",
         LlmProvider::Ollama => "ollama",
         LlmProvider::LlamaCpp => "llama_cpp",
         LlmProvider::Custom => "custom",

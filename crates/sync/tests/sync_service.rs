@@ -224,12 +224,10 @@ fn fixture(name: &str) -> Fixture {
         .expect("put kb meta");
 
     let app_repo = Arc::new(SqliteAppRepo::open(&base.join("app.sqlite3")).expect("open app repo"));
-    // 示例 JSON 里的 LLM provider 用了旧拼写（openai_compat），Rust 枚举是 open_ai_compat；测试里就地纠正。
     let app_settings_text =
-        include_str!("../../../contracts/schemas/examples/app-settings.default.json")
-            .replace("openai_compat", "open_ai_compat");
+        include_str!("../../../contracts/schemas/examples/app-settings.default.json");
     let mut app_settings: AppSettings =
-        serde_json::from_str(&app_settings_text).expect("app settings example");
+        serde_json::from_str(app_settings_text).expect("app settings example");
     app_settings.storage.storage_root = base.join("kbs").to_string_lossy().to_string();
     app_repo
         .app_settings_put(&app_settings)

@@ -19,7 +19,7 @@ type LlmForm = {
 
 const EMPTY_FORM: LlmForm = {
   enabled: false,
-  provider: "open_ai_compat",
+  provider: "openai_compat",
   baseUrl: "",
   model: "",
   timeoutMs: "60000",

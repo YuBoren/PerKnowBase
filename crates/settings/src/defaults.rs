@@ -40,7 +40,7 @@ pub fn default_app_settings(storage_root: &Path) -> AppSettings {
         },
         llm: LlmSettings {
             cfg: LlmCfg {
-                provider: LlmProvider::OpenAiCompat,
+                provider: LlmProvider::OpenaiCompat,
                 base_url: String::new(),
                 model: String::new(),
                 timeout_ms: 60_000,

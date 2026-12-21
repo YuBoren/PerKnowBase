@@ -481,7 +481,7 @@ impl LlmGateway for FakeGateway {
 
 fn llm_cfg(model: &str) -> perknow_contracts::LlmCfg {
     perknow_contracts::LlmCfg {
-        provider: perknow_contracts::LlmProvider::OpenAiCompat,
+        provider: perknow_contracts::LlmProvider::OpenaiCompat,
         base_url: "http://127.0.0.1:1".to_owned(),
         model: model.to_owned(),
         timeout_ms: 5_000,

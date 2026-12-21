@@ -190,7 +190,7 @@ fn build_llm_from_env() -> (Option<Arc<dyn LlmGateway>>, LlmCfg) {
         .filter(|value| *value > 0)
         .unwrap_or(60_000);
     let mut cfg = LlmCfg {
-        provider: LlmProvider::OpenAiCompat,
+        provider: LlmProvider::OpenaiCompat,
         base_url,
         model,
         timeout_ms,
