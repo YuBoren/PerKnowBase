@@ -15,12 +15,21 @@ class KindTest(unittest.TestCase):
         self.assertEqual(parser.resolve_kind("py"), "code")
         self.assertEqual(parser.resolve_kind("text"), "text")
 
-    def test_deferred_formats_are_unsupported(self):
-        for value in ("pdf", "docx", "xlsx"):
+    def test_w4_formats_resolve_to_their_kinds(self):
+        pairs = [
+            ("pdf", "pdf"), ("docx", "docx"), ("html", "html"), ("htm", "html"),
+            ("csv", "csv"), ("xlsx", "xlsx"), ("xls", "xlsx"), ("image", "image"),
+            ("png", "image"), ("jpg", "image"), ("jpeg", "image"),
+        ]
+        for value, kind in pairs:
             with self.subTest(value=value):
-                with self.assertRaises(parser.NativeParseError) as ctx:
-                    parser.resolve_kind(value)
-                self.assertEqual(ctx.exception.code, "PARSE_UNSUPPORTED")
+                self.assertEqual(parser.resolve_kind(value), kind)
+
+    def test_other_format_is_unsupported(self):
+        with self.assertRaises(parser.NativeParseError) as ctx:
+            parser.resolve_kind("other")
+        self.assertEqual(ctx.exception.code, "PARSE_UNSUPPORTED")
+        self.assertEqual(ctx.exception.reason, "format_not_supported")
 
     def test_unknown_format(self):
         with self.assertRaises(parser.NativeParseError) as ctx:

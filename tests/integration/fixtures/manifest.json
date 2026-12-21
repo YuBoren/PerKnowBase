@@ -1,6 +1,6 @@
 {
   "manifest_version": 1,
-  "updated_at": "2026-12-05",
+  "updated_at": "2026-12-21",
   "notes": [
     "字段语义见 tests/integration/fixtures/README.md §3。",
     "bytes 与 sha256 由 check_fixtures.py --update 回写；手工改样例后必须重跑。",
@@ -219,7 +219,7 @@
     {
       "path": "csv/measurements.csv",
       "kind": "csv",
-      "parser": "mineru",
+      "parser": "native",
       "bytes": 88,
       "sha256": "e616b5ce80fa8ed8cdf6504d2643708a679a58b72bf053726f77c8405eea6b15",
       "purpose": "CSV → 单个 TABLE 块，sheet 为文件名（DEC-20261028-19）",
@@ -251,7 +251,7 @@
     {
       "path": "html/article.html",
       "kind": "html",
-      "parser": "mineru",
+      "parser": "native",
       "bytes": 351,
       "sha256": "9acd83adc70d46ae6834853758a81b7da8fa36ba88875b4e72e115f8f987c49a",
       "purpose": "HTML 抽正文：标题/段落/列表，去掉标签与样式",
@@ -279,7 +279,7 @@
     {
       "path": "pdf/minimal-text.pdf",
       "kind": "pdf",
-      "parser": "mineru",
+      "parser": "native",
       "bytes": 781,
       "sha256": "6fe4bf0783afee1906239a9a3b250856c3cc76c148ed7121f79316ffbec63223",
       "purpose": "单页带文本层 PDF：页码定位（pdf.page）与 page_count",
@@ -308,7 +308,7 @@
     {
       "path": "docx/summary.docx",
       "kind": "docx",
-      "parser": "mineru",
+      "parser": "native",
       "bytes": 37061,
       "sha256": "0a7b9550cdae16d05a64de5f0571a153a802f01d51038d39292076e0f32aed0a",
       "purpose": "docx：标题层级 + 段落 + 2 行表格",
@@ -320,8 +320,7 @@
         "block_types_exact": false,
         "text_contains": [
           "薄膜测量摘要",
-          "结论：硅的折射率显著高于二氧化硅",
-          "椭偏仪"
+          "结论：硅的折射率显著高于二氧化硅"
         ],
         "warnings": [],
         "chunk": {
@@ -336,7 +335,7 @@
     {
       "path": "xlsx/measurements.xlsx",
       "kind": "xlsx",
-      "parser": "mineru",
+      "parser": "native",
       "bytes": 5534,
       "sha256": "eb73bdb1d2c855ca74ee8f6f1e7a409d504b5583f43264a90fe665686c4949b3",
       "purpose": "xlsx：按 sheet 拆 TABLE 块，sheet 名必填（DEC-20261028-19 / F-12）",

@@ -293,9 +293,13 @@ class SidecarServer:
         ).to_dict()
 
     def _parse_native(self, parsed: models.ParseFileParams, started: float) -> Mapping[str, Any]:
-        """native 模式：读文件 → 纯函数解析 → 写缓存（§6.4.7 只写 cache_dir）。"""
+        """native 模式：读文件 → 纯函数解析 → 写缓存（§6.4.7 只写 cache_dir）。
+
+        W4-C1：pdf/docx/xlsx/image 走 `parse_native_bytes`（不解码成文本）；其余走 `parse_native(text)`。
+        抽取图资产只在 cache 打开且给定 cache_dir 时写入 `<cache_dir>/assets/`（此时文档才带抽取图 IMAGE 块）。
+        """
         try:
-            native_parser.resolve_kind(parsed.format)
+            kind = native_parser.resolve_kind(parsed.format)
         except native_parser.NativeParseError as exc:
             code = JsonRpcCode.PARSE_UNSUPPORTED if exc.code == "PARSE_UNSUPPORTED" else JsonRpcCode.PARSE_FAILED
             raise ProtocolError(
@@ -321,15 +325,39 @@ class SidecarServer:
                 {"file_id": parsed.file_id, "reason": "io_error"},
             ) from exc
 
-        text, encoding_warning = _decode_text(data)
+        cache_available = bool(parsed.options.cache_enabled and parsed.cache_dir)
+        encoding_warning: models.ParseWarning | None = None
         try:
-            result = native_parser.parse_native(text, parsed.format)
+            if kind in native_parser.BINARY_KINDS:
+                page_range = None
+                if parsed.options.page_range is not None:
+                    page_range = (parsed.options.page_range.start, parsed.options.page_range.end)
+                result = native_parser.parse_native_bytes(
+                    data,
+                    parsed.format,
+                    rel_path=parsed.rel_path,
+                    page_range=page_range,
+                    with_assets=cache_available,
+                )
+            else:
+                text, encoding_warning = _decode_text(data)
+                result = native_parser.parse_native(text, parsed.format, rel_path=parsed.rel_path)
         except native_parser.NativeParseError as exc:
             raise ProtocolError(
                 JsonRpcCode.PARSE_FAILED,
                 str(exc),
                 {"file_id": parsed.file_id, "reason": exc.reason},
             ) from exc
+
+        if result.assets and cache_available:
+            try:
+                cache.write_assets(parsed.cache_dir, result.assets)
+            except OSError as exc:
+                raise ProtocolError(
+                    JsonRpcCode.PARSE_FAILED,
+                    f"cannot write extracted image assets: {exc.__class__.__name__}",
+                    {"file_id": parsed.file_id, "reason": "cache_asset_write_failed"},
+                ) from exc
 
         warnings = list(result.warnings)
         if encoding_warning is not None:
@@ -346,7 +374,7 @@ class SidecarServer:
             parsed_at=_now_rfc3339(),
             elapsed_ms=int((self._clock() - started) * 1000.0),
         )
-        if parsed.options.cache_enabled and parsed.cache_dir:
+        if cache_available:
             source_hash = hashlib.sha256(data).hexdigest()
             document = cache.write(
                 document,

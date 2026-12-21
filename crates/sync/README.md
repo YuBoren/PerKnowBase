@@ -17,7 +17,7 @@
 | `src/service.rs` | `SyncServiceImpl`：每库运行期状态（running/pending/watched/watcher/last_*）、`trigger`、`submit` 入队、`maybe_start_next`（按事件 source 定 `trigger=watch|active`）、`start/stop/set_interval`、`spawn_watch_scan`（周期 All 对账） |
 | `src/watcher.rs` | `notify` 监听（W3-C1）：`WatchRoot` 路径归一化、`ChangeHint` 分类、`Debouncer` 500ms 去抖合并、`build_sync_events`、`spawn_watcher`/`watcher_loop`（事件通道 + 去抖截止 + 周期 tick）；单测 6 条 |
 | `src/worker.rs` | 任务执行：scope → 工作清单（no-op 判定/删除）；事件 → `route_event` 分支；parse（缓存复用）→ chunk → embed → index → metadata；move 只改路径；`index_write_with_retry`（retryable 的 `INDEX_UNAVAILABLE` 最多 3 次 ×50ms） |
-| `tests/sync_service.rs` | 真实 SQLite + 真实 Tantivy(BM25) + 真实 RecursiveChunker + 真实 `notify` watcher（临时目录）；parser 为可计数/可模拟缓存的替身（不启 sidecar）；11 条集成测试 |
+| `tests/sync_service.rs` | 真实 SQLite + 真实 Tantivy(BM25) + 真实 RecursiveChunker + 真实 `notify` watcher（临时目录）；parser 为可计数/可模拟缓存的替身（不启 sidecar）；12 条集成测试 |
 
 ## 行为口径
 
@@ -58,7 +58,7 @@
 - 否则 `parser.parse`（`SidecarParser` 按 `file_id + parser_version + options_hash + content_hash` 查解析缓存，**命中不启 sidecar**；
   内容改回旧版本可命中）→ `RecursiveChunker` → `Embedder`（`Some` 才嵌入，`None` 时 `vector=[]` BM25-only）→
   先 `index.delete` 旧 `chunk_id` 再 `index.upsert` 新点（`index_write_with_retry`）→ `chunk_replace_file` → `file_node`/`file_hash`。
-  解析/分块选项与 A 的 `kb::ingest` 同口径。任务开始时 `ensure_collection`（与 ingest 同 cfg）。
+  解析/分块选项与 A 的 `kb::ingest` 同口径。**W4-C1 图片**：`chunk_type=image` 的块不走 `embed_chunks`，而是构造 `ImageRef` 走 `embed_image_chunks`（独立图 `files/<rel_path>`；抽取图 `<document.cache_path>/assets/...`），`IndexItem.model_id` 用 `image_model_id()`；文本块仍走文本模型（与 `kb::ingest` 同分流）。任务开始时 `ensure_collection`（与 ingest 同 cfg）。
 - move 不解析不嵌入：只改 `rel_path`/`name`/`parent_id`/`file_hash.rel_path` + `index.update_path`；delete：先 `index.delete` 再 `file_delete`。
 - **失败恢复**：单文件失败写 `file_node.error`（`index_status=failed|stale`），记 `task.errors`（≤100）并继续 → `partial_failed`；
   `status.last_error` 只放摘要。失败/悬空文件在后续被动事件、周期 All/手动 All 时因 no-op 条件不满足而被重试（不设单独死信队列）。
@@ -87,7 +87,7 @@
 
 `cargo test -p perknow-sync`：
 - 单测 11 条：router 5 条；watcher 6 条（分类、忽略、rename 模式、去抖合并、重命名链/孤立 From、canonical 根别名）。
-- 集成 11 条：manual 增量（no-op 不重解析、单文件 modify 替换旧点、mtime-only 不重解析、新增/删除、目录删除对账）；parser 失败 → partial_failed 且其它文件继续；
+- 集成 12 条：manual 增量（no-op 不重解析、单文件 modify 替换旧点、mtime-only 不重解析、新增/删除、目录删除对账）；parser 失败 → partial_failed 且其它文件继续；
   单任务并发（`SYNC_IN_PROGRESS`）+ active 排队消费 + interval 校验与落设置 + start/stop 幂等 + 未注册 KB → `KB_NOT_FOUND`；
   `fs_*` active 事件驱动 create/move/modify/delete；**真实 notify watcher** 发现外部 create/modify/rename(文件+目录)/delete(文件+目录单测/整目录)；
   重复 passive 事件幂等；失败文件在下一条 passive Modify 与 All 重扫后恢复；解析缓存命中不启 sidecar（A→B→A）；`set_interval` 重挂 watcher 与

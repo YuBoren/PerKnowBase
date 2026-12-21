@@ -20,12 +20,12 @@ pub const fn kind_slug(kind: FileKind) -> &'static str {
     }
 }
 
-/// W1 由 sidecar 的 native 解析器处理的类型（MinerU 类型在 W4 接入）。
+/// 由 sidecar 的 native 解析器处理的类型。
+///
+/// W1：text/markdown/json/notebook/code；W4-C1（DEC-20261221-56）新增
+/// pdf/docx/html/csv/xlsx/image → 除 `other` 外全部 FileKind 都走 native sidecar。
 pub const fn supports_native(kind: FileKind) -> bool {
-    matches!(
-        kind,
-        FileKind::Text | FileKind::Markdown | FileKind::Json | FileKind::Notebook | FileKind::Code
-    )
+    !matches!(kind, FileKind::Other)
 }
 
 /// 常见源码扩展名（归入 `FileKind::Code`）。
@@ -91,7 +91,13 @@ mod tests {
     fn native_matrix() {
         assert!(supports_native(FileKind::Markdown));
         assert!(supports_native(FileKind::Notebook));
-        assert!(!supports_native(FileKind::Pdf));
-        assert!(!supports_native(FileKind::Xlsx));
+        // W4-C1：pdf/docx/html/csv/xlsx/image 改由 native sidecar 解析；只有 other 不支持。
+        assert!(supports_native(FileKind::Pdf));
+        assert!(supports_native(FileKind::Docx));
+        assert!(supports_native(FileKind::Html));
+        assert!(supports_native(FileKind::Csv));
+        assert!(supports_native(FileKind::Xlsx));
+        assert!(supports_native(FileKind::Image));
+        assert!(!supports_native(FileKind::Other));
     }
 }

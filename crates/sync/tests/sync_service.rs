@@ -9,17 +9,18 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use perknow_contracts::{
-    AppError, AppResult, AppSettings, Block, BlockType, ErrorCode, FileKind, FileRef, IndexStatus,
-    KbMetaRow, KbSettings, KbStats, KbStatus, KbSummary, MoveOp, ParseOptions, ParseStatus,
-    ParsedDocument, ParserHealth, ParserInfo, SourceLocation, SyncActionKind, SyncEvent,
-    SyncEventKind, SyncScope, SyncSource, SyncTaskStatus, SyncTrigger, SCHEMA_VERSION,
+    AppError, AppResult, AppSettings, Block, BlockType, ChunkType, DocumentChunk, EmbeddingRecord,
+    ErrorCode, FileKind, FileRef, ImageRef, ImageRefData, IndexStatus, KbMetaRow, KbSettings,
+    KbStats, KbStatus, KbSummary, MoveOp, ParseOptions, ParseStatus, ParsedDocument, ParserHealth,
+    ParserInfo, SourceLocation, SyncActionKind, SyncEvent, SyncEventKind, SyncScope, SyncSource,
+    SyncTaskStatus, SyncTrigger, VectorRef, SCHEMA_VERSION,
 };
 use perknow_core::{now_rfc3339_ms, CancelToken, RecordingEventSink};
 use perknow_fs::{
     FileSystemService, FsServiceImpl, KbHandle, KbLocator, RefreshScheduler, SyncEventSink,
 };
 use perknow_index::{Bm25Searcher, IndexService, IndexStore};
-use perknow_pipeline::{Chunker, DocumentParser, RecursiveChunker};
+use perknow_pipeline::{Chunker, DocumentParser, EmbeddedChunk, Embedder, RecursiveChunker};
 use perknow_storage::{AppRepo, MetadataRepo, SqliteAppRepo, SqliteKbRepo};
 use perknow_sync::{SyncService, SyncServiceImpl};
 
@@ -94,6 +95,27 @@ impl DocumentParser for FakeParser {
             .lock()
             .expect("paths lock")
             .push(file.rel_path.clone());
+        if file.kind == FileKind::Image {
+            // W4-C1：独立图片 → 单个 IMAGE 块（与 sidecar native 输出同形；不读像素）。
+            return Ok(fake_document_with_blocks(
+                &file,
+                vec![Block {
+                    block_id: "b0".to_owned(),
+                    order: 0,
+                    block_type: BlockType::Image,
+                    text: None,
+                    source_location: SourceLocation::Image {
+                        file: file.rel_path.clone(),
+                    },
+                    level: None,
+                    table: None,
+                    image: Some(ImageRefData {
+                        rel_path: file.rel_path.clone(),
+                    }),
+                    metadata: None,
+                }],
+            ));
+        }
         let cache_key = format!(
             "{}:{}",
             file.file_id,
@@ -123,7 +145,7 @@ impl DocumentParser for FakeParser {
     }
 
     fn supports(&self, kind: FileKind, _ext: &str) -> bool {
-        matches!(kind, FileKind::Markdown | FileKind::Text)
+        matches!(kind, FileKind::Markdown | FileKind::Text | FileKind::Image)
     }
 
     async fn health(&self) -> AppResult<ParserHealth> {
@@ -164,6 +186,25 @@ fn fake_document(file: &FileRef, content: String) -> ParsedDocument {
             image: None,
             metadata: None,
         }],
+        warnings: Vec::new(),
+        page_count: None,
+        cache_path: None,
+        parsed_at: now_rfc3339_ms(),
+        elapsed_ms: 0,
+    }
+}
+
+fn fake_document_with_blocks(file: &FileRef, blocks: Vec<Block>) -> ParsedDocument {
+    ParsedDocument {
+        file_id: file.file_id.clone(),
+        rel_path: file.rel_path.clone(),
+        kind: file.kind,
+        parser: ParserInfo {
+            name: "fake".to_owned(),
+            version: "1".to_owned(),
+            mode: "native".to_owned(),
+        },
+        blocks,
         warnings: Vec::new(),
         page_count: None,
         cache_path: None,
@@ -1572,6 +1613,194 @@ async fn progress_frames_have_scanning_indexing_done_and_empty_task_terminal() {
     assert_eq!(last["phase"], "done");
     assert_eq!(last["done"], 0);
     assert_eq!(last["total"], 0);
+
+    let _ = std::fs::remove_dir_all(&f.base);
+}
+
+struct RecordingEmbedder {
+    text_calls: AtomicUsize,
+    image_calls: AtomicUsize,
+    text_chunk_types: Mutex<Vec<ChunkType>>,
+    image_inputs: Mutex<Vec<(String, String)>>,
+}
+
+impl RecordingEmbedder {
+    fn new() -> Self {
+        Self {
+            text_calls: AtomicUsize::new(0),
+            image_calls: AtomicUsize::new(0),
+            text_chunk_types: Mutex::new(Vec::new()),
+            image_inputs: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+fn fake_embedding_record(
+    chunk_id: &str,
+    model_id: &str,
+    dim: u32,
+    content_hash: &str,
+) -> EmbeddingRecord {
+    EmbeddingRecord {
+        chunk_id: chunk_id.to_owned(),
+        model_id: model_id.to_owned(),
+        dim,
+        vector_ref: VectorRef {
+            store: "qdrant".to_owned(),
+            collection: "kb_fake".to_owned(),
+            point_id: chunk_id.to_owned(),
+        },
+        content_hash: content_hash.to_owned(),
+        created_at: now_rfc3339_ms(),
+    }
+}
+
+#[async_trait]
+impl Embedder for RecordingEmbedder {
+    async fn embed_chunks(&self, chunks: &[DocumentChunk]) -> AppResult<Vec<EmbeddedChunk>> {
+        self.text_calls.fetch_add(1, Ordering::SeqCst);
+        self.text_chunk_types
+            .lock()
+            .expect("text lock")
+            .extend(chunks.iter().map(|chunk| chunk.chunk_type));
+        Ok(chunks
+            .iter()
+            .map(|chunk| EmbeddedChunk {
+                record: fake_embedding_record(
+                    &chunk.chunk_id,
+                    self.model_id(),
+                    self.dim(),
+                    &chunk.content_hash,
+                ),
+                // BM25-only 的测试索引不接向量通道；用空向量保持纯 BM25 降级路径。
+                vector: Vec::new(),
+            })
+            .collect())
+    }
+
+    async fn embed_image_chunks(&self, images: &[ImageRef]) -> AppResult<Vec<EmbeddedChunk>> {
+        self.image_calls.fetch_add(1, Ordering::SeqCst);
+        self.image_inputs.lock().expect("image lock").extend(
+            images
+                .iter()
+                .map(|image| (image.rel_path.clone(), image.abs_path.clone())),
+        );
+        Ok(images
+            .iter()
+            .map(|image| EmbeddedChunk {
+                record: fake_embedding_record(
+                    &image.chunk_id,
+                    self.image_model_id(),
+                    512,
+                    &image.content_hash,
+                ),
+                vector: Vec::new(),
+            })
+            .collect())
+    }
+
+    async fn embed_query(&self, _text: &str) -> AppResult<Vec<f32>> {
+        Ok(Vec::new())
+    }
+
+    async fn embed_image_query(&self, _text: &str) -> AppResult<Vec<f32>> {
+        Ok(Vec::new())
+    }
+
+    fn dim(&self) -> u32 {
+        768
+    }
+
+    fn model_id(&self) -> &str {
+        "fake-text-model"
+    }
+
+    fn supports_images(&self) -> bool {
+        true
+    }
+
+    fn image_model_id(&self) -> &str {
+        "fake-image-model"
+    }
+}
+
+#[tokio::test]
+async fn image_files_route_image_chunks_to_image_embedder() {
+    let f = fixture("image_embed_route");
+    let embedder = Arc::new(RecordingEmbedder::new());
+    let locator: Arc<dyn KbLocator> = Arc::new(TestLocator {
+        kb_id: f.kb_id.clone(),
+        root: f.root.clone(),
+        repo: f.kb_repo.clone(),
+    });
+    let chunker: Arc<dyn Chunker> = Arc::new(RecursiveChunker);
+    let index_trait: Arc<dyn IndexService> = f.index.clone();
+    let sync = Arc::new(SyncServiceImpl::new(
+        locator,
+        f.app_repo.clone(),
+        f.parser.clone(),
+        chunker,
+        Some(embedder.clone()),
+        index_trait,
+        f.events.clone(),
+    ));
+
+    f.write("note.md", "text chunk only alpha");
+    let fixture_png = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/integration/fixtures/image/diagram.png");
+    let png = std::fs::read(&fixture_png).expect("read fixture png");
+    let image_abs = f.files_root.join("pics/diagram.png");
+    std::fs::create_dir_all(image_abs.parent().expect("parent")).expect("mkdir");
+    std::fs::write(&image_abs, &png).expect("write png");
+
+    sync.trigger(&f.kb_id, SyncScope::All)
+        .await
+        .expect("trigger");
+    wait_idle(&sync, &f.kb_id).await;
+    let status = sync.status(&f.kb_id).await.expect("status");
+    assert!(
+        status.last_error.is_none(),
+        "last_error: {:?}",
+        status.last_error
+    );
+
+    // 文本块走 embed_chunks，图片块走 embed_image_chunks（互不混入）。
+    assert_eq!(embedder.text_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(embedder.image_calls.load(Ordering::SeqCst), 1);
+    let text_types = embedder.text_chunk_types.lock().expect("text lock").clone();
+    assert_eq!(text_types, vec![ChunkType::Text]);
+    let image_inputs = embedder.image_inputs.lock().expect("image lock").clone();
+    assert_eq!(image_inputs.len(), 1);
+    assert_eq!(image_inputs[0].0, "pics/diagram.png");
+    assert_eq!(PathBuf::from(&image_inputs[0].1), image_abs);
+    assert!(PathBuf::from(&image_inputs[0].1).is_file());
+
+    // DB：图片文件 indexed；chunk 行 chunk_type=image、content=rel_path、source_location=image。
+    let node = f
+        .kb_repo
+        .file_get(&f.kb_id, "pics/diagram.png")
+        .expect("file_get")
+        .expect("image node");
+    assert_eq!(node.index_status, IndexStatus::Indexed);
+    assert_eq!(node.parse_status, ParseStatus::Parsed);
+    let chunk_ids = f
+        .kb_repo
+        .chunk_ids_by_file(&f.kb_id, &node.file_id)
+        .expect("chunks");
+    assert_eq!(chunk_ids.len(), 1);
+    let chunk = f
+        .kb_repo
+        .chunk_get(&f.kb_id, &chunk_ids[0])
+        .expect("chunk_get")
+        .expect("chunk");
+    assert_eq!(chunk.chunk_type, ChunkType::Image);
+    assert_eq!(chunk.content, "pics/diagram.png");
+    assert_eq!(
+        chunk.source_location,
+        SourceLocation::Image {
+            file: "pics/diagram.png".to_owned()
+        }
+    );
 
     let _ = std::fs::remove_dir_all(&f.base);
 }

@@ -47,14 +47,14 @@
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
 | W4-B1 | `IndexService::snapshot/restore`（Tantivy+Qdrant 组合快照） | 完成 | `out/{tantivy,qdrant.snapshot}`；流式下载/上传 + sha256/tar 校验；损坏/版本 → `INDEX_VERSION_MISMATCH`、缺快照 → `PATH_NOT_FOUND`；导入 rekey；测试见 `crates/index/tests/snapshot_it.rs`（DEC-20261221-52）；A 可接 W4-A1 |
-| W4-B2 | 图片向量索引与过滤条件 | 完成 | 多语种 CLIP（文本塔 + ViT-B/32 视觉塔，512 维 `image` 命名向量）+ `ImageRef`/`Embedder` 图片方法；`SearchFilters` 下推（Tantivy/Qdrant）+ `chunk_types`/`mtime_after` 融合前过采样过滤；测试见 `crates/pipeline/tests/image_embed.rs`、`crates/index/tests/filter_image_it.rs`、`crates/search/tests/w4_filter_image_it.rs`（DEC-20261221-53）；图片文件建库待 C 的 W4-C1 解析 |
+| W4-B2 | 图片向量索引与过滤条件 | 完成 | 多语种 CLIP（文本塔 + ViT-B/32 视觉塔，512 维 `image` 命名向量）+ `ImageRef`/`Embedder` 图片方法；`SearchFilters` 下推（Tantivy/Qdrant）+ `chunk_types`/`mtime_after` 融合前过采样过滤；测试见 `crates/pipeline/tests/image_embed.rs`、`crates/index/tests/filter_image_it.rs`、`crates/search/tests/w4_filter_image_it.rs`（DEC-20261221-53）；图片文件建库解析由 C 的 W4-C1 接入（DEC-20261221-56） |
 
 ### C — 数据管线与同步
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W4-C1 | 多格式解析：PDF/docx/html/xlsx/csv/图片 | 未开始 | sidecar/native 解析、错误映射、缓存与 fixtures 回归 |
-| W4-C2 | 本机 sidecar round-trip 长路径失败 | 阻塞 | 见 §5；C 复现并修复，保持 CI Linux 必过 |
+| W4-C1 | 多格式解析：PDF/docx/html/xlsx/csv/图片 | 完成 | `python/parsers/native_formats.py`：PDF（pypdf 7.4.2，逐页 pdf 定位/总页数/page_range/加密→PARSE_FAILED）、DOCX（python-docx 1.2.0：标题层级/段落/列表/表格 + 内嵌 png/jpg 抽到 `cache_path/assets`）、XLSX（openpyxl 3.1.5：按 sheet 拆 TABLE 块）、CSV（单 TABLE，sheet=文件名）、HTML（html.parser 抽正文，script/style 丢弃，title 仅兜底）、图片（IMAGE 块，source_location=image）；`parse_native_bytes` + 二进制 server 分支 + `cache.write_assets`；`pipeline::kinds::supports_native` 扩为除 other 外全部 kind；sync worker 按 chunk_type 分流 `embed_image_chunks`；DEC-20261221-56（pypdf/python-docx/openpyxl + lxml/typing_extensions/et-xmlfile 已登记 LICENSES §1b）；fixtures 回归 `test_integration_fixtures.py`（12 样例）+ `multiformat_fixtures.rs`（真实 sidecar+chunker+cache）；manifest parser 标签 mineru→native 并修正 docx 错误期望（椭偏仪不在 docx） |
+| W4-C2 | 本机 sidecar round-trip 长路径失败 | 完成 | 根因：`cache._atomic_write` 写 `parsed.json.tmp-<pid>` 时目录+临时名超过 Windows MAX_PATH(260) → FileNotFoundError → sidecar INTERNAL（非 Rust 传参/权限）；修复 `cache._long_path` 对 `>=240` 字符的 Windows 路径加 `\\?\` 前缀（mkdir/atomic write/read_meta/write_assets；对外 cache_path 不变）；回归 `test_write_supports_windows_long_cache_paths`；本机 `cargo test -p perknow-pipeline --test sidecar_roundtrip` 2 条现通过；DEC-20261221-57 |
 
 ### D — 前端
 
@@ -84,9 +84,8 @@
 
 > 已实现或已形成约定的运行事项统一见 [`AGENTS.md`](AGENTS.md) §11，执行要点摘要见 §6。本节只保留真正未解决的阻塞。
 
-- **图片解析端到端依赖 C（W4-C1）**：B 已完成图片嵌入/索引/以文搜图（CLIP 512 维 + Qdrant `image` 向量 + 过滤）；但 sidecar native 解析仍把 `image` 放在 `_DEFERRED_KINDS`，图片文件建库会标 `unsupported`，需 C 接入并输出 `IMAGE` 块（`source_location=image`）后才能从 UI 端到端建库搜图。
 - **索引快照的真 Qdrant 用例**：`crates/index/tests/snapshot_it.rs` 的 Qdrant 快照/覆盖恢复用例需 `PKE_QDRANT_BIN`，CI 默认 `[skip]`；W5 打包/性能阶段补实跑。
-- **sidecar round-trip 本机失败**：Windows 下 `cargo test -p perknow-pipeline --test sidecar_roundtrip` 仍失败（2026-12-21 复测：`parse failed: INTERNAL: sidecar 内部异常`；sidecar 直接调用同参数可成功）；CI Linux 该集成测试为必过项。需 C 复现并判断是缩短临时路径还是调整 sidecar 参数/工作目录传递；修复前本机以 CI 结果为准。
+- **W4-C 交接（待 A 确认 DEC-20261221-56 / DEC-20261221-57，均 Proposed）**：W4-C1 用 sidecar native（pypdf/python-docx/openpyxl）落地 PDF/docx/html/csv/xlsx/图片解析，依赖已按 BAN-20 登记 LICENSES §1b + `python/parsers/pyproject.toml` 精确 pin；请 A 把 `contracts/data-model.md` §5.2 解析路径列措辞改为 native（并知悉 CI `python` 作业会 pip 安装这些依赖）；manifest 原 docx `text_contains` 的“椭偏仪”实际不在 docx 样例里（是 xlsx 内容），已从 manifest 移除该 needle（字节/hash 未变）。W4-C2 根因是 Windows MAX_PATH 下缓存临时文件名超长，已修并本机复测 `sidecar_roundtrip` 通过；CI Linux 仍为必过项。新依赖/许可/定位约定详见 DEC。
 - **GitHub 分支保护勾选 `onnx` required check**：需仓库管理员在 GitHub 分支保护中手动确认；Agent 无仓库设置权限（W4-X2）。
 
 ## 6. 交接约定
@@ -97,7 +96,7 @@
 - 启动前确保文本与图片模型及 ORT：首次运行执行 `scripts/fetch-embedding-model.ps1`（下载 distiluse 文本模型到 `<app_data>/models/distiluse-base-multilingual-cased-v2/`，以及多语种 CLIP 图片模型到 `<app_data>/models/multilingual-clip-vit-b32/`；可用 `PKE_EMBED_MODEL_DIR`/`PKE_IMAGE_MODEL_DIR` 覆盖，图片模型约 602 MiB）；ORT 1.17.3 动态库由 `ORT_DYLIB_PATH`/`PERKNOW_ORT_DYLIB` 提供（`run-desktop.ps1` 会探测 `%LOCALAPPDATA%\PerKnowBase\onnxruntime.dll` 与仓库 `.tmp\ort-win`）。任一模型或运行库缺失会直接启动失败，不回退纯文本/占位。
 - 完整混合检索需确认 `<app_data>/qdrant/bin/qdrant(.exe)` 存在；缺失时自动 BM25-only 属预期降级。旧库首次检索会按语义模型自动重建向量索引（`rebuild_vectors`，首次可能较慢；旧 collection 无 `image` 命名向量时也会自动重建）。
 - LLM：设置页启用后使用 `AppSettings.llm` + 系统凭据库密钥（`settings_set_llm_secret`）；默认 `enabled=false` 可用开发兜底环境变量 `PKE_LLM_*`；无配置时总结模式降级为拼接上下文。
-- W4 索引快照等 W4-B1（见 §5）；新依赖按 BAN-20 先 DEC + `LICENSES/`；模型与 ORT 的分发/打包归 W5。
+- 新依赖按 BAN-20 先 DEC + `LICENSES/`（W4-C1 Python sidecar 依赖已登记 §1b）；模型与 ORT 的分发/打包归 W5。sidecar 集成测试（`sidecar_roundtrip`、`multiformat_fixtures`）需 Python 能 import `perknow_parsers` 且 W4 依赖已安装（`pip install -e python/parsers`；本机已装）。
 
 **新会话阅读顺序**：`AGENTS.md` §1 → 本文件 → `decisions.md` §3 索引 → 与任务相关的契约/代码。
 

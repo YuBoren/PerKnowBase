@@ -39,6 +39,19 @@
 >
 > **image 的 lock 级传递依赖**（未直接使用）：png 0.18（MIT OR Apache-2.0）、zune-jpeg 0.5（MIT OR Apache-2.0）、zune-core 0.5（MIT OR Apache-2.0）、moxcms 0.8（BSD-3-Clause OR Apache-2.0）、byteorder-lite 0.1（Unlicense OR MIT）、pxfm 0.2（MIT）、num-traits 0.2（MIT OR Apache-2.0）等（仅 png/jpeg 解码路径，`default-features=false` 关闭多余格式）。引入记录见 DEC-20261221-53。
 
+## 1b. Python sidecar（python/parsers，C；版本与 `python/parsers/pyproject.toml` 精确 pin 一致）
+
+| 依赖 | 版本 | 许可 | 用途 | 引入者 |
+|---|---|---|---|---|
+| pypdf | 7.4.2 | BSD-3-Clause | PDF 文本层抽取/页数（W4-C1，native sidecar） | C（DEC-20261221-56） |
+| python-docx | 1.2.0 | MIT | DOCX 段落/表格/内嵌图读取（W4-C1） | C（DEC-20261221-56） |
+| openpyxl | 3.1.5 | MIT | XLSX 按 sheet 读取（W4-C1） | C（DEC-20261221-56） |
+| lxml | 5.3.0 | BSD-3-Clause | python-docx 的 XML 解析（传递依赖） | C（DEC-20261221-56） |
+| typing_extensions | 4.16.0 | PSF-2.0 | python-docx 的依赖（传递） | C（DEC-20261221-56） |
+| et-xmlfile | 2.0.0 | MIT | openpyxl 的依赖（传递） | C（DEC-20261221-56） |
+
+> 以上仅运行在独立 Python sidecar 进程（stdio JSON-RPC），不链接进 Rust 二进制；HTML/CSV 用 Python 标准库（html.parser/csv），不新增依赖。
+
 ## 2. 前端（apps/ui，D；版本与 `pnpm-lock.yaml` 一致）
 
 | 依赖 | 版本 | 许可 | 用途 | 引入者 |

@@ -1,8 +1,9 @@
-# python/parsers — 解析 sidecar（C）
+# python/parsers — 解析 sidecar（owner：C）
 
-> W1 状态：**真实解析 txt / md / json / code / ipynb**（native 直读）+ 解析缓存写入；PDF/docx/html/csv/xlsx/图片在 W4 由 MinerU 适配器接入。
-> 协议：NDJSON JSON-RPC（契约 §6）；产物：`ParsedDocument`（data-model §2.4）；缓存：§7。
-> 契约指针：contracts/interface-contracts.md §6、contracts/data-model.md §2.4/§5.2/§7、contracts/schemas/sidecar.schema.json。
+> W4 状态：**native 模式解析除 `other` 外的全部 FileKind**——txt/md/json/code/ipynb（W1）+ PDF/docx/HTML/CSV/XLSX/图片（W4-C1，DEC-20261221-56）；
+> 解析缓存写入按 data-model §7（含 Windows 长路径保护，DEC-20261221-57）；抽取图写 `<cache_dir>/assets/`。
+> 协议：NDJSON JSON-RPC（契约 §6）；产物：`ParsedDocument`（data-model §2.4）。
+> 契约指针：`contracts/interface-contracts.md` §6、`contracts/data-model.md` §2.4/§5.2/§7、`contracts/schemas/sidecar.schema.json`。
 
 ## 1. 职责与边界
 
@@ -10,79 +11,72 @@
 |---|---|
 | 收 Rust 的 NDJSON 帧，返回 `ParsedDocument`（§2.4） | 不写 kb.sqlite3、不连 Qdrant、不改 files/ 下原文件（BAN-10） |
 | 协议版本协商、health 探活、cancel、shutdown（§6.2–§6.4） | 不做端口/进程管理（Rust 侧 `crates/pipeline` 负责） |
-| native 直读：txt/md/json/code/ipynb | 不解析 PDF/Office/图片（W4 MinerU；当前显式回 `PARSE_UNSUPPORTED`） |
-| 只写调用方给的 `cache_dir`（§7：`parsed.json` + `meta.json`，原子替换） | 不校验路径（BAN-12：canonicalize + 前缀校验在 Rust 侧） |
-| stdout 只输出协议帧，日志走 stderr（UTF-8） | 不在 stdout 打任何调试信息（BAN-10 的传输侧） |
+| native 解析全部格式（见 §3）；写出 `parsed.json`/`meta.json` + 抽取图 assets | 不集成 MinerU（后续可选增强）；OCR 为【扩展】 |
+| 只写调用方给的 `cache_dir`（§7 缓存 + `assets/`） | 不校验路径（BAN-12：canonicalize + 前缀校验在 Rust 侧） |
+| stdout 只输出协议帧，日志走 stderr（UTF-8） | 不在 stdout 打任何调试信息 |
 
 ## 2. 模块
 
 | 文件 | 作用 |
 |---|---|
-| `src/perknow_parsers/protocol.py` | NDJSON 帧编解码、信封校验、§6.3 错误码 ↔ app_code 映射、32 MiB 单行上限 |
-| `src/perknow_parsers/models.py` | 契约报文的 dataclass（ParsedDocument/Block/ParseWarning/SourceLocation/ParseOptions 等），枚举大小写与 §2.4/§5.2 一致 |
-| `src/perknow_parsers/native_parser.py` | txt/md/json/code/ipynb 的纯函数解析（块类型、`source_location`、warnings） |
-| `src/perknow_parsers/cache.py` | 缓存目录/选项哈希、`parsed.json` + `meta.json` 原子写入（§7） |
-| `src/perknow_parsers/server.py` | 方法分发、initialize 守卫、cancel、shutdown、native/echo/golden 三种模式 |
+| `src/perknow_parsers/protocol.py` | NDJSON 帧编解码、信封校验、错误码映射、32 MiB 单行上限 |
+| `src/perknow_parsers/models.py` | 契约报文 dataclass（ParsedDocument/Block/ParseWarning/SourceLocation/…） |
+| `src/perknow_parsers/errors.py` | `NativeParseError`（native_parser / native_formats 共用，避免循环导入） |
+| `src/perknow_parsers/native_parser.py` | 文本类格式（txt/md/json/code/ipynb）+ 入口 `parse_native` / `parse_native_bytes`、kind 解析与 `EMPTY_TEXT` 兜底 |
+| `src/perknow_parsers/native_formats.py` | W4-C1：PDF（pypdf）/DOCX（python-docx）/XLSX（openpyxl）/HTML（html.parser）/CSV（csv）/图片（IMAGE 块）与内嵌图抽取 |
+| `src/perknow_parsers/cache.py` | 缓存目录/选项哈希、原子写 `parsed.json`+`meta.json`、`write_assets`、Windows `\\?\` 长路径保护 |
+| `src/perknow_parsers/server.py` | 方法分发、initialize 守卫、native/echo/golden 三模式；binary/文本分支、assets 写 cache_dir |
 | `src/perknow_parsers/__main__.py` | stdio 入口（`python -m perknow_parsers`） |
-| `tests/` | 协议/模型/解析/缓存/分发/黄金报文单测（stdlib unittest） |
 
-W4 待建（同一目录，见 docs/project-structure.md §4.3）：`mineru_adapter.py`（四档模式 + 定位符）。
+## 3. 支持的格式（native）
 
-## 3. 怎么跑
+| kind | 解析 | 输出/定位 |
+|---|---|---|
+| text / markdown / json / code / notebook | W1 规则（段落/标题/围栏/列表/JSON 校验/ipynb cell） | `SourceLocation.text` / `notebook` |
+| PDF | pypdf 逐页 `extract_text()`；`options.page_range` 1-based 闭区间 | 每页一个有文本的 TEXT 块，`SourceLocation.pdf(page=1-based)`；`page_count`=总页数；加密→`PARSE_FAILED(encrypted_pdf)`，坏文件→`invalid_pdf`；无文本→`EMPTY_TEXT` |
+| DOCX | python-docx `iter_inner_content()`（正文顺序）：Heading 1..6/Title→TITLE(level)，List Bullet/Number/Paragraph→LIST，其余→TEXT；表格→TABLE(`sheet="table-N"`)；空段落跳过 | **逻辑行号** `SourceLocation.text`（每段落/表格行占连续逻辑行；docx 无页码）；内嵌 `word/media/*.{png,jpg,jpeg}`→IMAGE(`assets/docx-N.ext`，仅 cache 打开时) |
+| XLSX | openpyxl `read_only=True, data_only=True` | 每 sheet 一个 TABLE 块（`TableData.sheet=sheet 名`、rows 字符串化：None→""、整数不带 .0、日期 isoformat）；`SourceLocation.table(sheet)`（row/col=None）；空 sheet 也给空 TABLE 块（chunker 不产块）；坏文件/旧 `.xls`→`PARSE_FAILED(invalid_xlsx)` |
+| CSV | stdlib csv | 一个 TABLE 块，`sheet=rel_path 文件名`，rows=全部记录（行宽不足补 ""、末尾全空行丢弃）；`SourceLocation.table(sheet,row=0)`；空→EMPTY_TEXT |
+| HTML | stdlib html.parser：h1-6→TITLE(level)、p/blockquote→TEXT、li→LIST、pre→CODE、tr→TEXT（单元格 " | "）；script/style/noscript/template 丢弃 | 源码真实行号 `SourceLocation.text`；`<title>` 只在正文无块时兜底（避免与 `<h1>` 重复）；`<table>` 行按 TEXT |
+| image（jpg/jpeg/png） | 不读像素、不 OCR | 单个 IMAGE 块：`text=None`、`image.rel_path=rel_path`、`SourceLocation.image(rel_path)`、无警告 |
+| other | 不支持 | `PARSE_UNSUPPORTED`（reason=format_not_supported） |
 
-无第三方运行时依赖（pyproject.toml 的 `dependencies = []`）：
+- **抽取图资产**：`parse_native_bytes` 返回 `assets`（`assets/<name>` → bytes）；server 仅当 `cache_enabled 且 cache_dir 非空` 时写 `<cache_dir>/assets/` 并让文档带抽取图 IMAGE 块（`SourceLocation.image(file="assets/...")`）；cache 关闭/无 cache_dir 时不产出抽取图块。PDF 内嵌图只抽 png/jpg（pypdf `page.images`；其它编码静默跳过）。
+- **定位约定**：`SourceLocation` 的变体与契约 §2.3 一致；DOCX 的逻辑行号/HTML 的行号是“可回指到文档行”的最佳努力（由 DEC-20261221-56 记录）。
+- 错误：`PARSE_FAILED`（-32010）、`PARSE_UNSUPPORTED`（-32011）、`PATH_NOT_FOUND`（-32012）；依赖缺失 → `PARSE_FAILED` reason=`parser_dependency_missing`（懒 import，缺依赖不影响文本格式）。
+
+## 4. 依赖（BAN-20，见 DEC-20261221-56 / LICENSES §1b）
+
+```toml
+pypdf==7.4.2            # BSD-3-Clause  PDF 文本层抽取/页数
+python-docx==1.2.0      # MIT            DOCX
+openpyxl==3.1.5         # MIT            XLSX
+lxml==5.3.0             # BSD-3-Clause   python-docx 的 XML 解析（传递）
+typing_extensions==4.16.0  # PSF-2.0     python-docx 传递
+et-xmlfile==2.0.0       # MIT            openpyxl 传递
+```
+
+这些只在独立 Python sidecar 进程里使用（stdio JSON-RPC），不链接进 Rust 二进制。CI 的 `python (sidecar)` 作业用 `pip install -e python/parsers` 自动安装；Rust 的 `rust` 作业若未安装，`multiformat_fixtures` 会打印 skip（W4 解析回归以 python 作业为准）。HTML/CSV 用标准库。
+
+## 5. 怎么跑 / 怎么测
 
 ```bash
-# A. 不安装，直接用源码
+# 不安装直接跑源码（文本格式无需第三方依赖；PDF/docx/xlsx 需先 pip install -e python/parsers）
 PYTHONPATH=python/parsers/src python -m perknow_parsers --log-level info
 
-# B. 可编辑安装（生成 perknow-parsers 命令）
-python -m pip install -e python/parsers
-perknow-parsers --mode native
-```
-
-stdin 每行一帧请求，stdout 每行一帧响应；退出码 `0`（正常/EOF/shutdown）、`2`（帧级协议错误，Rust 侧应重启）。
-
-模式：
-
-| 模式 | 行为 | 用途 |
-|---|---|---|
-| `--mode native`（默认） | 真实解析 txt/md/json/code/ipynb 并写 `cache_dir`；其它格式回 `-32011` | 生产/Rust 联调 |
-| `--mode echo` | initialize/health/cancel/shutdown 按契约回固定值；parse_file 返回 `blocks=[]` + `FALLBACK` | 只验证 stdio 与错误码 |
-| `--mode golden` | 回放 `tests/mocks/sidecar/` 的契约样例（替换 file_id/rel_path/kind） | 给 Rust/D 做协议级 mock |
-
-- `initialize` 的 `supported_formats` 上报的是 **FileKind 取值**（`text/markdown/json/notebook/code`）；`mineru_version` 在 W4 前为 `unavailable`（不假装有 PDF/Office 能力）。
-- `parse_file` 的 `format` 接受 FileKind 或常见扩展名（`md/txt/ipynb/py/...`）；扩展名→kind 的映射也在 Rust 侧 `kinds.rs` 保留一份（评审项 C-9 待 0.1.2 定稿）。
-- 编码：UTF-8（含 BOM）优先，失败退 GB18030 并加 `FALLBACK` 警告，再不成功用有损 UTF-8。
-
-## 4. 怎么测
-
-```bash
-# 从仓库根跑（CI 同命令）
+# 测试（仓库根；CI 同命令）
 python -m unittest discover -s python/parsers/tests -t python/parsers -v
+python tests/integration/fixtures/check_fixtures.py
 ```
 
-- 89 项单测覆盖：帧编解码/错误映射、native 解析（段落/标题/围栏/列表/ipynb cell/json/代码）、缓存写入、server native 端到端（缓存命中、缺文件 -32012、格式不支持 -32011、坏 ipynb -32010）。
-- 装了 `jsonschema` 时 `test_golden.py` 按 schema 校验黄金报文；没装则用仓库内置校验器（不把降级当已通过）。
-- CI 作业 `python (sidecar)` 已跑同一命令（`.github/workflows/ci.yml`）。
+- **102+ 单测**：协议/模型/缓存/分发/黄金报文 + native 文本 + W4 格式（`test_native_formats.py`：CSV 行宽/sheet、HTML script 丢弃与 title 兜底、PDF page_range/加密、DOCX 抽取图/with_assets、server 写 assets、cache 长路径/资产路径守卫）+ **fixtures 回归**（`test_integration_fixtures.py` 按 manifest 断言 12 个样例的 block_types/text_contains/page_count/warnings/table/images）。
+- 缓存：`parsed.json` + `meta.json` 原子写；**W4-C2** 修复 Windows 下 `<cache>/.../<hash>/parsed.json.tmp-<pid>` 超过 MAX_PATH(260) 导致的本机 sidecar round-trip INTERNAL：`cache._long_path` 对长路径加 `\\?\` 前缀（mkdir/write/replace/read_meta/write_assets），返回的 cache_path 仍为原路径。
+- 模式：`--mode native`（默认，真实解析全部格式）；`--mode echo`（空块+FALLBACK）；`--mode golden`（回放 `tests/mocks/sidecar/`）。
+- `initialize.supported_formats` 现为 11 个 FileKind（除 other）；`mineru_version` 在 native 模式下仍报 `unavailable`。
 
-## 5. 黄金报文与 fixtures
+## 6. 明确不做 / 后续
 
-- 报文样例：`tests/mocks/sidecar/`（唯一来源，见该目录 README）。改样例必须同 PR 改 `tests/test_golden.py` 的覆盖断言。
-- 输入样例文件：`tests/integration/fixtures/`（PC-03）；`native` 解析器对它们的输出已与 manifest 期望对齐。
-
-## 6. 明确不做（W1）
-
-PDF/docx/html/csv/xlsx/图片解析、OCR、MinerU 四档模式、并发 worker（`max_parallel` 只上报，排队在 Rust 侧，§6.4）、cancel 中断正在跑的 native 解析（同步短任务，到达时通常已完成；Rust 侧按 `CANCELLED` 处理）。
-
-## 7. 待定契约（0.1.2，见 DEC-20261211-33）
-
-- `options` 的 `mode/keep_cache` 与 Rust `mineru_mode/cache_enabled` 的映射（C-1）。
-- `cancel.params.id` 与信封 `id` 同名 → 建议 `target_id`（C-4）。
-- 标准 JSON-RPC 错误码（-326xx）缺 app_code 映射（C-8）。
-- `format` 取值集（FileKind vs 扩展名）（C-9）。
-- 本实现同时接受 `id`/`target_id`，并在 `data.reason` 带 `reason` 字段，便于契约定稿后只改文档。
-
-## 8. 禁令自检
-
-BAN-10（不写库/不连 Qdrant/不改原文件）、BAN-12（路径校验在 Rust）、BAN-16（日志不含正文/绝对路径）、BAN-19（代码与样例不含本机绝对路径）、BAN-20（无新增依赖）。
+- MinerU 适配（`mineru_adapter.py`，四档模式/PDF OCR/复杂版式）不在 W4-C1；PDF 仅文本层（扫描件 → `EMPTY_TEXT`，OCR 为扩展）。
+- 旧 `.xls` 尽力而为（当前 openpyxl 打不开 → `PARSE_FAILED`）；PPT/图片内文字 OCR 不做。
+- 并发 worker / 空闲回收（W2/W4 由 Rust 侧单飞排队；`max_parallel` 只上报）、cancel 中断正在跑的 native 解析（同步短任务；Rust 侧按 CANCELLED 处理）。
+- 文档内抽取图目前只覆盖 DOCX/PDF 的 png/jpg（复杂 EMF/WMF 不抽）；PDF 大文档/加密/字体编码差异的鲁棒性后续可换 MinerU/OCR 增强。

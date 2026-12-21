@@ -70,6 +70,8 @@
 
 | 编号 | 标题 | 状态 | 影响 | 契约版本 |
 |---|---|---|---|---|
+| DEC-20261221-57 | W4-C2 sidecar round-trip 长路径失败根因（Windows MAX_PATH 缓存临时文件名）与 `\\?\` 修复 | Proposed | C、A、B | 0.1.6 |
+| DEC-20261221-56 | W4-C1 多格式解析：sidecar native 扩展 PDF/docx/html/csv/xlsx/图片（pypdf + python-docx + openpyxl） | Proposed | C、A、B、D | 0.1.6 |
 | DEC-20261221-55 | W4-A2 `kb_rebuild` 初版编排：整库重建 + `rebuild_state` 断点 + 设置快照对齐 | Accepted | A、B、C、D | 0.1.6（实现） |
 | DEC-20261221-54 | W4-A1 导出/导入接入索引快照：`kb/index/**`、`manifest.index.tantivy`、恢复失败回退整库重建 | Accepted | A、B、C | 0.1.6（实现） |
 | DEC-20261221-53 | W4-B2 图片向量化 + `SearchFilters` 全链路：多语种 CLIP（512 维 `image` 命名向量）+ 引入 `image` 0.25；`ImageRef`/`Embedder` 增图片字段与方法（契约 0.1.6 候选） | Accepted | B、C、A、D、CI | 0.1.6（待 A 落版本号） |
@@ -133,6 +135,60 @@
 ---
 
 ## 4. 决策详情（最新在上）
+
+
+### DEC-20261221-57 W4-C2 本机 sidecar round-trip 长路径失败：根因（Windows MAX_PATH 缓存临时文件名）与 `\\?\` 修复
+
+- 日期：2026-12-21　决策者：C　状态：Proposed　契约版本：0.1.6（无契约改动）
+- 影响：C（`python/parsers/cache.py`、fixtures 回归）、A（CI 保持必过）、B（解析缓存）　通知：@A @B　确认：C 已修复并在本机验证　关联：W4-C2、STATUS §5、DEC-20261221-56、data-model.md §7
+
+**根因**：`cargo test -p perknow-pipeline --test sidecar_roundtrip` 在 Windows 本机失败 `INTERNAL: sidecar 内部异常`，并非 Rust 传参/临时路径整体不可用，而是解析缓存写入时 `cache.write` 的原子临时文件名 `parsed.json.tmp-<pid>` 超过 Windows MAX_PATH(260)：测试缓存目录 `<repo>/target/tmp/sidecar-roundtrip/<kb_uuid>/cache/<file_uuid>/native-1-<16hex>/<64hex>` 长 240 字符，`parsed.json`(251) 能写，`parsed.json.tmp-<pid>`(≈263) 抛 `FileNotFoundError`，被 server `handle()` 的兜底 except 转成 `SIDECAR_INTERNAL` → Rust `INTERNAL: sidecar 内部异常`。直接调用同一参数若目录更短（或不用原子临时名）能成功，故之前误判为“长临时路径/权限”。已用最小 Python 复现脚本验证（240 字符目录 mkdir/直写 parsed.json OK，带 .tmp-12345 失败）。
+
+**修复**：`cache.py` 新增 `_long_path(path)`：仅当 `os.name == 'nt'` 且路径 `>= 240` 字符时，对真实文件操作使用 `\\?\` 扩展长度前缀（UNC 用 `\\?\UNC\...`）；`write` 的 mkdir、`_atomic_write`（tmp+os.replace）、`read_meta` 与新增 `write_assets` 都走该包装；返回给调用方/写入 `ParsedDocument.cache_path` 的仍是原始路径（不带前缀），契约缓存布局 `<cache>/<file_id>/<parser_version>-<options_hash>/<content_hash>/` 不变。非 Windows/短路径行为不变。加回归单测 `test_write_supports_windows_long_cache_paths`（目录+临时名 >260 仍可写/读/无残留）。
+
+**验证**：本机 `cargo test -p perknow-pipeline --test sidecar_roundtrip` 两条（`markdown_parse_writes_cache_and_hits_it`、`notebook_cells_keep_cell_locations`）现均通过（修复前均 INTERNAL）；`python -m unittest discover -s python/parsers/tests -t python/parsers` 全过；CI Linux 本来就未触发（路径长度<260/无盘符规则），修复不改变 Linux 行为，保持必过。
+
+**影响**：
+- [x] C：`python/parsers/src/perknow_parsers/cache.py`（`_long_path`/`write`/`_atomic_write`/`read_meta`/`write_assets`）、`tests/test_cache.py` 新测试
+- [x] C：STATUS §5 该阻塞项删除/更新（见 C 的 STATUS 收尾）
+- [ ] A：知悉根因与修复；本机以 `sidecar_roundtrip` 通过为准，CI 保持必过
+
+**回滚**：撤回 `cache._long_path` 包装回到直接 Path 操作（Windows 上长缓存路径会再现 W4-C2 失败）。无数据格式变化。
+
+---
+
+### DEC-20261221-56 W4-C1 多格式解析：sidecar native 扩展 PDF/docx/html/csv/xlsx/图片（pypdf + python-docx + openpyxl）
+
+- 日期：2026-12-21　决策者：C　状态：Proposed　契约版本：0.1.6（不改字段/枚举/命令；仅实现 §5.2 的格式解析路径）
+- 影响：C（`python/parsers`、`crates/pipeline`、fixtures 回归）、A（契约 §5.2 路径措辞/CI python 作业/许可）、B（图片嵌入以文搜图端到端）、D（多格式结果 UI/fixtures manifest）　通知：@A @B @D　确认：C 已实现并测试，待 A 确认依赖与路径措辞　关联：W4-C1、DEC-20261221-53、DEC-20261221-51、FR-12/F-12/F-11/FR-04、data-model.md §5.2/§2.4、BAN-20
+
+**决策**：
+① **实现路径**：W4-C1 在 sidecar 的 `--mode native` 里直接实现 PDF/docx/html/csv/xlsx/图片 解析（`native_parser.py` 扩展；二进制类走 `parse_native_bytes`），**不依赖 MinerU 安装**（MinerU 适配器仍留作后续可选增强）。data-model §5.2“解析路径”一列写的是 MinerU；本 DEC 记录实际落地为 native 解析，输出契约（`ParsedDocument`/`Block`/`SourceLocation`/`warnings`）不变，请 A 后续把该列措辞调整为 “native（pdf/docx/html/csv/xlsx/image）”。`initialize.supported_formats` 上报全部 11 个 FileKind（不再有 W4 待建告警）；`mineru_version` 仍如实报 `unavailable`。
+② **新增 Python 依赖（BAN-20；仅 sidecar 进程，不进 Rust 二进制）**：`pypdf==7.4.2`（BSD-3-Clause，PDF 文本层抽取/页数）、`python-docx==1.2.0`（MIT，DOCX 段落/表格/图片）、`openpyxl==3.1.5`（MIT，XLSX 按 sheet 读取）；传递依赖 `lxml==5.3.0`（BSD-3-Clause）、`typing_extensions==4.16.0`（PSF-2.0）、`et-xmlfile==2.0.0`（MIT）。写入 `python/parsers/pyproject.toml dependencies`（精确 pin），并在 `LICENSES/THIRD-PARTY.md` 新增 Python sidecar 表（§1b）。CI `python (sidecar)` 作业本就走 `pip install -e python/parsers`，会自动装这些依赖；Rust `rust` 作业的既有 sidecar_roundtrip 只用 text/md/ipynb，不触发新依赖导入（在函数内惰性 import）。
+③ **PDF（pypdf）**：逐页 `extract_text()`，每个有文本的页一个 TEXT 块（页内空行分段可保留为同块）；`SourceLocation.pdf(page=1-based, bbox=None)`；`page_count`=总页数；`options.page_range{start,end}`（1-based 含端点）只取该范围页但仍报总页数；加密 PDF → `PARSE_FAILED`（reason=encrypted_pdf，retryable）；损坏/不可解析 → `PARSE_FAILED`（reason=invalid_pdf）；扫描件无文本 → `blocks=[] + EMPTY_TEXT`（OCR 为扩展）。PDF 内嵌图（`page.images` 中 png/jpeg）尽力抽取为 `assets/pdf-<page>-<n>.<ext>` 的 IMAGE 块（见 ⑥；取不到/不支持的格式静默跳过，不使整篇失败）。
+④ **DOCX（python-docx）**：按 `document.iter_inner_content()` 的正文顺序：段落 `style.name` 为 `Heading 1..6`/`Title` → TITLE（level=1..6／Title=1），`List Bullet`/`List Number`（含 Localized 不带）→ LIST，其余非空段落 → TEXT；空段落跳过。表格 → `TABLE` 块（`TableData(sheet="table-<n>", rows)`，行文本按单元格 `cell.text`、空为 ""）。**定位**：docx 无页码；用文档顺序的“逻辑行号” `SourceLocation.text(line_start, line_end)`（每个段落/表格占连续逻辑行，表格每行按渲染行计）——写入本 DEC 向 A/B/D 说明（fixtures notes 允许文件级或行号）。内嵌图（`word/media/*` 中 png/jpg/jpeg，按条目名排序）→ IMAGE 块（`assets/docx-<n>.<ext>`）追加在正文块之后；其它格式跳过。
+⑤ **XLSX（openpyxl read_only+data_only）**：每个 sheet 一个 `TABLE` 块：`TableData(sheet=sheet 名, rows=所有非空行)`，单元格值转字符串（`None`→""、整数不带 `.0`、浮点用 repr、日期 isoformat）；`SourceLocation.table(sheet)`（row/col=None）；空 sheet 也产出空 TABLE 块（chunker 不会产块）。`.xls` 旧格式 best-effort：openpyxl 打不开 → `PARSE_FAILED`（reason=invalid_xlsx），不冒充支持。损坏/加密 → `PARSE_FAILED`。
+⑥ **CSV（stdlib csv）**：一个 TABLE 块，`sheet = rel_path 文件名（basename）`，rows 为全部记录（行宽不足补 ""，末尾全空行丢弃），`SourceLocation.table(sheet, row=0)`；空文件 → EMPTY_TEXT。
+⑦ **HTML（stdlib html.parser）**：`h1..h6`→TITLE(level)、`p`→TEXT、`li`→LIST、`pre`→CODE、`tr`→TEXT（单元格以 " | " 连接）、其余正文文本忽略；`script/style/noscript/template` 内容丢弃；`<title>` 只在正文没有任何块时作为 TITLE 兜底（避免与 `<h1>` 重复）；文本空白折叠为单空格；`SourceLocation.text` 用原文真实行号（HTMLParser.getpos 的起止标签行）。`<table>` 的行按 TEXT 输出（不造 table sheet 语义；table 块仅 csv/xlsx/docx）。
+⑧ **图片（独立文件）**：`jpg/jpeg/png` → 单个 IMAGE 块：`text=None`、`image=ImageRefData(rel_path=rel_path)`、`SourceLocation.image(rel_path)`、`page_count=None`、`warnings=[]`（不产 OCR 文本、不读像素；B 的 CLIP 嵌入按 `files/<rel_path>` 取像素）。**抽取图**：解析结果同时返回 `assets`（相对缓存目录的 `assets/<safe name>` → bytes）；server 仅在 `cache_enabled 且 cache_dir 非空` 时写入 `<cache_dir>/assets/`（用 cache 的 Windows 长路径保护），此时文档带抽取图 IMAGE 块；cache 关闭/无 cache_dir 时不产出抽取图块（避免引用不存在的资产）。独立图片不受此开关影响。chunker 对 IMAGE 块沿用 B 的实现（content=image.rel_path、chunk_type=image、token_count=0）。
+⑨ **Rust 侧**：`crates/pipeline/src/kinds.rs::supports_native` 扩为除 `Other` 外的全部 11 个 kind；`SidecarParser::parse` 的不支持提示改为 native 不支持；`ParserConfig.native_parser_version` 保持 `native-1`（W1-W3 的文本格式输出未变；新格式此前不会解析成功，无旧缓存可失效）；`parse_file` 请求/响应字段不变。`fs`/`sync` 的 kind 映射（`tree.rs`）本就覆盖这些扩展名，无需改。
+⑩ **fixtures 回归**：新增 `python/parsers/tests/test_integration_fixtures.py`，读取 `tests/integration/fixtures/manifest.json` 对 12 个 fixture 逐个调用 native 解析并断言 `block_types`(exact 或包含)/`text_contains`/`page_count`/`warnings`/`table`(csv rows/cols/sheet、xlsx sheets)/`images`；`manifest.json` 中 pdf/docx/html/csv/xlsx 的 `parser` 标签由 `mineru` 改为 `native`（与实现一致，字节/hash 不变）。Rust 侧新增 `crates/pipeline/tests/multiformat_fixtures.rs` 可选（依赖安装时跑：真实 sidecar）不强制——本 DEC 先用 Python 回归（CI python 作业装依赖）；如 A 愿意在 rust 作业加 pip install，可再补 Rust 端到端 fixtures。旧 sidecar golden/协议测试不变（golden 的 `parse_file` 回放只在 format 属于 native kinds 时改 kind，期望样例用 text 类）。**实现时核实**：`docx/summary.docx` 字节中并不含 manifest 原列的 `椭偏仪`（那是 xlsx `Params` 的内容；生成脚本与解包核实），已从 docx 的 `expect.text_contains` 移除并更新 `manifest.updated_at=2026-12-21`，样例字节/hash 不变、`check_fixtures.py` 通过。
+
+**理由**：W4-C1 判据“PDF/docx/html/xlsx/csv/图片：sidecar/native 解析、错误映射、缓存与 fixtures 回归”；MinerU 安装体积/渠道未定且当前环境没有，轻量 pure-Python/成熟库足以覆盖 W4 验收样例与常见文档；把解析放 sidecar native 模式可直接复用既有缓存/协议/错误映射。新依赖均为宽松许可（MIT/BSD/PSF），仅 sidecar 进程使用。
+
+**影响**：
+- [x] C：`python/parsers/src/perknow_parsers/native_parser.py`（+formats）、`server.py`（binary 分支/资产写）、`cache.py`（write_assets）、`pyproject.toml` 依赖；`python/parsers/README.md`
+- [x] C：`crates/pipeline/src/kinds.rs`、`parser.rs`（提示/文档/单测）；`crates/pipeline/README.md`
+- [x] C：`python/parsers/tests/test_integration_fixtures.py`、`test_native_formats.py`、`test_native_parser.py` 等新单测；`tests/integration/fixtures/manifest.json` parser 标签（mineru→native）+ docx 错误期望修正；`crates/pipeline/tests/multiformat_fixtures.rs`（真实 sidecar+chunker，缺 Python 依赖时 skip）；`tests/integration/fixtures/README.md`
+- [x] C：`crates/sync/src/worker.rs` 补图片块嵌入分流（`chunk_type=image` → `embed_image_chunks`，独立图/抽取图 abs_path 解析同 kb::ingest；`IndexItem.model_id` 使用 image_model_id）+ sync 集成测试
+- [x] C：`LICENSES/THIRD-PARTY.md` §1b Python sidecar 表（6 个包）与 DEC-20261221-56/57
+- [ ] A：确认依赖/许可；把 `contracts/data-model.md` §5.2 的解析路径列措辞更新为 native（或认可本 DEC 记录）；知悉 CI python 作业会 pip 安装 pyproject 依赖
+- [ ] A/D：知悉 docx 用逻辑行号定位、HTML 用源码真实行号、xlsx/csv 用 table(sheet,row)；`manifest.json` parser 标签已改 native
+- [ ] B：图片嵌入端到端（独立图片 IMAGE 块已产出；抽取图在 cache 打开时写 `cache_path/assets`）；D：W4-D3 多格式展示
+
+**回滚**：删除 `native_parser` 的 W4 分支/资产写与 pyproject 依赖、`supports_native` 退回 5 个 kind、manifest parser 标签回 mineru、撤回 LICENSES §1b；无表/契约字段/生成物改动。
+
+---
 
 
 ### DEC-20261221-55 W4-A2 `kb_rebuild` 初版编排：整库重建 + `rebuild_state` 断点 + 设置快照对齐
