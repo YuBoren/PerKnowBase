@@ -11,8 +11,9 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use perknow_contracts::{
-    AppError, AppResult, ChunkOptions, ChunkStrategy, Distance, FileError, FileKind, FileNode,
-    FileRef, IndexItem, IndexStatus, MineruMode, ParseOptions, ParseStatus, VectorCfg,
+    AppError, AppResult, ChunkOptions, ChunkStrategy, ChunkType, Distance, DocumentChunk,
+    FileError, FileKind, FileNode, FileRef, ImageRef, IndexItem, IndexStatus, MineruMode,
+    ParseOptions, ParseStatus, SourceLocation, VectorCfg,
 };
 use perknow_core::{
     io_error, new_file_id, now_ms, now_rfc3339_ms, sha256_file, to_rfc3339_ms, CancelToken,
@@ -235,26 +236,95 @@ async fn ingest_one(
         return Ok(FileOutcome::Failed);
     }
 
-    // 嵌入：有 Embedder 就批量算向量；模型不可用/失败 → 本文件失败并写错误（明确暴露）。
-    let mut vectors: Vec<Vec<f32>> = Vec::new();
-    let mut model_id = settings.embedding.model_id.clone();
+    // 嵌入：有 Embedder 就批量算向量；文本块走文本语义模型，图片块走图片塔（W4-B2）。
+    // 模型不可用/失败 → 本文件失败并写错误（明确暴露，不静默写空向量）。
+    let mut vectors: Vec<Vec<f32>> = vec![Vec::new(); chunks.len()];
+    let mut item_model_ids: Vec<String> = vec![settings.embedding.model_id.clone(); chunks.len()];
     if let Some(embedder) = embedder {
-        match embedder.embed_chunks(&chunks).await {
-            Ok(embedded) if embedded.len() == chunks.len() => {
-                vectors = embedded.into_iter().map(|item| item.vector).collect();
-                model_id = embedder.model_id().to_owned();
+        let text_chunks: Vec<DocumentChunk> = chunks
+            .iter()
+            .filter(|chunk| chunk.chunk_type != ChunkType::Image)
+            .cloned()
+            .collect();
+        if !text_chunks.is_empty() {
+            match embedder.embed_chunks(&text_chunks).await {
+                Ok(embedded) if embedded.len() == text_chunks.len() => {
+                    let mut embedded = embedded.into_iter();
+                    for (position, chunk) in chunks.iter().enumerate() {
+                        if chunk.chunk_type == ChunkType::Image {
+                            continue;
+                        }
+                        if let Some(item) = embedded.next() {
+                            vectors[position] = item.vector;
+                            item_model_ids[position] = embedder.model_id().to_owned();
+                        }
+                    }
+                }
+                Ok(_) => {
+                    mark_failed(
+                        repo,
+                        &mut node,
+                        perknow_core::internal_error("embedder returned a mismatched vector count"),
+                    )?;
+                    return Ok(FileOutcome::Failed);
+                }
+                Err(error) => {
+                    mark_failed(repo, &mut node, error)?;
+                    return Ok(FileOutcome::Failed);
+                }
             }
-            Ok(_) => {
-                mark_failed(
-                    repo,
-                    &mut node,
-                    perknow_core::internal_error("embedder returned a mismatched vector count"),
-                )?;
-                return Ok(FileOutcome::Failed);
+        }
+        let image_chunks: Vec<(usize, &DocumentChunk)> = chunks
+            .iter()
+            .enumerate()
+            .filter(|(_, chunk)| chunk.chunk_type == ChunkType::Image)
+            .collect();
+        if !image_chunks.is_empty() {
+            let cache_root = document.cache_path.as_deref().map(PathBuf::from);
+            let mut images = Vec::with_capacity(image_chunks.len());
+            for (_, chunk) in &image_chunks {
+                let image_file = match &chunk.source_location {
+                    SourceLocation::Image { file } => file.clone(),
+                    _ => rel_path.to_owned(),
+                };
+                let abs_path = if image_file == rel_path {
+                    files_root.join(rel_path)
+                } else if let Some(cache_root) = cache_root.as_ref() {
+                    cache_root.join(&image_file)
+                } else {
+                    files_root.join(&image_file)
+                };
+                images.push(ImageRef {
+                    kb_id: kb_id.to_owned(),
+                    file_id: chunk.file_id.clone(),
+                    chunk_id: chunk.chunk_id.clone(),
+                    rel_path: image_file,
+                    abs_path: abs_path.to_string_lossy().to_string(),
+                    content_hash: chunk.content_hash.clone(),
+                });
             }
-            Err(error) => {
-                mark_failed(repo, &mut node, error)?;
-                return Ok(FileOutcome::Failed);
+            match embedder.embed_image_chunks(&images).await {
+                Ok(embedded) if embedded.len() == images.len() => {
+                    let image_model_id = embedder.image_model_id().to_owned();
+                    for ((position, _), item) in image_chunks.iter().zip(embedded) {
+                        vectors[*position] = item.vector;
+                        item_model_ids[*position] = image_model_id.clone();
+                    }
+                }
+                Ok(_) => {
+                    mark_failed(
+                        repo,
+                        &mut node,
+                        perknow_core::internal_error(
+                            "image embedder returned a mismatched vector count",
+                        ),
+                    )?;
+                    return Ok(FileOutcome::Failed);
+                }
+                Err(error) => {
+                    mark_failed(repo, &mut node, error)?;
+                    return Ok(FileOutcome::Failed);
+                }
             }
         }
     }
@@ -271,7 +341,7 @@ async fn ingest_one(
             chunk_type: chunk.chunk_type,
             content: chunk.content.clone(),
             content_hash: chunk.content_hash.clone(),
-            model_id: model_id.clone(),
+            model_id: item_model_ids[position].clone(),
             seq: chunk.seq,
             source_location: chunk.source_location.clone(),
             vector: vectors.get(position).cloned().unwrap_or_default(),

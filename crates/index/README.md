@@ -1,6 +1,6 @@
 # perknow-index（L2）
 
-> owner：B　|　状态：W2 已落地 Qdrant 向量通道（HTTP REST）；快照/恢复在 W4　|　契约：见下
+> owner：B　|　状态：W4 完成（Qdrant 文本+图片命名向量、过滤下推、snapshot/restore）　|　契约：见下
 
 ## 职责
 
@@ -20,7 +20,16 @@ Qdrant/Tantivy 适配、Qdrant 进程生命周期与端口回退、快照、BM25
 | `bm25.rs` | 建索引（幂等）、`upsert`（按 `chunk_id` 先删后加）、`delete`、`update_path`（delete+add）、`search`（jieba 分词，解析失败退化为短语） |
 | `proc.rs` | Qdrant 进程：端口 6333→6342→系统分配、`create_new` 排他锁 + `runtime.json` 探活与残留接管、`/readyz` 200ms×30s、`/healthz`、优雅关闭（`taskkill` 不带 `/F` → 超时强杀） |
 | `qdrant.rs` | W2 向量通道（手写 HTTP REST，不引 `qdrant-client`）：建/校验 collection、points upsert（批 64 `wait=true`）、delete、payload 改 `rel_path`、search（`with_payload=true` 回传元信息）、列 collection |
-| `service.rs` | `IndexService`：`ensure_collection`（Tantivy + Qdrant）、双写 `upsert`、两路 `delete`/`update_path`、`search_vector`；`Bm25Searcher` / `VectorSearcher` 富命中端口 |
+| `service.rs` | `IndexService`：`ensure_collection`（Tantivy + Qdrant 多向量）、双写 `upsert`、两路 `delete`/`update_path`、`search_vector`、`snapshot`/`restore`；`Bm25Searcher`（含过滤命中端口） / `VectorSearcher`（文本 + 图片命中端口） |
+| `qdrant.rs` | W2 向量通道 + W4-B1 快照（创建/流式下载/校验 sha256/删除服务端快照/流式 multipart 上传/恢复后 payload rekey）+ W4-B2 多命名向量（`content`=文本 dim，`image`=图片 512）与 payload 过滤下推（DEC-20261221-52/53） |
+| `bm25.rs` | W4-B2 `search_filtered`：`file_types`/`rel_path_prefix` 下推为 Tantivy 布尔子句；W4-B1 快照复制与恢复 rekey（改写文档 `kb_id`） |
+
+**W4 行为边界**：
+
+- **collection 多向量**：新建/校验的 collection 必须同时有 `content`（size=dim）与 `image`（size=512）；旧 collection 缺 `image` → `INDEX_VERSION_MISMATCH`（触发重建，不就地改配置——Qdrant PATCH 不支持新增向量名）。
+- **图片点**：`IndexItem.chunk_type=image` 的向量写 `image` 命名向量且必须 512 维；文本块写 `content`；同 collection 单快照包含两者。
+- **快照目录**：`out/tantivy/**` + 可选 `out/qdrant.snapshot`（对齐 `data-model.md` §6）；`out` 非空 → `PATH_CONFLICT`；Qdrant 快照流式读写并按服务端 sha256 校验、校验后删除服务端临时快照；恢复失败语义：缺目录 `PATH_NOT_FOUND`，缺/损坏/旧 schema `INDEX_VERSION_MISMATCH`，传输/通道问题 `INDEX_UNAVAILABLE`。
+- **过滤**：`file_types`/`rel_path_prefix` 推给 Tantivy，`file_types`/`chunk_types` 推给 Qdrant；`chunk_types`（Tantivy 无字段）与 `mtime_after` 由检索层结合元数据库补过滤（候选过采样）。
 
 **行为边界（都是刻意的，不要当 bug 改回去）**：
 
@@ -45,6 +54,8 @@ PKE_QDRANT_BIN=/e/dev/qdrant/qdrant.exe cargo test -p perknow-index -- --test-th
 ```
 
 - `tests/qdrant_channel_it.rs`：collection 建/幂等/维度校验、双写 upsert、向量检索、更新 `rel_path`、删除、混批拒绝、BM25-only 降级。
+- `tests/snapshot_it.rs`：Tantivy-only 快照/恢复与 rekey、目标目录校验、缺/损坏快照；真实 Qdrant 快照/覆盖恢复/`kb_id` rekey/损坏 tar 显式失败（需 `PKE_QDRANT_BIN`）。
+- `tests/filter_image_it.rs`：Tantivy `file_types`/`rel_path_prefix` 下推；Qdrant `image` 命名向量检索与 `file_types`/`chunk_types` 过滤（需 `PKE_QDRANT_BIN`）。
 - 真 Qdrant 用例未设 `PKE_QDRANT_BIN` 时跳过并打印 `[skip]`。
 - 集成测试已入库（`tests/qdrant_channel_it.rs`）；需要真 Qdrant 的用例未设 `PKE_QDRANT_BIN` 时打印 `[skip]` 并跳过（CI 即此路径），`bm25_only` 相关用例无外部依赖。
 

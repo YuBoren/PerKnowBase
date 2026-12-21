@@ -11,11 +11,11 @@
 | 阶段 | **Phase-1 / W4：多格式、历史与设置** |
 | 契约版本 | `0.1.5` 已冻结（2026-12-20，密钥只读端口 `SecretProvider`）；下一增量走 `0.1.6`，流程见 `contracts/README.md` §2/§3 |
 | 分支 | `ybr`（开发分支；`master` 稳定） |
-| 当前里程碑 | W4：多格式与图片、历史 UI、设置导入导出；索引快照接入与融合/重构完善 |
+| 当前里程碑 | W4：多格式与图片、历史 UI、设置导入导出；索引快照与 W4-B 已就绪（等 A 接导出/导入） |
 | 本地启动 | 普通模式用 `powershell -ExecutionPolicy Bypass -File scripts/run-desktop.ps1`；约定见 [`AGENTS.md`](AGENTS.md) §11，执行要点见 §6 |
 | 更新日期 | 2026-12-21 |
 
-W3（总结/测试 + 自动同步）已完成并收尾：A 完成 `kb_merge` 初版、keyring 系统凭据库密钥与 0.1.5 `SecretProvider`；B 完成 `LlmGateway`/`llm_probe`、`HistoryService` + `history_*`、真实引用总结与真实多语种语义嵌入（`distiluse-base-multilingual-cased-v2-int8` + WordPiece + 旧库 `rebuild_vectors`），并统一 `LlmProvider` 字面值为 `openai_compat`；C 完成 `notify` watcher、`start/stop`、四类被动事件去抖/周期兜底与缓存/进度收尾（DEC-20261221-51 Accepted）；D 完成三模式检索 UI、引用跳转与 LLM 设置面板。W3-A3（导出索引快照）因 B 的 `snapshot/restore` 尚未实现，顺延 W4-A1/W4-B1。
+**2026-12-21 W4-B 已交付**：B 完成 `IndexService::snapshot/restore`（Tantivy + Qdrant 组合快照，`kb/index/{tantivy,qdrant.snapshot}`，DEC-20261221-52）与图片向量化 + `SearchFilters` 全链路（多语种 CLIP 512 维 `image` 命名向量、`image` 0.25、过滤下推/过采样，DEC-20261221-53）；真实模型 + Qdrant 的以文搜图与过滤集成测试、全工作区测试通过。W3（总结/测试 + 自动同步）已完成并收尾：A 完成 `kb_merge` 初版、keyring 系统凭据库密钥与 0.1.5 `SecretProvider`；B 完成 `LlmGateway`/`llm_probe`、`HistoryService` + `history_*`、真实引用总结与真实多语种语义嵌入（`distiluse-base-multilingual-cased-v2-int8` + WordPiece + 旧库 `rebuild_vectors`），并统一 `LlmProvider` 字面值为 `openai_compat`；C 完成 `notify` watcher、`start/stop`、四类被动事件去抖/周期兜底与缓存/进度收尾（DEC-20261221-51 Accepted）；D 完成三模式检索 UI、引用跳转与 LLM 设置面板。W3-A3（导出索引快照）因 B 的 `snapshot/restore` 尚未实现，顺延 W4-A1/W4-B1。
 
 **W3 验收修复（2026-12-21）**：修复 LLM 设置保存返回 `INTERNAL`（`LlmCfg.timeout_ms` 等大整数 TS 类型改为 `number`，前端不再发送 `BigInt`）；设置页 `INTERNAL` 附加底层 message；保存配置、保存/清除系统凭据库密钥均已实测通过。
 
@@ -38,7 +38,7 @@ W3（总结/测试 + 自动同步）已完成并收尾：A 完成 `kb_merge` 初
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W4-A1 | 导出/导入索引快照（承接 W3-A3） | 阻塞 | 等 W4-B1 的 `IndexService::snapshot/restore`；在 `archive.rs` 打包 `kb/index/**`、`manifest.index.tantivy=true`，导入可恢复/失败标记 stale |
+| W4-A1 | 导出/导入索引快照（承接 W3-A3） | 未开始 | **W4-B1 已交付，可开工**：导出调用 `snapshot(kb_id, <kb临时根>/index)` 打包 `kb/index/**`、`manifest.index.tantivy=true`；导入调用 `restore(new_kb_id, <kb根>/index)`（索引层负责 rekey），失败走整库重建 |
 | W4-A2 | `kb_merge` / `kb_rebuild` 编排完善 | 未开始 | 融合冲突/回滚边界补测；`RebuildPlan` 与重构编排贯通；先写 DEC（如需契约） |
 | W4-A3 | 设置导入导出（不含密钥） | 未开始 | 应用设置导出/导入（schema 校验、密钥不随文件导出），设置面板组件由 D 接入 |
 
@@ -46,8 +46,8 @@ W3（总结/测试 + 自动同步）已完成并收尾：A 完成 `kb_merge` 初
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W4-B1 | `IndexService::snapshot/restore`（Tantivy+Qdrant 组合快照） | 未开始 | 先交付快照/恢复一致性、损坏/版本失败语义与测试；解除 W4-A1 阻塞（DEC-20261213-37/39） |
-| W4-B2 | 图片向量索引与过滤条件 | 未开始 | 图片嵌入/索引元数据、`SearchFilters` 全链路与测试 |
+| W4-B1 | `IndexService::snapshot/restore`（Tantivy+Qdrant 组合快照） | 完成 | `out/{tantivy,qdrant.snapshot}`；流式下载/上传 + sha256/tar 校验；损坏/版本 → `INDEX_VERSION_MISMATCH`、缺快照 → `PATH_NOT_FOUND`；导入 rekey；测试见 `crates/index/tests/snapshot_it.rs`（DEC-20261221-52）；A 可接 W4-A1 |
+| W4-B2 | 图片向量索引与过滤条件 | 完成 | 多语种 CLIP（文本塔 + ViT-B/32 视觉塔，512 维 `image` 命名向量）+ `ImageRef`/`Embedder` 图片方法；`SearchFilters` 下推（Tantivy/Qdrant）+ `chunk_types`/`mtime_after` 融合前过采样过滤；测试见 `crates/pipeline/tests/image_embed.rs`、`crates/index/tests/filter_image_it.rs`、`crates/search/tests/w4_filter_image_it.rs`（DEC-20261221-53）；图片文件建库待 C 的 W4-C1 解析 |
 
 ### C — 数据管线与同步
 
@@ -71,7 +71,7 @@ W3（总结/测试 + 自动同步）已完成并收尾：A 完成 `kb_merge` 初
 | W4-X1 | `0.1.6` 契约增量 | 未开始 | 先 DEC 再改契约/类型/生成物；按 W4 多格式/过滤/设置需求评估 |
 | W4-X2 | GitHub 分支保护勾选 `onnx` required check | 阻塞 | 承接 W3-X2；需仓库管理员人工确认（代码侧 CI 作业已存在） |
 
-**W4 联调顺序**：B1 → A1；A3 ↔ D2；C1 ↔ D3；B2 与 D1 独立并行。
+**W4 联调顺序**：A1（B1 已就绪）；A3 ↔ D2；C1 ↔ D3（图片文件端到端需 C 先输出 IMAGE 块）；D1 独立并行。
 
 ## 4. 后续里程碑任务提纲
 
@@ -84,7 +84,9 @@ W3（总结/测试 + 自动同步）已完成并收尾：A 完成 `kb_merge` 初
 
 > 已实现或已形成约定的运行事项统一见 [`AGENTS.md`](AGENTS.md) §11，执行要点摘要见 §6。本节只保留真正未解决的阻塞。
 
-- **索引快照依赖（W4-A1 等 W4-B1）**：`IndexService::snapshot/restore` 仍是占位（`crates/index/src/service.rs` 返回 `not_implemented("index snapshot (W4)")`）；B 先交付 Tantivy+Qdrant 组合快照/恢复与测试，A 再接 `kb_export`/`kb_import`（DEC-20261213-37/39）。在此之前导出继续不含索引快照。
+- **索引快照已就绪，等 A 接 `archive.rs`（W4-A1）**：B 已交付 `IndexService::snapshot/restore`（DEC-20261221-52）；导出接入后 `manifest.index.tantivy=true`，导入失败沿用整库重建。在此之前导出继续不含索引快照。
+- **图片解析端到端依赖 C（W4-C1）**：B 已完成图片嵌入/索引/以文搜图（CLIP 512 维 + Qdrant `image` 向量 + 过滤）；但 sidecar native 解析仍把 `image` 放在 `_DEFERRED_KINDS`，图片文件建库会标 `unsupported`，需 C 接入并输出 `IMAGE` 块（`source_location=image`）后才能从 UI 端到端建库搜图。
+- **契约 0.1.6 待 A 落版（W4-X1）**：W4-B2 已增 `ImageRef.chunk_id/content_hash`、`Embedder` 图片方法、Qdrant `image` 命名向量并在 `contracts/data-model.md`/`interface-contracts.md` 更新；`contract_version` 仍 0.1.5，需 A 在 W4-X1 统一升版并重生成 TS。
 - **sidecar round-trip 本机失败**：Windows 下 `cargo test -p perknow-pipeline --test sidecar_roundtrip` 仍失败（2026-12-21 复测：`parse failed: INTERNAL: sidecar 内部异常`；sidecar 直接调用同参数可成功）；CI Linux 该集成测试为必过项。需 C 复现并判断是缩短临时路径还是调整 sidecar 参数/工作目录传递；修复前本机以 CI 结果为准。
 - **GitHub 分支保护勾选 `onnx` required check**：需仓库管理员在 GitHub 分支保护中手动确认；Agent 无仓库设置权限（W4-X2）。
 
@@ -93,8 +95,8 @@ W3（总结/测试 + 自动同步）已完成并收尾：A 完成 `kb_merge` 初
 **接手执行要点**（完整约定见 [`AGENTS.md`](AGENTS.md) §11）：
 
 - 普通模式启动用 `powershell -ExecutionPolicy Bypass -File scripts/run-desktop.ps1`；不要直接 `cargo run`（仓库低完整性标签使进程为 Low IL，AppData 与 `ShellExecuteW` 会被拒）。
-- 启动前确保语义模型与 ORT：首次运行执行 `powershell -ExecutionPolicy Bypass -File scripts/fetch-embedding-model.ps1`（默认落到 `<app_data>/models/distiluse-base-multilingual-cased-v2/`，也可设 `PKE_EMBED_MODEL_DIR`）；ORT 1.17.3 动态库由 `ORT_DYLIB_PATH`/`PERKNOW_ORT_DYLIB` 提供（`run-desktop.ps1` 会探测 `%LOCALAPPDATA%\PerKnowBase\onnxruntime.dll` 与仓库 `.tmp\ort-win`）。模型或运行库缺失会直接启动失败，不回退 Hashing。
-- 完整混合检索需确认 `<app_data>/qdrant/bin/qdrant(.exe)` 存在；缺失时自动 BM25-only 属预期降级。旧库首次检索会按语义模型自动重建向量索引（`rebuild_vectors`，首次可能较慢）。
+- 启动前确保文本与图片模型及 ORT：首次运行执行 `scripts/fetch-embedding-model.ps1`（下载 distiluse 文本模型到 `<app_data>/models/distiluse-base-multilingual-cased-v2/`，以及多语种 CLIP 图片模型到 `<app_data>/models/multilingual-clip-vit-b32/`；可用 `PKE_EMBED_MODEL_DIR`/`PKE_IMAGE_MODEL_DIR` 覆盖，图片模型约 602 MiB）；ORT 1.17.3 动态库由 `ORT_DYLIB_PATH`/`PERKNOW_ORT_DYLIB` 提供（`run-desktop.ps1` 会探测 `%LOCALAPPDATA%\PerKnowBase\onnxruntime.dll` 与仓库 `.tmp\ort-win`）。任一模型或运行库缺失会直接启动失败，不回退纯文本/占位。
+- 完整混合检索需确认 `<app_data>/qdrant/bin/qdrant(.exe)` 存在；缺失时自动 BM25-only 属预期降级。旧库首次检索会按语义模型自动重建向量索引（`rebuild_vectors`，首次可能较慢；旧 collection 无 `image` 命名向量时也会自动重建）。
 - LLM：设置页启用后使用 `AppSettings.llm` + 系统凭据库密钥（`settings_set_llm_secret`）；默认 `enabled=false` 可用开发兜底环境变量 `PKE_LLM_*`；无配置时总结模式降级为拼接上下文。
 - W4 索引快照等 W4-B1（见 §5）；新依赖按 BAN-20 先 DEC + `LICENSES/`；模型与 ORT 的分发/打包归 W5。
 

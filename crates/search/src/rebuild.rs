@@ -5,7 +5,12 @@
 //! 直接读元数据库里已解析的 `chunk`，用新嵌入器重算向量，重建 Qdrant collection，
 //! 同步重写 Tantivy 同 id 文档（内容不变，仅保证双写一致），最后回写 `kb_meta.vector_model`。
 
-use perknow_contracts::{AppError, AppResult, Distance, ErrorCode, FileNode, IndexItem, VectorCfg};
+use std::path::PathBuf;
+
+use perknow_contracts::{
+    AppError, AppResult, ChunkType, Distance, DocumentChunk, ErrorCode, FileNode, ImageRef,
+    IndexItem, SourceLocation, VectorCfg,
+};
 use perknow_index::{collection_name, IndexService, IndexStore};
 use perknow_pipeline::Embedder;
 use perknow_storage::MetadataRepo;
@@ -58,17 +63,77 @@ pub async fn rebuild_vectors<R: MetadataRepo>(
         if chunks.is_empty() {
             continue;
         }
-        let embedded = embedder.embed_chunks(&chunks).await?;
-        if embedded.len() != chunks.len() {
-            return Err(AppError::new(
-                ErrorCode::EmbedFailed,
-                "embedder returned a mismatched vector count while rebuilding",
-            ));
+        // 文本块走文本语义模型，图片块走图片塔（W4-B2）；缺视觉塔且库里有图片块 → 明确失败。
+        let mut vectors: Vec<Vec<f32>> = vec![Vec::new(); chunks.len()];
+        let mut model_ids: Vec<String> = vec![embedder.model_id().to_owned(); chunks.len()];
+        let text_chunks: Vec<DocumentChunk> = chunks
+            .iter()
+            .filter(|chunk| chunk.chunk_type != ChunkType::Image)
+            .cloned()
+            .collect();
+        if !text_chunks.is_empty() {
+            let embedded = embedder.embed_chunks(&text_chunks).await?;
+            if embedded.len() != text_chunks.len() {
+                return Err(AppError::new(
+                    ErrorCode::EmbedFailed,
+                    "embedder returned a mismatched vector count while rebuilding",
+                ));
+            }
+            let mut embedded = embedded.into_iter();
+            for (position, chunk) in chunks.iter().enumerate() {
+                if chunk.chunk_type == ChunkType::Image {
+                    continue;
+                }
+                if let Some(item) = embedded.next() {
+                    vectors[position] = item.vector;
+                }
+            }
+        }
+        let image_chunks: Vec<(usize, &DocumentChunk)> = chunks
+            .iter()
+            .enumerate()
+            .filter(|(_, chunk)| chunk.chunk_type == ChunkType::Image)
+            .collect();
+        if !image_chunks.is_empty() {
+            let files_root = PathBuf::from(&meta.root_dir).join("files");
+            let mut images = Vec::with_capacity(image_chunks.len());
+            for (_, chunk) in &image_chunks {
+                let image_file = match &chunk.source_location {
+                    SourceLocation::Image { file } => file.clone(),
+                    _ => file.rel_path.clone(),
+                };
+                let abs_path = if image_file == file.rel_path {
+                    files_root.join(&file.rel_path)
+                } else {
+                    // 抽取图（assets/）：解析产物在 cache 下；重建不重解析，按 cache 路径尝试。
+                    files_root.join(&image_file)
+                };
+                images.push(ImageRef {
+                    kb_id: kb_id.to_owned(),
+                    file_id: chunk.file_id.clone(),
+                    chunk_id: chunk.chunk_id.clone(),
+                    rel_path: image_file,
+                    abs_path: abs_path.to_string_lossy().to_string(),
+                    content_hash: chunk.content_hash.clone(),
+                });
+            }
+            let embedded = embedder.embed_image_chunks(&images).await?;
+            if embedded.len() != images.len() {
+                return Err(AppError::new(
+                    ErrorCode::EmbedFailed,
+                    "image embedder returned a mismatched vector count while rebuilding",
+                ));
+            }
+            let image_model = embedder.image_model_id().to_owned();
+            for ((position, _), item) in image_chunks.iter().zip(embedded) {
+                vectors[*position] = item.vector;
+                model_ids[*position] = image_model.clone();
+            }
         }
         let items: Vec<IndexItem> = chunks
             .iter()
-            .zip(embedded)
-            .map(|(chunk, embedded)| IndexItem {
+            .enumerate()
+            .map(|(position, chunk)| IndexItem {
                 chunk_id: chunk.chunk_id.clone(),
                 kb_id: kb_id.to_owned(),
                 file_id: chunk.file_id.clone(),
@@ -77,10 +142,10 @@ pub async fn rebuild_vectors<R: MetadataRepo>(
                 chunk_type: chunk.chunk_type,
                 content: chunk.content.clone(),
                 content_hash: chunk.content_hash.clone(),
-                model_id: embedder.model_id().to_owned(),
+                model_id: model_ids[position].clone(),
                 seq: chunk.seq,
                 source_location: chunk.source_location.clone(),
-                vector: embedded.vector,
+                vector: vectors[position].clone(),
             })
             .collect();
         index.upsert(kb_id, &items).await?;

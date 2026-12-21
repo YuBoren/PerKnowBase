@@ -14,7 +14,7 @@ use perknow_kb::KbServiceImpl;
 use perknow_llm::{provider_slug, LlmGateway, OpenAiCompatGateway};
 use perknow_pipeline::{
     Chunker, DocumentParser, Embedder, OnnxEmbedder, ParserConfig, RecursiveChunker, SidecarConfig,
-    SidecarParser, SEMANTIC_MODEL_DIR_NAME,
+    SidecarParser, IMAGE_MODEL_DIR_NAME, SEMANTIC_MODEL_DIR_NAME,
 };
 use perknow_search::SearchCancels;
 use perknow_settings::{SettingsService, SettingsServiceImpl};
@@ -86,15 +86,24 @@ fn embedding_model_dir(paths: &AppPaths) -> PathBuf {
     }
 }
 
-/// 构建嵌入器（W3-B5）：只接受真实多语种语义模型（`OnnxEmbedder::semantic_model`，
-/// DEC-20261219-48）。模型目录缺失 / ORT 运行库不可用 / 模型损坏 → 启动失败并明确报错，
-/// **不再退回 `HashingEmbedder` 占位**（`no fallback`）。
+/// 图片/跨语种检索模型目录：`PKE_IMAGE_MODEL_DIR` 优先，否则 `<app_data>/models/<IMAGE_MODEL_DIR_NAME>`。
+fn image_model_dir(paths: &AppPaths) -> PathBuf {
+    match std::env::var_os("PKE_IMAGE_MODEL_DIR") {
+        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
+        _ => paths.app_data.join("models").join(IMAGE_MODEL_DIR_NAME),
+    }
+}
+
+/// 构建嵌入器（W3-B5 + W4-B2）：文本语义模型（distiluse 768）+ 多语种 CLIP 图片塔（512）。
+/// 任一模型目录/ORT 运行库缺失或损坏 → 启动失败并明确报错，**不退回占位/纯文本降级**
+/// （`no fallback`；DEC-20261219-48 / DEC-20261221-53）。
 fn build_embedder(paths: &AppPaths) -> Result<Arc<dyn Embedder>, String> {
-    let dir = embedding_model_dir(paths);
-    match OnnxEmbedder::semantic_model(&dir) {
+    let text_dir = embedding_model_dir(paths);
+    let image_dir = image_model_dir(paths);
+    match OnnxEmbedder::semantic_model_with_vision(&text_dir, &image_dir) {
         Ok(embedder) => Ok(Arc::new(embedder)),
         Err(error) => Err(format!(
-            "semantic embedding model is unavailable: {} (run scripts/fetch-embedding-model.ps1 or set PKE_EMBED_MODEL_DIR)",
+            "embedding model is unavailable: {} (run scripts/fetch-embedding-model.ps1 or set PKE_EMBED_MODEL_DIR / PKE_IMAGE_MODEL_DIR)",
             error.message
         )),
     }

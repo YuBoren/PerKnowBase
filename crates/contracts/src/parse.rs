@@ -306,10 +306,14 @@ pub struct ImageRef {
     pub kb_id: KbId,
     /// 文件 id。
     pub file_id: FileId,
-    /// 相对路径。
+    /// 图片块 id（`EmbeddedChunk.record.chunk_id` / Qdrant point id）。
+    pub chunk_id: ChunkId,
+    /// 相对路径（独立图片即文件 `rel_path`）。
     pub rel_path: String,
     /// 绝对路径。
     pub abs_path: String,
+    /// 块内容哈希（写入 `EmbeddingRecord.content_hash`）。
+    pub content_hash: String,
 }
 
 /// 解析服务健康（`ParserHealth`，`data-model.md` §2.16）。

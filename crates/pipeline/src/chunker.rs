@@ -8,7 +8,8 @@
 //!   再算 `content_hash`。
 //! - 切分优先段落（`\n\n`）→ 换行 → 硬切；代码块（`chunk_type=code` 且 `code_aware`）只按行切，
 //!   不把一行代码劈开（除非单行超过 `max_chars`）。
-//! - 图片块不产生 chunk（图片由 `Embedder::embed_image_chunks` 处理，W4）。
+//! - 图片块产生一个 `chunk_type=image` 的块：`content` 是图片 `rel_path`（仅用于预览/定位，
+//!   语义向量由 `Embedder::embed_image_chunks` 从图片像素计算，W4-B2）。
 //! - `strategy` 的 `semantic|parent_child|ast` 在 W1 与 `recursive` 等价；差异在 W4 引入。
 
 use perknow_contracts::{
@@ -51,6 +52,41 @@ impl Chunker for RecursiveChunker {
                 if let Some(text) = block.text.as_ref().filter(|text| !text.trim().is_empty()) {
                     heading_path.push((level, text.trim().to_owned()));
                 }
+            }
+
+            if block.block_type == BlockType::Image {
+                let Some(image) = block.image.as_ref() else {
+                    continue;
+                };
+                let normalized = normalize_content(&image.rel_path);
+                if normalized.is_empty() {
+                    continue;
+                }
+                let seq = chunks.len() as u32;
+                let location = match &block.source_location {
+                    SourceLocation::Image { .. } => block.source_location.clone(),
+                    _ => SourceLocation::Image {
+                        file: image.rel_path.clone(),
+                    },
+                };
+                let heading: Vec<String> = heading_path
+                    .iter()
+                    .map(|(_, title)| title.clone())
+                    .collect();
+                chunks.push(DocumentChunk {
+                    chunk_id: new_chunk_id(),
+                    kb_id: kb_id.to_owned(),
+                    file_id: doc.file_id.clone(),
+                    seq,
+                    content_hash: content_hash(&normalized),
+                    content: normalized,
+                    source_location: location,
+                    chunk_type: ChunkType::Image,
+                    parent_id: None,
+                    token_count: Some(0),
+                    metadata: metadata_for(block, &heading),
+                });
+                continue;
             }
 
             let Some(text) = block_text(block) else {

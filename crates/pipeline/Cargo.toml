@@ -23,3 +23,5 @@ tracing = { workspace = true }
 # ONNX Runtime 绑定；load-dynamic = 运行期加载 dll/so（构建期不下载二进制，便于离线 CI）。
 # 许可与引入见 LICENSES/THIRD-PARTY.md §1 与 DEC-20261211-34（BAN-20）。
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-17"] }
+# W4-B2 图片向量化：解码 png/jpeg（纯 Rust；许可 MIT OR Apache-2.0，见 LICENSES 与 DEC）。
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }

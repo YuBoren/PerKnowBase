@@ -24,7 +24,8 @@
 | 预览 | 按 `preview_chars`（80..=2000）截断，尽量从首个命中词开始；`include_preview=false` 返回空串（契约要求不得为 null） |
 | 高亮 | 预览内查询串（含空白分词）的字节半开区间，最多 32 段，落在字符边界 |
 | 校验 | 查询 1..=500 字符、`top_k` 1..=50、`scope=global`、`mode` 与命令不一致、hybrid 权重和≠1(±1e-3)、`rrf_k` 越界 → `SEARCH_INVALID_REQUEST`；取消 → `SEARCH_CANCELLED` |
-| `filters` | W1 做**内存后过滤**（`file_types`/`rel_path_prefix`/`chunk_types`）；`mtime_after` 无索引字段，返回 `FILTER_MTIME_UNSUPPORTED` 警告，不静默忽略（§4.4.2 F6） |
+| `filters` | W4-B2 全链路：`file_types`/`rel_path_prefix` 下推 Tantivy，`file_types`/`chunk_types` 下推 Qdrant；`chunk_types`（BM25）与 `mtime_after`（元数据库 `file_node.mtime`，含下界）在融合前按元数据库过滤，候选按 50→2000 分批过采样；非法时间 → `SEARCH_INVALID_REQUEST`；不再产生 `FILTER_MTIME_UNSUPPORTED` |
+| 图片/以文搜图 | W4-B2：向量通道同时查 `content`（distiluse 768）与 `image`（多语种 CLIP 512）两个命名向量，按 RRF 秩合并；`Embedder::supports_images()=true` 时启用；图片块由 chunker 产出 `chunk_type=image`，`rebuild_vectors` 同步重算图片向量 |
 | `rank` | 过滤后重新编号，保证 0-based 连续 |
 | `kb_id` 未注册 | `KB_NOT_FOUND`（不再拿 `index_version=0` 糊过去） |
 | 历史写入（W3-B2） | `HistoryRecorder` 端口（`with_history` 注入，`search` 不直接依赖 `history` crate）；minimal/summary/test 成功后写入一条历史（`history_id` UUIDv7、`result_summary` ≤200 字、`hits` ≤20、`preview` ≤240 字）；失败只记错误码不影响结果 |
@@ -46,7 +47,7 @@ cargo test -p perknow-search
 - `tests/w2_search_it.rs`：真实闭环 `SqliteKbRepo` + `IndexStore` + `SearchServiceImpl`，覆盖 RRF 融合、向量/仅 BM25 降级、提示词包（含预算截断/模式校验单测）、真实/降级总结、取消、历史写入端口（三模式写历史、失败不影响检索）；`hybrid_rrf_with_qdrant` 需要真 Qdrant（未设 `PKE_QDRANT_BIN` 时 `[skip]`）。
 - `tests/w3_rebuild_it.rs`：真实 Qdrant 下验证旧模型/旧维度 collection → `rebuild_vectors` 重建、元数据对齐、检索命中、幂等、无向量通道失败（需要 `PKE_QDRANT_BIN`，否则 `[skip]`）。
 - `tests/w3_semantic_search_it.rs`：真实语义模型 + Qdrant 的召回验证（`PKE_EMBED_MODEL_DIR` + `ORT_DYLIB_PATH` + `PKE_QDRANT_BIN`，缺一 `[skip]`）：英文 `apple` → 中文“苹果”文档（无 BM25 词面命中）、`doctors` → `doctor`、混合模式跨语种召回。
-- `tests/w3_semantic_search_it.rs`：真实语义模型 + Qdrant 的召回验证（`PKE_EMBED_MODEL_DIR` + `ORT_DYLIB_PATH` + `PKE_QDRANT_BIN`，缺一 `[skip]`）：英文 `apple` → 中文“苹果”文档（无 BM25 词面命中）、`doctors` → `doctor`、混合模式跨语种召回。
+- `tests/w4_filter_image_it.rs`：`SearchFilters` 全链路（60 块压满 top50 时 `chunk_types`/`mtime_after` 仍可召回、组合过滤、非法时间）；真实 CLIP + Qdrant 以文搜图（中文 `折线图` 命中 `pics/diagram.png`、`chunk_types=image` / `file_types=markdown` 过滤）。
 
 ## 约定
 

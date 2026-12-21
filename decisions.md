@@ -70,6 +70,8 @@
 
 | 编号 | 标题 | 状态 | 影响 | 契约版本 |
 |---|---|---|---|---|
+| DEC-20261221-53 | W4-B2 图片向量化 + `SearchFilters` 全链路：多语种 CLIP（512 维 `image` 命名向量）+ 引入 `image` 0.25；`ImageRef`/`Embedder` 增图片字段与方法（契约 0.1.6 候选） | Proposed | B、C、A、D、CI | 0.1.6（待 A 落版本号） |
+| DEC-20261221-52 | W4-B1 `IndexService::snapshot/restore`：Tantivy + Qdrant 组合快照（`kb/index/{tantivy,qdrant.snapshot}`）+ 导入 rekey | Proposed | B、A、C | 0.1.5（实现，无外部字段变化） |
 | DEC-20261221-51 | W3-C 自动监听：引入 `notify` 8.2.0（BAN-20）+ 被动事件去抖/周期兜底 + 外壳起停接线 | Accepted | C、A、D | 0.1.5 |
 | DEC-20261220-50 | W3-B1 接线：外壳适配 `SecretProvider` 注入 `LlmGateway` + `AppSettings.llm` 动态配置（env 仅作开发兜底） | Accepted | B、A、D | 0.1.5 |
 | DEC-20261220-49 | 契约 0.1.5：密钥只读端口 `SecretProvider` 与 `settings_set_llm_secret` 语义 | Accepted | A、B、D | 0.1.5 |
@@ -130,6 +132,58 @@
 
 ## 4. 决策详情（最新在上）
 
+
+### DEC-20261221-53 W4-B2 图片向量化 + `SearchFilters` 全链路（多语种 CLIP 512 维 + image 依赖）
+
+- 日期：2026-12-21　决策者：B　状态：Proposed　契约版本：0.1.6 候选（待 A 在 W4-X1 落版本号）
+- 影响：B（`crates/pipeline`、`crates/index`、`crates/search`、`apps/desktop`、`crates/contracts`）、C（解析图片块/缓存资产）、A（契约/许可/集合重建）、D（图片结果 UI）、CI（依赖/模型分发）　通知：@A @C @D　确认：待 A/C 确认　关联：W4-B2、W4-X1、FR-04/F-11、DEC-20261219-48、BAN-20
+
+**决策**：
+① **图片模型（真实多语种 CLIP，512 维共享空间）**：文本塔用 `sentence-transformers/clip-ViT-B-32-multilingual-v1`（Apache-2.0；ONNX 导出 `canavar/clip-ViT-B-32-multilingual-v1-ONNX`，`text_model.onnx` + `vocab.txt`，distilbert 多语种 WordPiece 复用 `BertWordPiece`）；视觉塔用 OpenAI CLIP ViT-B/32（MIT；`Xenova/clip-vit-base-patch32` 的 `vision_model_quantized.onnx`）。两者输出同一 512 维空间（L2 归一化），`IMAGE_MODEL_ID = multilingual-clip-vit-b32-int8`；模型文件不入库，由 `scripts/fetch-embedding-model.ps1` 下载到 `<app_data>/models/multilingual-clip-vit-b32/`（可用 `PKE_IMAGE_MODEL_DIR` 覆盖）。预处理按 CLIPFeatureExtractor（RGB、短边 224 双三次、中心裁剪 224、mean/std 归一化、CHW）。
+② **新增依赖**：`crates/pipeline` 引入 `image = 0.25`（`default-features=false, features=["png","jpeg"]`，MIT OR Apache-2.0）；已登记 `LICENSES/THIRD-PARTY.md` §1/§4（含 CLIP 模型许可与文件哈希）。
+③ **契约（0.1.6 候选，内部类型）**：`ImageRef` 增 `chunk_id`/`content_hash`（`EmbeddedChunk.record` 需要 id）；`Embedder` 增 `embed_image_query(text)`（CLIP 文本塔）、`supports_images()`、`image_model_id()`；`image_chunk` 向量写在 Qdrant 同名 collection 的第二个命名向量 `image`（512，Cosine），文本块仍在 `content`（`KbSettings.embedding.dim`，当前 768）；`IndexItem` 结构不变（按 `chunk_type=image` 选择命名向量）。`data-model.md` §3.1/§2.16 与 `interface-contracts.md` §3.5/§3.7 同步。**旧 collection 无 `image` 向量** → `ensure_collection` 返回 `INDEX_VERSION_MISMATCH`；桌面 `ensure_index_matches_model` 自动调用 `rebuild_vectors` 重建（重建同时重算文本与图片块）。
+④ **图片块链路**：`RecursiveChunker` 对 `BlockType::Image` 产出 `chunk_type=image` 的块（`content = image.rel_path`，`source_location = SourceLocation::Image{file}`，`token_count=0`，仅作预览/定位，语义由像素向量承担）；`kb::ingest` 按块类型分流：文本块 `embed_chunks`、图片块 `embed_image_chunks`（独立图片 `files/<rel_path>`；文档抽取图按 `ParsedDocument.cache_path/assets/...`）；`rebuild_vectors` 同样分流。桌面 `build_embedder` 改用 `OnnxEmbedder::semantic_model_with_vision`，缺图片模型/ORT 直接启动失败（**不降级为纯文本**）。**前置依赖**：C 的 W4-C1 需把 native 图片解析（`image/diagram.png` 夹具）从 `_DEFERRED_KINDS` 接入并输出 `IMAGE` 块；否则建库时图片文件仍标 `unsupported`（本 DEC 的嵌入/索引/检索链路已在单测与检索集成测试中真实跑通）。
+⑤ **`SearchFilters` 全链路**：`file_types` 与 `rel_path_prefix` 下推到 Tantivy（FILTER/Must 子句，前缀用转义后的 `RegexQuery`）；`file_types`/`chunk_types` 下推到 Qdrant `filter.must`（`match.any`）；`chunk_types`（BM25 无该字段）与 `mtime_after`（元数据库 `file_node.mtime` 为权威）在融合前按元数据库补过滤，并采用分批放大候选（50→2000）直到凑够 50 条过滤后命中或索引耗尽；`mtime_after` 含下界、非法时间戳返回 `SEARCH_INVALID_REQUEST`；删除 `FILTER_MTIME_UNSUPPORTED` 警告。向量通道同时查文本（`content`）与图片（`image`）两个命名向量，按 RRF 秩合并为单一向量列表（各自空间 cosine 分数不可比）。
+⑥ **测试**：`pipeline/tests/image_embed.rs`（真实 CLIP：`diagram.png` 512 维 + 中文 `折线图`/`图表` 相似度高于 `身份证`/`苹果` + 纯文本嵌入器拒绝图片）；`index/tests/filter_image_it.rs`（Tantivy 前缀/类型过滤、Qdrant 图片命名向量与 payload 过滤）；`search/tests/w4_filter_image_it.rs`（过滤全链路含 60 块压满 top50 的 `chunk_types`/`mtime_after` 过采样、真实 CLIP + Qdrant 以文搜图命中 `pics/diagram.png`）；E2E 断言 `supports_images()`。
+
+**影响**：
+- [x] `crates/contracts/src/parse.rs`（`ImageRef`）、`crates/pipeline`（`onnx.rs`/`ports.rs`/`embedding.rs`/`chunker.rs`/`lib.rs`/`Cargo.toml`/`README.md`）、`crates/kb/src/ingest.rs`、`crates/index`（`qdrant.rs`/`bm25.rs`/`service.rs`/`README.md`）、`crates/search`（`service.rs`/`rebuild.rs`/`README.md`）
+- [x] `apps/desktop/src-tauri/src/{services.rs,commands/search.rs}`、`tests/e2e_local_it.rs`；`scripts/fetch-embedding-model.ps1`、`LICENSES/THIRD-PARTY.md`
+- [ ] C（W4-C1）：native 图片解析输出 `IMAGE` 块（`source_location=image`），抽取图走 `cache_path/assets`，并在 fixtures 回归通过
+- [ ] A（W4-X1）：契约 0.1.6 版本号与 CHANGELOG/TS 生成物落版；`kb_export/import` 接 W4-A1 快照
+- [ ] D（W4-D3）：图片结果 `file_type=image`/`chunk_type=image` 展示与跳转
+- [ ] W5：图片模型（约 602 MiB）随安装包分发或保留下载脚本
+
+**回滚**：把 `OnnxEmbedder` 装配退回 `semantic_model`、去掉 `image` 向量与 `embed_image_query` 调用即可回到纯文本 W3 行为；collection 重建会恢复单 `content` 向量（注意 0.1.6 字段保留需同步回退）。
+
+---
+
+### DEC-20261221-52 W4-B1 `IndexService::snapshot/restore`：Tantivy + Qdrant 组合快照
+
+- 日期：2026-12-21　决策者：B　状态：Proposed　契约版本：0.1.5（实现，无外部字段变化）
+- 影响：B（`crates/index`）、A（W4-A1 `archive.rs`）、C（同步/重建协调）　通知：@A @C　确认：待 A 确认快照布局　关联：W4-B1、W4-A1（承接 W3-A3）、DEC-20261213-37、`data-model.md` §6
+
+**决策**：
+① **快照目录布局（`snapshot(kb_id, out)`，`out` 必须不存在或为空目录；非空 → `PATH_CONFLICT`）**：直接对齐 `data-model.md` §6 的 `kb/index/**`：
+   - `out/tantivy/`：该库 Tantivy 索引目录文件副本（持写锁复制；跳过 `*.lock`；`meta.json` 最后复制）；
+   - `out/qdrant.snapshot`：Qdrant collection 快照（仅当向量通道启用且 collection 存在；BM25-only/无点时不生成）。
+   不新增元数据文件。Qdrant 侧走 REST：`POST /collections/{c}/snapshots?wait=true` → 流式下载 `GET /collections/{c}/snapshots/{name}` 到 `qdrant.snapshot.part` → 校验大小与服务端 `checksum`（sha256）→ 原子改名 → `DELETE` 清理服务端临时快照。下载/上传均为流式（不把 300+MB 快照读进内存）。导出不改动现有索引。
+② **恢复（`restore(kb_id, snapshot)`，调用方保证无并发写）**：
+   - 校验：目录不存在 → `PATH_NOT_FOUND`；缺 `tantivy/meta.json`/schema 缺字段/空 `qdrant.snapshot`/损坏 tar（不满足 `ustar` 头）→ `INDEX_VERSION_MISMATCH`；快照带 Qdrant 但当前装配无向量通道 → `INDEX_UNAVAILABLE`；
+   - 先暂存 Tantivy（复制到 `<tantivy_root>/.restore-<kb_id>-*`、校验 schema，并在 `kb_id` 不同时重写文档 `kb_id` 字段以支持导入 rekey）；
+   - Qdrant：删除目标 collection（404 忽略）→ 流式 multipart 上传快照到 `POST /collections/{c}/snapshots/upload?priority=snapshot` → `scroll`+`set payload` 将全部点 `kb_id` 对齐目标库（导入 rekey）；无 `qdrant.snapshot` 时也会清理目标库旧 collection；
+   - 最后交换 Tantivy 目录（释放缓存句柄→删旧目录→rename）；任一步失败由上层按契约标 `index_status=stale` 并触发重建。
+③ **与导入导出（W4-A1）的接口**：A 导出时对每个库调用 `snapshot(kb_id, <kb临时根>/index)` 后打包 `kb/index/**`（`manifest.index.tantivy=true`）；导入解压后对**新 kb_id** 调用 `restore(new_kb_id, <kb根>/index)`，索引层负责 rekey。`snapshot` 仅导出单个库的 Tantivy 目录（不是整个 `<app_data>/tantivy`），因此 A 无需知道内部路径。
+④ **测试**：`crates/index/tests/snapshot_it.rs`（BM25-only 快照/恢复 + rekey + 空/非空目标 + 缺快照 + 损坏快照；真实 Qdrant 快照→覆盖目标旧数据→payload/Tantivy kb_id 对齐→损坏 qdrant 快照显式失败）。真实 Qdrant 用例需 `PKE_QDRANT_BIN`，否则 `[skip]`。
+
+**影响**：
+- [x] `crates/index/src/{qdrant.rs,bm25.rs,service.rs,README.md}`、`tests/snapshot_it.rs`
+- [ ] A（W4-A1）：`crates/kb/src/archive.rs` 打包/恢复 `kb/index/**`，`manifest.index.tantivy` 反映是否含快照；导入失败保留整库重建路径
+- [x] 备注：Qdrant collection 快照按 `on_disk=true` 页文件大小约 386–430MB（空/小库也占这么多，deflate 可压缩零页）；导出/导入耗时与磁盘峰值需在 W5 性能/打包验证
+
+**回滚**：撤掉 `snapshot/restore` 实现恢复占位（`EXPORT_INVALID`/`not_implemented`），A 退回 W2-A1 重建路径；`data-model.md` §6 布局不变。
+
+---
 
 ### DEC-20261221-51 W3-C 自动监听：引入 `notify` 8.2.0（BAN-20）+ 被动事件去抖/周期兜底 + 外壳起停接线
 
