@@ -86,7 +86,6 @@
 
 - **索引快照的真 Qdrant 用例**：`crates/index/tests/snapshot_it.rs` 的 Qdrant 快照/覆盖恢复用例需 `PKE_QDRANT_BIN`，CI 默认 `[skip]`；W5 打包/性能阶段补实跑。
 - **W4-C 交接（待 A 确认 DEC-20261221-56 / DEC-20261221-57，均 Proposed）**：W4-C1 用 sidecar native（pypdf/python-docx/openpyxl）落地 PDF/docx/html/csv/xlsx/图片解析，依赖已按 BAN-20 登记 LICENSES §1b + `python/parsers/pyproject.toml` 精确 pin；请 A 把 `contracts/data-model.md` §5.2 解析路径列措辞改为 native（并知悉 CI `python` 作业会 pip 安装这些依赖）；manifest 原 docx `text_contains` 的“椭偏仪”实际不在 docx 样例里（是 xlsx 内容），已从 manifest 移除该 needle（字节/hash 未变）。W4-C2 根因是 Windows MAX_PATH 下缓存临时文件名超长，已修并本机复测 `sidecar_roundtrip` 通过；CI Linux 仍为必过项。新依赖/许可/定位约定详见 DEC。
-- **GitHub 分支保护勾选 `onnx` required check**：需仓库管理员在 GitHub 分支保护中手动确认；Agent 无仓库设置权限（W4-X2）。
 
 ## 6. 交接约定
 
