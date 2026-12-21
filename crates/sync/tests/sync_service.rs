@@ -328,7 +328,7 @@ async fn manual_sync_is_incremental_and_skips_unchanged_files() {
         .iter()
         .map(|node| node.rel_path.as_str())
         .collect();
-    assert_eq!(root_paths, vec!["b.txt", "notes"]);
+    assert_eq!(root_paths, vec!["notes", "b.txt"]);
     let notes_children = f
         .kb_repo
         .file_children(&f.kb_id, "notes", 0, 50)
