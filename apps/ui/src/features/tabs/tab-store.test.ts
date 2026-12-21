@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
-import type { AppError, SearchResult } from "../../lib/tauri-api";
+import type { AppError, PromptPackage, SearchResult, SummaryResponse } from "../../lib/tauri-api";
 import { MAX_TABS, resetTabStoreForTest, useTabStore } from "./tab-store";
 
 const EMPTY_RESULT: SearchResult = {
@@ -13,6 +13,29 @@ const EMPTY_RESULT: SearchResult = {
   index_version: 0n,
   retrieval: { bm25_candidates: 0, vector_candidates: 0, fused: 0, degraded: false },
   warnings: [],
+};
+
+const SUMMARY: SummaryResponse = {
+  request_id: "r1",
+  answer: "[1] 答案",
+  citations: [],
+  degraded: true,
+  degrade_reason: null,
+  usage: null,
+  elapsed_ms: 1n,
+  model: "",
+  warnings: [],
+};
+
+const PROMPT: PromptPackage = {
+  query: "q",
+  mode: "test",
+  context_blocks: [],
+  instructions: "",
+  rendered_prompt: "prompt",
+  hit_refs: [],
+  token_estimate: 0,
+  truncated: false,
 };
 
 const NOT_FOUND: AppError = {
@@ -101,5 +124,37 @@ describe("tab store", () => {
 
     useTabStore.getState().beginSearch(tab);
     expect(useTabStore.getState().tabs.find((t) => t.id === tab)?.scrollTop).toBe(0);
+  });
+
+  it("defaults new tabs to minimal mode", () => {
+    const tab = useTabStore.getState().openTab("first")!;
+    expect(useTabStore.getState().tabs.find((t) => t.id === tab)?.mode).toBe("minimal");
+  });
+
+  it("switching mode resets results and returns to idle", () => {
+    const tab = useTabStore.getState().openTab("first")!;
+    useTabStore.getState().finishSearch(tab, EMPTY_RESULT);
+
+    useTabStore.getState().setMode(tab, "summary");
+    const after = useTabStore.getState().tabs.find((t) => t.id === tab);
+    expect(after?.mode).toBe("summary");
+    expect(after?.status).toBe("idle");
+    expect(after?.result).toBeNull();
+    expect(after?.summary).toBeNull();
+    expect(after?.prompt).toBeNull();
+  });
+
+  it("stores summary and prompt results independently per mode", () => {
+    const tab = useTabStore.getState().openTab("first")!;
+
+    useTabStore.getState().setMode(tab, "summary");
+    useTabStore.getState().finishSummary(tab, SUMMARY);
+    expect(useTabStore.getState().tabs.find((t) => t.id === tab)?.summary).toBe(SUMMARY);
+
+    useTabStore.getState().setMode(tab, "test");
+    useTabStore.getState().finishPrompt(tab, PROMPT);
+    const after = useTabStore.getState().tabs.find((t) => t.id === tab);
+    expect(after?.prompt).toBe(PROMPT);
+    expect(after?.summary).toBeNull();
   });
 });

@@ -2,20 +2,31 @@ import { useCallback, useLayoutEffect, useRef } from "react";
 
 import { EmptyState } from "../../components/EmptyState";
 import { PageHeader } from "../../components/PageHeader";
+import { PromptPackageView } from "../../components/PromptPackageView";
 import { SearchHitCard } from "../../components/SearchHitCard";
+import { SummaryAnswer } from "../../components/SummaryAnswer";
 import { TabBar } from "../../components/TabBar";
 import { useSearch } from "../../features/search/use-search";
 import { MAX_TABS, useTabStore } from "../../features/tabs/tab-store";
 import type { SearchTab } from "../../features/tabs/tab-store";
 import { errorText } from "../../lib/errors";
+import type { SearchMode } from "../../lib/tauri-api";
 import { useAppStore } from "../../lib/store/app-store";
 import { t } from "../../locales/zh-CN";
+
+/** 三种检索模式的展示顺序与标签（`data-model.md` §5.3）。 */
+const SEARCH_MODES: ReadonlyArray<{ value: SearchMode; label: string }> = [
+  { value: "minimal", label: t("search.modeMinimal") },
+  { value: "summary", label: t("search.modeSummary") },
+  { value: "test", label: t("search.modeTest") },
+];
 
 /**
  * 检索工作区（owner：D）。
  *
- * 每个标签独立查询串、结果与滚动位置；检索由 `features/search` 的 hook 发起，页面不直接 `invoke`。
- * W1 只接极简（`search_minimal`）单标签；三模式切换与多标签并行检索随 W2 接入。
+ * 每个标签独立查询串、模式、结果与滚动位置；检索由 `features/search` 的 hook 发起，页面不直接 `invoke`。
+ * 三模式：极简（`search_minimal`）渲染命中列表、总结（`search_summary`）渲染带引用的回答、
+ * 测试（`search_test`）渲染可复制提示词。
  */
 export function SearchWorkspacePage() {
   const tabs = useTabStore((state) => state.tabs);
@@ -24,6 +35,7 @@ export function SearchWorkspacePage() {
   const closeTab = useTabStore((state) => state.closeTab);
   const activateTab = useTabStore((state) => state.activateTab);
   const setQuery = useTabStore((state) => state.setQuery);
+  const setMode = useTabStore((state) => state.setMode);
   const setScrollTop = useTabStore((state) => state.setScrollTop);
   const kbId = useAppStore((state) => state.kbId);
   const search = useSearch();
@@ -57,7 +69,7 @@ export function SearchWorkspacePage() {
     if (!activeTab || !kbId) {
       return;
     }
-    void search(activeTab.id, activeTab.query, kbId);
+    void search(activeTab.id, activeTab.query, kbId, activeTab.mode);
   }, [activeTab, kbId, search]);
 
   return (
@@ -95,6 +107,20 @@ export function SearchWorkspacePage() {
               {t("search.run")}
             </button>
           </form>
+          <div className="mode-switch" role="radiogroup" aria-label="检索模式">
+            {SEARCH_MODES.map((mode) => (
+              <button
+                key={mode.value}
+                type="button"
+                role="radio"
+                aria-checked={activeTab.mode === mode.value}
+                className={activeTab.mode === mode.value ? "mode-switch__item mode-switch__item--active" : "mode-switch__item"}
+                onClick={() => setMode(activeTab.id, mode.value)}
+              >
+                {mode.label}
+              </button>
+            ))}
+          </div>
           <div className="search-panel__results" ref={resultsRef} onScroll={handleScroll}>
             <SearchPanelBody tab={activeTab} kbId={kbId} onRetry={handleSubmit} />
           </div>
@@ -106,7 +132,7 @@ export function SearchWorkspacePage() {
   );
 }
 
-/** 检索结果区：按 tab 状态渲染空态/检索中/错误/结果列表。 */
+/** 检索结果区：按 tab 状态渲染空态/检索中/错误/三模式结果。 */
 function SearchPanelBody({
   tab,
   kbId,
@@ -137,8 +163,14 @@ function SearchPanelBody({
       </div>
     );
   }
-  if (tab.status === "succeeded" && tab.result) {
-    const hits = tab.result.hits;
+  if (tab.status === "succeeded") {
+    if (tab.mode === "summary" && tab.summary) {
+      return <SummaryAnswer summary={tab.summary} />;
+    }
+    if (tab.mode === "test" && tab.prompt) {
+      return <PromptPackageView prompt={tab.prompt} />;
+    }
+    const hits = tab.result?.hits ?? [];
     if (hits.length === 0) {
       return <EmptyState title={t("search.noHits")} />;
     }

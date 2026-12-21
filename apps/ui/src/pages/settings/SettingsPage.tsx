@@ -1,13 +1,255 @@
-import { EmptyState } from "../../components/EmptyState";
+import { useEffect, useRef, useState } from "react";
+
 import { PageHeader } from "../../components/PageHeader";
+import { LLM_PROVIDER_OPTIONS } from "../../features/settings/llm-provider";
+import { useLlmSettings } from "../../features/settings/use-llm-settings";
+import { errorText } from "../../lib/errors";
+import type { LlmProvider } from "../../lib/tauri-api";
 import { t } from "../../locales/zh-CN";
 
-/** 设置页（owner：A）。字段以 `app-settings.schema.json` 为准（max_tabs=5、preview_chars 80..2000）。 */
+type LlmForm = {
+  enabled: boolean;
+  provider: LlmProvider;
+  baseUrl: string;
+  model: string;
+  timeoutMs: string;
+  maxTokens: string;
+  secret: string;
+};
+
+const EMPTY_FORM: LlmForm = {
+  enabled: false,
+  provider: "open_ai_compat",
+  baseUrl: "",
+  model: "",
+  timeoutMs: "60000",
+  maxTokens: "",
+  secret: "",
+};
+
+/**
+ * 设置页（owner：A 主持；LLM 配置/密钥面板为 W3-D3，owner：D）。
+ *
+ * 目前只落地 LLM 分组：配置校验、密钥只写不回显、探活入口。通用/高级/导入导出分组由 A 在后续周补齐。
+ */
 export function SettingsPage() {
+  const { settings, loading, saving, probing, error, notice, probeResult, save, setSecret, probe } =
+    useLlmSettings();
+  const [form, setForm] = useState<LlmForm>(EMPTY_FORM);
+  const [validation, setValidation] = useState<string | null>(null);
+  const initializedRef = useRef(false);
+
+  // 首次加载后把 `settings.llm` 初始化到表单（密钥字段始终清空，不回显）。
+  // 只初始化一次：后续「保存密钥」会重新拉取 settings，若每次都重置表单会覆盖用户未保存的编辑。
+  useEffect(() => {
+    if (!settings || initializedRef.current) {
+      return;
+    }
+    initializedRef.current = true;
+    const llm = settings.llm;
+    setForm({
+      enabled: llm.enabled,
+      provider: llm.provider,
+      baseUrl: llm.base_url,
+      model: llm.model,
+      timeoutMs: String(llm.timeout_ms),
+      maxTokens: llm.max_tokens == null ? "" : String(llm.max_tokens),
+      secret: "",
+    });
+  }, [settings]);
+
+  function set<K extends keyof LlmForm>(key: K, value: LlmForm[K]) {
+    setForm((current) => ({ ...current, [key]: value }));
+  }
+
+  function validate(): boolean {
+    const timeout = Number(form.timeoutMs);
+    if (!Number.isInteger(timeout) || timeout <= 0) {
+      setValidation("超时需为正整数（毫秒）。");
+      return false;
+    }
+    const maxTokens = form.maxTokens.trim() === "" ? null : Number(form.maxTokens);
+    if (maxTokens !== null && (!Number.isInteger(maxTokens) || maxTokens <= 0)) {
+      setValidation("输出上限需为正整数。");
+      return false;
+    }
+    if (form.enabled) {
+      if (!form.baseUrl.trim()) {
+        setValidation("接口地址不能为空。");
+        return false;
+      }
+      if (!form.model.trim()) {
+        setValidation("模型名不能为空。");
+        return false;
+      }
+    }
+    setValidation(null);
+    return true;
+  }
+
+  async function handleSave() {
+    if (!validate()) {
+      return;
+    }
+    const maxTokens = form.maxTokens.trim() === "" ? null : Number(form.maxTokens);
+    await save({
+      provider: form.provider,
+      baseUrl: form.baseUrl,
+      model: form.model,
+      timeoutMs: Number(form.timeoutMs),
+      maxTokens,
+      enabled: form.enabled,
+    });
+  }
+
+  async function handleSaveSecret() {
+    if (!form.secret) {
+      return;
+    }
+    await setSecret(form.provider, form.secret);
+    setForm((current) => ({ ...current, secret: "" }));
+  }
+
+  async function handleClearSecret() {
+    await setSecret(form.provider, "");
+  }
+
+  const hasKey = settings?.llm.has_key ?? false;
+  const canProbe = settings != null && settings.llm.enabled && hasKey && !probing;
+
   return (
     <section className="page">
       <PageHeader title={t("settings.title")} />
-      <EmptyState title={t("common.placeholder")} hint="通用/高级/LLM/导入导出分组由 A 在 Phase-1 实现。" />
+
+      <div className="settings-group">
+        <h2 className="settings-group__title">{t("settings.llm.title")}</h2>
+        {loading ? (
+          <p className="muted">{t("settings.loading")}</p>
+        ) : (
+          <>
+            {error ? (
+              <p className="kb-alert" role="alert">
+                {errorText(error)} [{error.code}]
+              </p>
+            ) : null}
+            {notice ? <p className="kb-notice">{notice}</p> : null}
+
+            <label className="settings-row settings-row--check">
+              <input
+                type="checkbox"
+                checked={form.enabled}
+                onChange={(event) => set("enabled", event.target.checked)}
+              />
+              <span>{t("settings.llm.enabled")}</span>
+            </label>
+
+            <label className="settings-row">
+              <span className="settings-row__label">{t("settings.llm.provider")}</span>
+              <select
+                className="settings-row__control"
+                value={form.provider}
+                onChange={(event) => set("provider", event.target.value as LlmProvider)}
+              >
+                {LLM_PROVIDER_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="settings-row">
+              <span className="settings-row__label">{t("settings.llm.baseUrl")}</span>
+              <input
+                className="settings-row__control"
+                value={form.baseUrl}
+                onChange={(event) => set("baseUrl", event.target.value)}
+                placeholder="https://api.example.com/v1"
+              />
+            </label>
+
+            <label className="settings-row">
+              <span className="settings-row__label">{t("settings.llm.model")}</span>
+              <input
+                className="settings-row__control"
+                value={form.model}
+                onChange={(event) => set("model", event.target.value)}
+                placeholder="deepseek-chat"
+              />
+            </label>
+
+            <label className="settings-row">
+              <span className="settings-row__label">{t("settings.llm.timeoutMs")}</span>
+              <input
+                className="settings-row__control"
+                value={form.timeoutMs}
+                onChange={(event) => set("timeoutMs", event.target.value)}
+                inputMode="numeric"
+              />
+            </label>
+
+            <label className="settings-row">
+              <span className="settings-row__label">{t("settings.llm.maxTokens")}</span>
+              <input
+                className="settings-row__control"
+                value={form.maxTokens}
+                onChange={(event) => set("maxTokens", event.target.value)}
+                placeholder={t("settings.llm.maxTokensPlaceholder")}
+                inputMode="numeric"
+              />
+            </label>
+
+            <div className="settings-row">
+              <span className="settings-row__label">{t("settings.llm.secret")}</span>
+              <input
+                className="settings-row__control"
+                type="password"
+                value={form.secret}
+                onChange={(event) => set("secret", event.target.value)}
+                placeholder={hasKey ? t("settings.llm.secretStored") : t("settings.llm.secretEmpty")}
+                autoComplete="off"
+              />
+              <button type="button" className="kb-action" disabled={!form.secret || saving} onClick={() => void handleSaveSecret()}>
+                {t("settings.llm.saveSecret")}
+              </button>
+              <button type="button" className="kb-action kb-action--danger" disabled={!hasKey || saving} onClick={() => void handleClearSecret()}>
+                {t("settings.llm.clearSecret")}
+              </button>
+            </div>
+
+            {validation ? <p className="kb-alert">{validation}</p> : null}
+
+            <div className="settings-actions">
+              <button type="button" className="kb-form__submit" disabled={saving} onClick={() => void handleSave()}>
+                {t("settings.llm.save")}
+              </button>
+              <button type="button" className="kb-action" disabled={!canProbe} onClick={() => void probe()}>
+                {probing ? t("settings.llm.probing") : t("settings.llm.probe")}
+              </button>
+            </div>
+
+            {!canProbe && !probing ? <p className="muted">{t("settings.llm.probeHint")}</p> : null}
+            {probeResult ? (
+              probeResult.ok ? (
+                <p className="kb-notice">
+                  {t("settings.llm.probeOk")}
+                  {probeResult.model ? `（${probeResult.model}）` : ""} · {Number(probeResult.latency_ms)}ms
+                </p>
+              ) : (
+                <p className="kb-alert">
+                  {t("settings.llm.probeFailed")}
+                  {probeResult.error ? `：${errorText(probeResult.error)} [${probeResult.error.code}]` : ""}
+                </p>
+              )
+            ) : null}
+          </>
+        )}
+      </div>
+
+      <div className="settings-group">
+        <h2 className="settings-group__title">{t("settings.other.title")}</h2>
+        <p className="muted">通用 / 高级 / 导入导出分组由 A 在后续周实现。</p>
+      </div>
     </section>
   );
 }

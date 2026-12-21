@@ -13,7 +13,7 @@
 | 分支 | `ybr`（开发分支；`master` 稳定） |
 | 当前里程碑 | W3：LLM 总结/测试模式、历史服务、自动监听与引用跳转 |
 | 本地启动 | 普通模式用 `powershell -ExecutionPolicy Bypass -File scripts/run-desktop.ps1`；约定见 [`AGENTS.md`](AGENTS.md) §11，执行要点见 §6 |
-| 更新日期 | 2026-12-20 |
+| 更新日期 | 2026-12-21 |
 
 W2（BM25+向量+RRF 混合检索、手动增量同步、文件系统命令、多标签/预览/跳转）已完成并收尾：0.1.3 落地 `FileNode.is_dir`、`sync_task` 持久化、`kb::ingest` 目录节点与空任务终态修复；混合检索实测 `degraded=false`（`bm25_candidates=1`、`vector_candidates=2`）。**2026-12-19 验收修复（0.1.4）**：知识依据页目录树、默认混合检索请求、知识库页手动更新/刷新反馈、内置文本查看器按命中行高亮（不依赖管理员或系统默认应用）；`fs_read_text` 新增。**2026-12-19 浏览器操作补齐（DEC-20261219-43）**：文件夹行图标（导入文件/文件夹、删除、打开位置、刷新该文件夹）、拖拽移动、顶部“刷新”合并对账/打开知识库位置/导入；文件预览增加删除/打开位置/手动更新；引入 Tauri dialog 插件（仅 `dialog:allow-open`）；Windows 系统应用打开/定位改为进程内 `ShellExecuteW`（`windows-sys`；`open` 仅非 Windows），普通模式需以 Medium 完整性启动（见 [`AGENTS.md`](AGENTS.md) §11）；窗口 `dragDropEnabled=false` 让目录树 HTML5 拖拽在管理员模式也可用；拖到文件=同级目录、拖到页面空白/边缘=根目录。
 
@@ -64,9 +64,9 @@ W2（BM25+向量+RRF 混合检索、手动增量同步、文件系统命令、�
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W3-D1 | 总结/测试模式 UI | 未开始 | 可切换 minimal/summary/test；渲染总结、降级提示、PromptPackage |
-| W3-D2 | 引用跳转 | 未开始 | `[n]` 引用可点击定位；悬空快照有提示 |
-| W3-D3 | 设置面板（LLM 配置/密钥） | 未开始 | 配置校验、密钥只写不回显、探活入口可用 |
+| W3-D1 | 总结/测试模式 UI | 完成 | tab 三态（mode/summary/prompt）；`useSearch` 按模式分发三命令；`SummaryAnswer`（answer+引用列表+降级提示）、`PromptPackageView`（复制 `rendered_prompt`）；单测覆盖 tab-store/`parseAnswerSegments` |
+| W3-D2 | 引用跳转 | 完成 | `[n]` 经 `parseAnswerSegments` 切为可点击引用，点击走 `fs_read_text` 内置查看器定位；`PATH_NOT_FOUND` 提示“原文件已变更” |
+| W3-D3 | 设置面板（LLM 配置/密钥） | 完成 | `SettingsPage` 落地 LLM 分组；配置校验（timeout>0、启用时 base_url/model 非空）；密钥只写不回显（写后 `settings_get_app` 刷新 `has_key`）；`llm_probe` 探活入口 |
 
 ### 跨角色
 
@@ -93,6 +93,7 @@ W2（BM25+向量+RRF 混合检索、手动增量同步、文件系统命令、�
 - **W3-A1/A2 已完成**：融合初版与系统凭据库密钥；`W3-A3` 等 B 的索引快照实现，`W3-X2` 等管理员勾选 required check（见 §3 状态）。
 - **本机 `cargo test` 观察（待 C 确认）**：`crates/sync/tests/sync_service.rs::manual_sync_is_incremental_and_skips_unchanged_files` 断言根子节点顺序为 `["b.txt","notes"]`，而契约 0.1.3 的 `file_children` 目录优先返回 `["notes","b.txt"]`；2026-12-20 复跑失败，与 A 的 W3 改动无关，请 C 更新断言（若 CI 同样失败以此为准）。
 - **sidecar round-trip 本机失败**：Windows 长临时路径下 `cargo test -p perknow-pipeline --test sidecar_roundtrip` 仍失败（2026-12-19 复测：`parse failed: INTERNAL: sidecar 内部异常`；sidecar 直接调用同参数可成功）；CI Linux 该集成测试为必过项。需 C 复现并判断是缩短临时路径还是调整 sidecar 参数/工作目录传递；修复前本机以 CI 结果为准。
+- **`LlmProvider` 字面值不一致（待 A 确认）**：`crates/contracts/llm.rs` 的 `LlmProvider::OpenAiCompat` 经 `serde(rename_all="snake_case")` 序列化为 `open_ai_compat`（TS 生成类型同），但 `crates/settings/secrets.rs::validate_provider` 与 `crates/llm::provider_slug` 用 `openai_compat`（契约文档 §3.2 亦写 `openai_compat`）。D3 前端已在 `apps/ui/src/features/settings/llm-provider.ts` 做映射（`open_ai_compat`→`openai_compat`）绕过；请 A 统一为同一侧（改枚举变体名或 `validate_provider`/`provider_slug`），否则 `settings_update_app`（cfg.provider）与 `settings_set_llm_secret`（密钥键）会落到不同 provider，导致密钥取不到。
 
 ## 6. 交接约定
 
