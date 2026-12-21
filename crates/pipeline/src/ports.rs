@@ -53,15 +53,26 @@ pub trait Embedder: Send + Sync {
     /// 批量嵌入块内容；输出与输入等长、同序，向量随记录一起返回（见 DEC-20261211-32）。
     async fn embed_chunks(&self, chunks: &[DocumentChunk]) -> AppResult<Vec<EmbeddedChunk>>;
 
-    /// 批量嵌入图片（W4 起由 ONNX 视觉塔支持；当前返回 `MODEL_NOT_READY`）。
+    /// 批量嵌入图片（W4-B2：多语种 CLIP 视觉塔，512 维，与图片查询文本同一空间）。
     async fn embed_image_chunks(&self, images: &[ImageRef]) -> AppResult<Vec<EmbeddedChunk>>;
 
-    /// 查询文本的向量（检索侧使用）。
+    /// 查询文本的向量（文本块检索侧使用；文本嵌入模型空间）。
     async fn embed_query(&self, text: &str) -> AppResult<Vec<f32>>;
+
+    /// 图片检索的查询文本向量（W4-B2：多语种 CLIP 文本塔，与图片向量同一空间；`supports_images=false` 时 `MODEL_NOT_READY`）。
+    async fn embed_image_query(&self, text: &str) -> AppResult<Vec<f32>>;
 
     /// 当前模型维度（常量）。
     fn dim(&self) -> u32;
 
     /// 当前模型标识（与 `EmbeddingRecord.model_id` 一致）。
     fn model_id(&self) -> &str;
+
+    /// 是否支持图片向量化/以文搜图（仅装配了视觉塔的嵌入器返回 true）。
+    fn supports_images(&self) -> bool;
+
+    /// 图片嵌入模型标识（未装配视觉塔时回退文本模型标识）。
+    fn image_model_id(&self) -> &str {
+        self.model_id()
+    }
 }

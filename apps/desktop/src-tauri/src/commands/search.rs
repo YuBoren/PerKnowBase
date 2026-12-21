@@ -6,11 +6,12 @@
 use std::sync::Arc;
 
 use perknow_contracts::{
-    AppError, AppResult, ErrorCode, HistoryRecord, PromptPackage, SearchRequest, SearchResult,
-    SummaryResponse,
+    AppError, AppResult, Distance, ErrorCode, HistoryRecord, PromptPackage, SearchRequest,
+    SearchResult, SummaryResponse, VectorCfg,
 };
 use perknow_core::CancelToken;
 use perknow_history::{HistoryService, HistoryServiceImpl};
+use perknow_index::IndexService;
 use perknow_search::{rebuild_vectors, HistoryRecorder, SearchService, SearchServiceImpl};
 use perknow_settings::SettingsService;
 use perknow_storage::{MetadataRepo, SqliteKbRepo};
@@ -110,17 +111,35 @@ async fn ensure_index_matches_model(
         Some(meta) => meta,
         None => return Ok(()),
     };
-    if meta.vector_model == services.embedder.model_id()
-        && meta.vector_dim == services.embedder.dim()
-    {
+    let cfg = VectorCfg {
+        collection: perknow_index::collection_name(&current.kb_id),
+        dim: services.embedder.dim(),
+        distance: Distance::Cosine,
+        on_disk: true,
+    };
+    // 模型/维度一致但 collection 还是旧布局（缺 image 命名向量）时也重建。
+    let collection_ready = services
+        .index
+        .ensure_collection(&current.kb_id, &cfg)
+        .await
+        .is_ok();
+    let model_matches = meta.vector_model == services.embedder.model_id()
+        && meta.vector_dim == services.embedder.dim();
+    if model_matches && collection_ready {
         return Ok(());
     }
     let _guard = REBUILD_LOCK.lock().await;
     let Some(meta) = repo.kb_meta_get(&current.kb_id)? else {
         return Ok(());
     };
+    let collection_ready = services
+        .index
+        .ensure_collection(&current.kb_id, &cfg)
+        .await
+        .is_ok();
     if meta.vector_model == services.embedder.model_id()
         && meta.vector_dim == services.embedder.dim()
+        && collection_ready
     {
         return Ok(());
     }

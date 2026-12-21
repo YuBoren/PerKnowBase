@@ -39,9 +39,9 @@ pub use chunker::RecursiveChunker;
 pub use embedding::{EmbeddedChunk, HashingEmbedder, HASH_EMBEDDER_MODEL_ID};
 pub use kinds::{extension_of, kind_from_extension, kind_slug, supports_native};
 pub use onnx::{
-    OnnxEmbedder, ONNX_FEATURE_DIM, ONNX_INTERIM_DIM, ONNX_INTERIM_MODEL_FILE,
-    ONNX_INTERIM_MODEL_ID, SEMANTIC_MODEL_DIM, SEMANTIC_MODEL_DIR_NAME, SEMANTIC_MODEL_FILE,
-    SEMANTIC_MODEL_ID, SEMANTIC_VOCAB_FILE,
+    OnnxEmbedder, IMAGE_MODEL_DIM, IMAGE_MODEL_DIR_NAME, IMAGE_MODEL_ID, ONNX_FEATURE_DIM,
+    ONNX_INTERIM_DIM, ONNX_INTERIM_MODEL_FILE, ONNX_INTERIM_MODEL_ID, SEMANTIC_MODEL_DIM,
+    SEMANTIC_MODEL_DIR_NAME, SEMANTIC_MODEL_FILE, SEMANTIC_MODEL_ID, SEMANTIC_VOCAB_FILE,
 };
 pub use parser::{ParserConfig, SidecarParser};
 pub use ports::{Chunker, DocumentParser, Embedder};

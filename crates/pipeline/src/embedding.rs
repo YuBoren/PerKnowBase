@@ -94,12 +94,23 @@ impl Embedder for HashingEmbedder {
         Ok(self.vector(text))
     }
 
+    async fn embed_image_query(&self, _text: &str) -> AppResult<Vec<f32>> {
+        Err(AppError::new(
+            ErrorCode::ModelNotReady,
+            "image query embedding needs the ONNX vision model (W4)",
+        ))
+    }
+
     fn dim(&self) -> u32 {
         self.dim
     }
 
     fn model_id(&self) -> &str {
         &self.model_id
+    }
+
+    fn supports_images(&self) -> bool {
+        false
     }
 }
 
