@@ -1559,6 +1559,8 @@ async fn periodic_watch_tick_reconciles_files_missed_by_notify() {
 #[tokio::test]
 async fn progress_frames_have_scanning_indexing_done_and_empty_task_terminal() {
     let f = fixture("progress_frames");
+    // 让每个文件的解析 ≥200ms，确保被节流的 indexing 帧能越过进度节流（≥200ms）被发出，否则任务太快只剩 scanning+done。
+    f.parser.delay_ms.store(250, Ordering::SeqCst);
     f.write("one.md", "one progress alpha");
     f.write("two.md", "two progress beta");
     f.sync

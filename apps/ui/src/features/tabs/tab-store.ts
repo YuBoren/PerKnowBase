@@ -32,6 +32,8 @@ export type SearchTab = {
   error: AppError | null;
   /** 结果列表滚动位置（每 tab 独立，切换标签不串位）。 */
   scrollTop: number;
+  /** 历史「复现」标记：为 true 时检索页挂载后自动执行一次，随后清除。 */
+  autoRun: boolean;
 };
 
 type TabState = {
@@ -39,6 +41,10 @@ type TabState = {
   activeTabId: string | null;
   /** 打开标签；超过 `MAX_TABS` 时返回 `null`（调用方提示用户先关闭）。 */
   openTab: (title: string) => string | null;
+  /** 历史「复现」：新建标签并预填查询/模式，置 `autoRun` 供检索页自动执行；超过上限返回 `null`。 */
+  openReproduceTab: (title: string, query: string, mode: SearchMode) => string | null;
+  /** 清除 `autoRun`（自动执行消费后调用，避免重入）。 */
+  clearAutoRun: (id: string) => void;
   closeTab: (id: string) => void;
   activateTab: (id: string) => void;
   setQuery: (id: string, query: string) => void;
@@ -77,6 +83,7 @@ function freshTab(id: string, title: string): SearchTab {
     prompt: null,
     error: null,
     scrollTop: 0,
+    autoRun: false,
   };
 }
 
@@ -97,6 +104,20 @@ export const useTabStore = create<TabState>((set, get) => ({
       activeTabId: id,
     }));
     return id;
+  },
+  openReproduceTab: (title, query, mode) => {
+    if (get().tabs.length >= MAX_TABS) {
+      return null;
+    }
+    const id = nextTabId();
+    set((state) => ({
+      tabs: [...state.tabs, { ...freshTab(id, title), query, mode, autoRun: true }],
+      activeTabId: id,
+    }));
+    return id;
+  },
+  clearAutoRun: (id) => {
+    set((state) => ({ tabs: patchTab(state.tabs, id, { autoRun: false }) }));
   },
   closeTab: (id) => {
     set((state) => {

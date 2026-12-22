@@ -6,6 +6,7 @@ import { useAppStore } from "../lib/store/app-store";
 import { commands } from "../lib/tauri-api";
 import type { SearchHit, TextPreview } from "../lib/tauri-api";
 import { formatSourceLocation } from "../lib/format/format";
+import { isTextPreviewable } from "../lib/format/file-kind";
 import { highlightSegments } from "../lib/format/highlight";
 import { t } from "../locales/zh-CN";
 
@@ -24,12 +25,16 @@ export function SearchHitCard({ hit }: { hit: SearchHit }) {
     setOpenError(null);
     setLoading(true);
     try {
-      const result = await commands.fs_read_text({
-        kb_id: kbId,
-        rel_path: hit.rel_path,
-        max_bytes: 512 * 1024,
-      });
-      setPreview(result);
+      if (isTextPreviewable(hit.file_type)) {
+        const result = await commands.fs_read_text({
+          kb_id: kbId,
+          rel_path: hit.rel_path,
+          max_bytes: 512 * 1024,
+        });
+        setPreview(result);
+      } else {
+        await commands.fs_open({ kb_id: kbId, rel_path: hit.rel_path, at: hit.source_location });
+      }
     } catch (error) {
       setOpenError(toAppError(error).code);
     } finally {
@@ -45,6 +50,9 @@ export function SearchHitCard({ hit }: { hit: SearchHit }) {
         <span className="hit-card__path">{hit.rel_path}</span>
         <span className="hit-card__loc">{formatSourceLocation(hit.source_location)}</span>
       </button>
+      {!isTextPreviewable(hit.file_type) ? (
+        <p className="hit-card__hint">{t("search.openExternalHint")}</p>
+      ) : null}
       {openError ? (
         <p className="hit-card__warn">
           {openError === "PATH_NOT_FOUND"

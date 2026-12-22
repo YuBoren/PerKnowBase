@@ -157,4 +157,34 @@ describe("tab store", () => {
     expect(after?.prompt).toBe(PROMPT);
     expect(after?.summary).toBeNull();
   });
+
+  it("defaults new tabs to autoRun=false", () => {
+    const tab = useTabStore.getState().openTab("first")!;
+    expect(useTabStore.getState().tabs.find((t) => t.id === tab)?.autoRun).toBe(false);
+  });
+
+  it("openReproduceTab prefills query/mode and marks autoRun", () => {
+    const id = useTabStore.getState().openReproduceTab("复现", "硅的折射率", "summary");
+    expect(id).toBe("tab-1");
+    const tab = useTabStore.getState().tabs.find((t) => t.id === id);
+    expect(tab?.query).toBe("硅的折射率");
+    expect(tab?.mode).toBe("summary");
+    expect(tab?.autoRun).toBe(true);
+    expect(useTabStore.getState().activeTabId).toBe(id);
+  });
+
+  it("openReproduceTab respects MAX_TABS", () => {
+    for (let i = 0; i < MAX_TABS; i += 1) {
+      expect(useTabStore.getState().openTab(`tab ${i}`)).not.toBeNull();
+    }
+    expect(useTabStore.getState().openReproduceTab("复现", "q", "minimal")).toBeNull();
+  });
+
+  it("clearAutoRun clears the flag", () => {
+    const id = useTabStore.getState().openReproduceTab("复现", "q", "minimal")!;
+    expect(useTabStore.getState().tabs.find((t) => t.id === id)?.autoRun).toBe(true);
+
+    useTabStore.getState().clearAutoRun(id);
+    expect(useTabStore.getState().tabs.find((t) => t.id === id)?.autoRun).toBe(false);
+  });
 });

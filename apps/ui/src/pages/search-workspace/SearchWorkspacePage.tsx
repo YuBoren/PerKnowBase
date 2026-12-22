@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 
 import { EmptyState } from "../../components/EmptyState";
 import { PageHeader } from "../../components/PageHeader";
@@ -37,11 +37,22 @@ export function SearchWorkspacePage() {
   const setQuery = useTabStore((state) => state.setQuery);
   const setMode = useTabStore((state) => state.setMode);
   const setScrollTop = useTabStore((state) => state.setScrollTop);
+  const clearAutoRun = useTabStore((state) => state.clearAutoRun);
   const kbId = useAppStore((state) => state.kbId);
   const search = useSearch();
 
   const activeTab = tabs.find((tab) => tab.id === activeTabId);
   const resultsRef = useRef<HTMLDivElement>(null);
+
+  // 历史「复现」自动执行：`openReproduceTab` 置 `autoRun` 后，在此消费并触发检索。
+  useEffect(() => {
+    const tab = activeTab;
+    if (!tab || !kbId || !tab.autoRun || !tab.query.trim()) {
+      return;
+    }
+    clearAutoRun(tab.id);
+    void search(tab.id, tab.query, kbId, tab.mode);
+  }, [activeTab, kbId, search, clearAutoRun]);
 
   // 切换标签后在绘制前恢复其结果滚动位置（新检索时 `beginSearch` 已把 store 滚动位清 0，
   // “检索中”短内容也会让浏览器自动把滚动钳到顶部，无需在此显式处理）。

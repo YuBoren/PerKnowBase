@@ -13,7 +13,7 @@
 | 分支 | `ybr`（开发分支；`master` 稳定） |
 | 当前里程碑 | W4：多格式与图片、历史 UI、设置导入导出；A 已接索引快照（W4-A1）、重建编排（W4-A2）、设置导入导出（W4-A3） |
 | 本地启动 | 普通模式用 `powershell -ExecutionPolicy Bypass -File scripts/run-desktop.ps1`；约定见 [`AGENTS.md`](AGENTS.md) §11，执行要点见 §6 |
-| 更新日期 | 2026-12-21（ybr 已合并 origin/master 的 W4-B 与本地设置修复） |
+| 更新日期 | 2026-12-22 |
 
 **2026-12-21 W4-B 已交付**：B 完成 `IndexService::snapshot/restore`（Tantivy + Qdrant 组合快照，`kb/index/{tantivy,qdrant.snapshot}`，DEC-20261221-52）与图片向量化 + `SearchFilters` 全链路（多语种 CLIP 512 维 `image` 命名向量、`image` 0.25、过滤下推/过采样，DEC-20261221-53）；真实模型 + Qdrant 的以文搜图与过滤集成测试、全工作区测试通过。W3（总结/测试 + 自动同步）已完成并收尾：A 完成 `kb_merge` 初版、keyring 系统凭据库密钥与 0.1.5 `SecretProvider`；B 完成 `LlmGateway`/`llm_probe`、`HistoryService` + `history_*`、真实引用总结与真实多语种语义嵌入（`distiluse-base-multilingual-cased-v2-int8` + WordPiece + 旧库 `rebuild_vectors`），并统一 `LlmProvider` 字面值为 `openai_compat`；C 完成 `notify` watcher、`start/stop`、四类被动事件去抖/周期兜底与缓存/进度收尾（DEC-20261221-51 Accepted）；D 完成三模式检索 UI、引用跳转与 LLM 设置面板。W3-A3（导出索引快照）因 B 的 `snapshot/restore` 尚未实现，顺延 W4-A1/W4-B1。
 
@@ -60,9 +60,9 @@
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W4-D1 | 历史 UI | 未开始 | 列表/筛选/分页/删除/清空/get，快照 `alive` 跳转提示；接 W3 `history_*` 命令 |
-| W4-D2 | 设置导入导出与通用/高级设置组件 | 未开始 | 设置导入导出交互、校验与错误提示；与 W4-A3 对接 |
-| W4-D3 | 多格式/图片结果与浏览器联调 | 未开始 | 新文件类型展示、预览/降级提示、浏览器联调 |
+| W4-D1 | 历史 UI | 完成 | 列表/筛选（查询/模式/起止时间）/分页；展开命中快照；复现自动检索；删除/清空；`alive=false` 置灰禁跳 |
+| W4-D2 | 设置导入导出与通用/高级设置组件 | 完成 | 设置导入导出（剪贴板导出/粘贴导入）+ 通用（theme/locale，跨重启生效）+ 高级（preview_chars/top_k/rrf_k/interval_secs/active_sync）；`default_hybrid`/`storage_root`/`history_limit`/`top_k_options` 暂缓 |
+| W4-D3 | 多格式/图片结果与浏览器联调 | 完成 | 文本命中走内联查看器；pdf/docx/xlsx/csv/image 命中走 `fs_open` 系统应用（图片仅定位到文件）；前端级 typecheck/lint/vitest/build 全绿 |
 
 ### 跨角色
 
