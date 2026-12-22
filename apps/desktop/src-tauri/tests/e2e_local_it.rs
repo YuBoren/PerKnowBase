@@ -7,6 +7,7 @@
 //! - `PKE_E2E_LOCAL=1`：开启本测试（CI 不设则 `[skip]`）；
 //! - `ORT_DYLIB_PATH`：ONNX Runtime 动态库；
 //! - `PKE_EMBED_MODEL_DIR`：真实多语种语义嵌入模型目录（`model_quantized.onnx` + `vocab.txt`）；
+//! - `PKE_IMAGE_MODEL_DIR`：多语种 CLIP 图片塔目录（`vision_model_quantized.onnx` / `text_model.onnx` / `vocab.txt`）；
 //! - `PKE_QDRANT_BIN`：真 Qdrant 可执行文件（复制到 `<app_data>/qdrant/bin/`）；
 //! - `PKE_LLM_*`：设置后额外验证真实 DeepSeek 总结（未设则打印提示并跳过总结段）。
 
@@ -74,6 +75,11 @@ async fn full_chain_build_parse_embed_index_search() {
         .map(PathBuf::from)
         .filter(|path| path.is_dir())
         .expect("PKE_EMBED_MODEL_DIR must point to the semantic embedding model directory (no degradation)");
+    let image_model_dir = std::env::var("PKE_IMAGE_MODEL_DIR")
+        .ok()
+        .map(PathBuf::from)
+        .filter(|path| path.is_dir())
+        .expect("PKE_IMAGE_MODEL_DIR must point to the multilingual CLIP image model directory (no degradation)");
 
     let root = std::env::temp_dir().join("pke-e2e-local");
     let _ = std::fs::remove_dir_all(&root);
@@ -115,6 +121,11 @@ async fn full_chain_build_parse_embed_index_search() {
         "semantic embedder must be active (ORT_DYLIB_PATH={}, model_dir={})",
         ort.display(),
         model_dir.display()
+    );
+    assert!(
+        services.embedder.supports_images(),
+        "image tower must be active (PKE_IMAGE_MODEL_DIR={})",
+        image_model_dir.display()
     );
     assert!(
         services.index.has_vector_channel(),

@@ -19,12 +19,12 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 use perknow_contracts::{
-    AppError, AppResult, Citation, ErrorCode, HistoryHit, HistoryRecord, HybridSpec, LlmCfg,
-    LlmMessage, LlmRequest, LlmRole, PromptPackage, RetrievalStats, RetrieverScores, SearchFilters,
-    SearchHit, SearchMode, SearchOptions, SearchRequest, SearchResult, SearchScope, SearchWarning,
-    SummaryResponse, VectorQuery,
+    AppError, AppResult, Citation, ErrorCode, FileKind, HistoryHit, HistoryRecord, HybridSpec,
+    LlmCfg, LlmMessage, LlmRequest, LlmRole, PromptPackage, RetrievalStats, RetrieverScores,
+    SearchFilters, SearchHit, SearchMode, SearchOptions, SearchRequest, SearchResult, SearchScope,
+    SearchWarning, SummaryResponse, VectorQuery,
 };
-use perknow_core::{new_id, now_rfc3339_ms, CancelToken};
+use perknow_core::{from_rfc3339_ms, new_id, now_rfc3339_ms, CancelToken};
 use perknow_index::{Bm25Hit, Bm25Searcher, IndexStore, VectorHit, VectorSearcher};
 use perknow_llm::LlmGateway;
 use perknow_pipeline::Embedder;
@@ -39,6 +39,8 @@ const MAX_QUERY_CHARS: usize = 500;
 const MAX_TOP_K: u32 = 50;
 /// 融合候选上限（`interface-contracts.md` §7.3：两路各取 50）。
 const CANDIDATE_LIMIT: u32 = 50;
+/// 带过滤条件时的最大候选抓取量（分批放大，直到凑够 50 条过滤后命中或索引耗尽）。
+const MAX_FILTER_FETCH: u32 = 2000;
 /// 预览下限/上限（`contracts/schemas/app-settings.schema.json` 的 `display.preview_chars`）。
 const MIN_PREVIEW_CHARS: u32 = 80;
 const MAX_PREVIEW_CHARS: u32 = 2000;
@@ -205,8 +207,48 @@ impl<R: MetadataRepo> SearchServiceImpl<R> {
     }
 
     /// BM25 召回（W3-B5 起不再做小词表查询扩展：语义召回由真实多语种嵌入模型承担）。
-    fn bm25_hits(&self, kb_id: &str, query: &str, limit: u32) -> AppResult<Vec<Bm25Hit>> {
-        self.index.search_bm25_hits(kb_id, query, limit)
+    ///
+    /// W4-B2：带过滤时 `file_types`/`rel_path_prefix` 下推到 Tantivy，
+    /// `chunk_types`/`mtime_after` 在融合前按元数据库补齐；分批放大候选直到凑够 `limit` 条。
+    fn bm25_hits(
+        &self,
+        kb_id: &str,
+        query: &str,
+        limit: u32,
+        filters: Option<&SearchFilters>,
+    ) -> AppResult<Vec<Bm25Hit>> {
+        if !has_active_filters(filters) {
+            return self
+                .index
+                .search_bm25_hits_filtered(kb_id, query, limit, filters);
+        }
+        let filters = filters.expect("active filters");
+        let mut fetch = limit.max(1);
+        loop {
+            let raw = self
+                .index
+                .search_bm25_hits_filtered(kb_id, query, fetch, Some(filters))?;
+            let exhausted = raw.len() < fetch as usize;
+            let mut kept = Vec::with_capacity(limit as usize);
+            for hit in raw {
+                if self.passes_filters_full(
+                    kb_id,
+                    &hit.chunk_id,
+                    &hit.rel_path,
+                    hit.file_type,
+                    filters,
+                )? {
+                    kept.push(hit);
+                    if kept.len() >= limit as usize {
+                        break;
+                    }
+                }
+            }
+            if kept.len() >= limit as usize || exhausted || fetch >= MAX_FILTER_FETCH {
+                return Ok(kept);
+            }
+            fetch = (fetch.saturating_mul(2)).min(MAX_FILTER_FETCH);
+        }
     }
 
     async fn vector_hits(
@@ -222,19 +264,122 @@ impl<R: MetadataRepo> SearchServiceImpl<R> {
                 "embedding model or vector channel is not available",
             ));
         };
-        let vector = embedder.embed_query(query).await?;
-        if vector.is_empty() {
+        let text_vector = embedder.embed_query(query).await?;
+        if text_vector.is_empty() {
             return Err(AppError::new(
                 ErrorCode::IndexUnavailable,
                 "embedding model returned an empty query vector",
             ));
         }
-        let q = VectorQuery {
-            vector,
-            top_k: limit,
-            filters: filters.cloned(),
+        // 图片通道：装配了视觉塔时用多语种 CLIP 文本塔生成查询向量（512 维），
+        // 与文本向量各自检索同名向量后按秩融合；未装配时只走文本通道。
+        let image_vector = if embedder.supports_images() {
+            let vector = embedder.embed_image_query(query).await?;
+            if vector.is_empty() {
+                return Err(AppError::new(
+                    ErrorCode::IndexUnavailable,
+                    "image embedding model returned an empty query vector",
+                ));
+            }
+            Some(vector)
+        } else {
+            None
         };
-        searcher.search_vector_hits(kb_id, &q)
+        let active = has_active_filters(filters);
+        let mut fetch = limit.max(1);
+        loop {
+            let text_query = VectorQuery {
+                vector: text_vector.clone(),
+                top_k: fetch,
+                filters: filters.cloned(),
+            };
+            let text_hits = searcher.search_vector_hits(kb_id, &text_query)?;
+            let image_query = image_vector.as_ref().map(|vector| VectorQuery {
+                vector: vector.clone(),
+                top_k: fetch,
+                filters: filters.cloned(),
+            });
+            let image_hits = match image_query.as_ref() {
+                Some(q) => searcher.search_image_vector_hits(kb_id, q)?,
+                None => Vec::new(),
+            };
+            let text_exhausted = text_hits.len() < fetch as usize;
+            let image_exhausted = image_vector.is_none() || image_hits.len() < fetch as usize;
+            let merged = merge_vector_hits(text_hits, image_hits);
+            if !active {
+                return Ok(merged.into_iter().take(limit as usize).collect());
+            }
+            let filters = filters.expect("active filters");
+            let mut kept = Vec::with_capacity(limit as usize);
+            for hit in merged {
+                if self.passes_filters_full(
+                    kb_id,
+                    &hit.chunk_id,
+                    &hit.rel_path,
+                    hit.file_type,
+                    filters,
+                )? {
+                    kept.push(hit);
+                    if kept.len() >= limit as usize {
+                        break;
+                    }
+                }
+            }
+            if kept.len() >= limit as usize
+                || (text_exhausted && image_exhausted)
+                || fetch >= MAX_FILTER_FETCH
+            {
+                return Ok(kept);
+            }
+            fetch = (fetch.saturating_mul(2)).min(MAX_FILTER_FETCH);
+        }
+    }
+
+    /// 融合前补过滤：块类型（Tantivy/Qdrant 未下推）与 `mtime_after`（元数据库权威）。
+    fn passes_filters_full(
+        &self,
+        kb_id: &str,
+        chunk_id: &str,
+        rel_path: &str,
+        file_type: FileKind,
+        filters: &SearchFilters,
+    ) -> AppResult<bool> {
+        if !filters.file_types.is_empty() && !filters.file_types.contains(&file_type) {
+            return Ok(false);
+        }
+        if let Some(prefix) = filters
+            .rel_path_prefix
+            .as_deref()
+            .map(str::trim)
+            .filter(|prefix| !prefix.is_empty())
+        {
+            if !rel_path.starts_with(prefix) {
+                return Ok(false);
+            }
+        }
+        let Some(chunk) = self.repo.chunk_get(kb_id, chunk_id)? else {
+            return Ok(false);
+        };
+        if !filters.chunk_types.is_empty() && !filters.chunk_types.contains(&chunk.chunk_type) {
+            return Ok(false);
+        }
+        if let Some(after) = filters.mtime_after.as_deref() {
+            let Some(after_ms) = from_rfc3339_ms(after) else {
+                return Err(invalid(
+                    "filters.mtime_after is not a valid RFC 3339 timestamp",
+                ));
+            };
+            let Some(file) = self.repo.file_get(kb_id, rel_path)? else {
+                return Ok(false);
+            };
+            let Some(mtime_ms) = from_rfc3339_ms(&file.mtime) else {
+                return Ok(false);
+            };
+            if mtime_ms < after_ms {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 }
 
@@ -271,7 +416,12 @@ impl<R: MetadataRepo> Retriever for SearchServiceImpl<R> {
 
         // 2) 两路候选
         let bm25_result: Option<AppResult<Vec<Bm25Hit>>> = if want_bm25 {
-            Some(self.bm25_hits(&req.kb_id, req.query.trim(), bm25_limit.max(1)))
+            Some(self.bm25_hits(
+                &req.kb_id,
+                req.query.trim(),
+                bm25_limit.max(1),
+                req.filters.as_ref(),
+            ))
         } else {
             None
         };
@@ -374,6 +524,54 @@ impl<R: MetadataRepo> Retriever for SearchServiceImpl<R> {
     }
 }
 
+/// 是否存在任何生效的过滤条件（空 vec / null / 空串都视为未设置）。
+fn has_active_filters(filters: Option<&SearchFilters>) -> bool {
+    let Some(filters) = filters else {
+        return false;
+    };
+    !filters.file_types.is_empty()
+        || !filters.chunk_types.is_empty()
+        || filters
+            .rel_path_prefix
+            .as_deref()
+            .map(str::trim)
+            .map(|prefix| !prefix.is_empty())
+            .unwrap_or(false)
+        || filters.mtime_after.is_some()
+}
+
+/// 文本向量与图片向量两路命中按秩融合（各自空间分数不可直接比较，用 RRF 秩合并）。
+fn merge_vector_hits(text_hits: Vec<VectorHit>, image_hits: Vec<VectorHit>) -> Vec<VectorHit> {
+    if image_hits.is_empty() {
+        return text_hits;
+    }
+    if text_hits.is_empty() {
+        return image_hits;
+    }
+    const K: f32 = 60.0;
+    let mut merged: Vec<(f32, VectorHit)> = Vec::with_capacity(text_hits.len() + image_hits.len());
+    for (rank, hit) in text_hits.into_iter().enumerate() {
+        merged.push((1.0 / (K + rank as f32 + 1.0), hit));
+    }
+    for (rank, hit) in image_hits.into_iter().enumerate() {
+        let weight = 1.0 / (K + rank as f32 + 1.0);
+        if let Some(existing) = merged
+            .iter_mut()
+            .find(|(_, item)| item.chunk_id == hit.chunk_id)
+        {
+            existing.0 += weight;
+        } else {
+            merged.push((weight, hit));
+        }
+    }
+    merged.sort_by(|(left_score, left), (right_score, right)| {
+        right_score
+            .total_cmp(left_score)
+            .then_with(|| left.chunk_id.cmp(&right.chunk_id))
+    });
+    merged.into_iter().map(|(_, hit)| hit).collect()
+}
+
 fn vector_unavailable_reason(error: &AppError) -> String {
     match error.code {
         ErrorCode::ModelNotReady => "embedding model is not ready; falling back to BM25".to_owned(),
@@ -472,25 +670,9 @@ impl<R: MetadataRepo> SearchServiceImpl<R> {
         bm25_candidates: u32,
         vector_candidates: u32,
         degraded: bool,
-        mut warnings: Vec<SearchWarning>,
+        warnings: Vec<SearchWarning>,
         started: Instant,
     ) -> AppResult<SearchResult> {
-        // 过滤器：`mtime_after` 在 payload/Tantivy schema 里都没有字段（F6），只能事后回查，
-        // W2 不做——但必须告诉调用方「这条没生效」，不能静默。
-        if req
-            .filters
-            .as_ref()
-            .map(|f| f.mtime_after.is_some())
-            .unwrap_or(false)
-        {
-            warnings.push(SearchWarning {
-                code: "FILTER_MTIME_UNSUPPORTED".to_owned(),
-                message:
-                    "mtime_after is not supported by the index yet; results are unfiltered by mtime"
-                        .to_owned(),
-            });
-        }
-
         let top_k = req.top_k as usize;
         let mut hits: Vec<SearchHit> = Vec::with_capacity(top_k);
         for candidate in candidates {

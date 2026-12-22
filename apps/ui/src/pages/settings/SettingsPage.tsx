@@ -20,7 +20,7 @@ type LlmForm = {
 
 const EMPTY_FORM: LlmForm = {
   enabled: false,
-  provider: "open_ai_compat",
+  provider: "openai_compat",
   baseUrl: "",
   model: "",
   timeoutMs: "60000",
@@ -147,6 +147,7 @@ export function SettingsPage() {
             {error ? (
               <p className="kb-alert" role="alert">
                 {errorText(error)} [{error.code}]
+                {error.code === "INTERNAL" && error.message ? `：${error.message}` : ""}
               </p>
             ) : null}
             {notice ? <p className="kb-notice">{notice}</p> : null}

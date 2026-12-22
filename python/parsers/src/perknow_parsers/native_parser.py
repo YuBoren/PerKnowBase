@@ -23,7 +23,8 @@ import json
 import re
 from dataclasses import dataclass
 
-from . import models
+from . import models, native_formats
+from .errors import NativeParseError
 
 #: native 解析器标识（写入 ParsedDocument.parser；缓存键的 parser_version 由调用方另行指定）。
 NATIVE_PARSER_NAME = "native"
@@ -35,8 +36,13 @@ NATIVE_PARSER_INFO = models.ParserInfo(
     mode=NATIVE_PARSER_MODE,
 )
 
-#: initialize.supported_formats 的取值（FileKind 字面；评审项 C-9 待定，W1 先按 kind 上报）。
-NATIVE_KINDS: tuple[str, ...] = ("text", "markdown", "json", "notebook", "code")
+#: initialize.supported_formats 的取值（FileKind 字面；W4-C1 起 native 覆盖除 other 外的全部 kind）。
+NATIVE_KINDS: tuple[str, ...] = (
+    "text", "markdown", "pdf", "docx", "html", "csv", "xlsx", "json", "notebook", "code", "image",
+)
+
+#: 走二进制入口 parse_native_bytes 的 kind（其余 kind 走 parse_native(text)）。
+BINARY_KINDS: frozenset[str] = frozenset({"pdf", "docx", "xlsx", "image"})
 
 #: `format` 参数 → FileKind（同时接受 kind 字面与常见扩展名，见评审项 C-9）。
 _FORMAT_ALIASES: dict[str, str] = {
@@ -45,6 +51,17 @@ _FORMAT_ALIASES: dict[str, str] = {
     "log": "text",
     "markdown": "markdown",
     "md": "markdown",
+    "pdf": "pdf",
+    "docx": "docx",
+    "html": "html",
+    "htm": "html",
+    "csv": "csv",
+    "xlsx": "xlsx",
+    "xls": "xlsx",
+    "image": "image",
+    "png": "image",
+    "jpg": "image",
+    "jpeg": "image",
     "json": "json",
     "notebook": "notebook",
     "ipynb": "notebook",
@@ -60,17 +77,8 @@ _CODE_EXTENSIONS = frozenset(
     }
 )
 
-#: 已知但 W1 不解析的 kind（W4 走 MinerU；直接报 PARSE_UNSUPPORTED，避免“解析出空块”）。
-_DEFERRED_KINDS = frozenset({"pdf", "docx", "html", "csv", "xlsx", "image", "other"})
-
-
-class NativeParseError(Exception):
-    """带上 app_code 语义的解析错误，由 server 映射到 §6.3 的错误码。"""
-
-    def __init__(self, message: str, *, code: str = "PARSE_FAILED", reason: str = "parse_failed") -> None:
-        super().__init__(message)
-        self.code = code
-        self.reason = reason
+#: 仍不解析的 kind（other；直接报 PARSE_UNSUPPORTED，避免“解析出空块”）。
+_DEFERRED_KINDS = frozenset({"other"})
 
 
 @dataclass(frozen=True)
@@ -81,6 +89,8 @@ class NativeResult:
     blocks: tuple[models.Block, ...]
     warnings: tuple[models.ParseWarning, ...]
     page_count: int | None = None
+    #: 抽取图资产（相对缓存目录的 assets/<name> → bytes；W4-C1）。
+    assets: tuple[tuple[str, bytes], ...] = ()
 
 
 def resolve_kind(format_text: str) -> str:
@@ -92,9 +102,9 @@ def resolve_kind(format_text: str) -> str:
         return "code"
     if text in _DEFERRED_KINDS:
         raise NativeParseError(
-            f"format '{text}' needs the MinerU sidecar (W4), not available in W1",
+            f"format '{text}' is not supported by the native parser",
             code="PARSE_UNSUPPORTED",
-            reason="mineru_not_integrated",
+            reason="format_not_supported",
         )
     raise NativeParseError(
         f"format '{text}' is not in the supported matrix",
@@ -344,13 +354,9 @@ _DISPATCH = {
 }
 
 
-def parse_native(text: str, format_text: str) -> NativeResult:
-    """按 format 解析为块序列；纯函数、确定性（同输入同输出）。"""
-    kind = resolve_kind(format_text)
-    parser = _DISPATCH.get(kind)
-    if parser is None:  # pragma: no cover - resolve_kind 已挡住未知 kind
-        raise NativeParseError(f"no native parser for kind '{kind}'", code="PARSE_UNSUPPORTED")
-    blocks, warnings = parser(text)
+def _finish(kind: str, result: native_formats.FormatResult) -> NativeResult:
+    blocks = list(result.blocks)
+    warnings = list(result.warnings)
     if not blocks and not any(warning.code in ("EMPTY_TEXT", "PARTIAL") for warning in warnings):
         warnings.append(
             models.ParseWarning(
@@ -359,4 +365,63 @@ def parse_native(text: str, format_text: str) -> NativeResult:
                 source_location=None,
             )
         )
-    return NativeResult(kind=kind, blocks=tuple(blocks), warnings=tuple(warnings), page_count=None)
+    return NativeResult(
+        kind=kind,
+        blocks=tuple(blocks),
+        warnings=tuple(warnings),
+        page_count=result.page_count,
+        assets=tuple(result.assets),
+    )
+
+
+def parse_native(text: str, format_text: str, *, rel_path: str | None = None) -> NativeResult:
+    """按 format 解析文本类格式为块序列；纯函数、确定性（同输入同输出）。
+
+    W4-C1：`csv` 的 sheet 取 `rel_path` 的文件名；`html` 走 native_formats.parse_html。
+    二进制类（pdf/docx/xlsx/image）请用 `parse_native_bytes`。
+    """
+    kind = resolve_kind(format_text)
+    if kind in BINARY_KINDS:
+        raise NativeParseError(
+            f"format '{kind}' is binary; use parse_native_bytes",
+            code="PARSE_UNSUPPORTED",
+            reason="binary_format",
+        )
+    if kind == "html":
+        return _finish(kind, native_formats.parse_html(text))
+    if kind == "csv":
+        return _finish(kind, native_formats.parse_csv(text, rel_path or ""))
+    parser = _DISPATCH.get(kind)
+    if parser is None:  # pragma: no cover - resolve_kind 已挡住未知 kind
+        raise NativeParseError(f"no native parser for kind '{kind}'", code="PARSE_UNSUPPORTED")
+    blocks, warnings = parser(text)
+    return _finish(kind, native_formats.FormatResult(blocks=tuple(blocks), warnings=tuple(warnings)))
+
+
+def parse_native_bytes(
+    data: bytes,
+    format_text: str,
+    *,
+    rel_path: str | None = None,
+    page_range: tuple[int, int] | None = None,
+    with_assets: bool = True,
+) -> NativeResult:
+    """按 format 解析二进制类格式（pdf/docx/xlsx/image）；纯函数（资产 bytes 随结果返回）。
+
+    `with_assets=False`（cache 关闭/无 cache_dir）时不产抽取图 IMAGE 块，避免引用不存在的 assets。
+    """
+    kind = resolve_kind(format_text)
+    if kind not in BINARY_KINDS:
+        raise NativeParseError(
+            f"format '{kind}' is not a binary native format; use parse_native",
+            code="PARSE_UNSUPPORTED",
+            reason="not_binary_format",
+        )
+    result = native_formats.parse_binary(
+        kind,
+        data,
+        rel_path or "",
+        page_range=page_range,
+        with_assets=with_assets,
+    )
+    return _finish(kind, result)

@@ -83,6 +83,7 @@ crates/<name>/
    ├─ ingest.rs           # 跨模块编排（可选；如 kb 建库入库）
    ├─ archive.rs          # 导入导出（ZIP + manifest/校验和；kb）
 ├─ merge.rs            # 融合初版（copy/move + merge_journal + 回滚；kb，W3）
+├─ rebuild.rs          # kb_rebuild 编排（整库重建 + rebuild_state；kb，W4）
 └─ settings/src/secrets.rs  # LLM 密钥（系统凭据库 keyring；settings，W3）
    ├─ ports.rs            # trait 定义（需被上层消费时）
    └─ tests/              # 模块内单测（tests/ 或 #[cfg(test)]）

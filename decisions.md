@@ -1,7 +1,7 @@
 # 决策日志（decisions.md）
 
 > **作用**：异步、版本化的上下文沉淀。会影响对方模块的决定，先写这里，再改契约，再改代码；聊天里的结论不算数。
-> **日志版本**：`v1.12`　|　**基线**：`contract_version = 0.1.4`　|　**最近更新**：2026-12-19
+> **日志版本**：`v1.13`　|　**基线**：`contract_version = 0.1.5`　|　**最近更新**：2026-12-21
 > **追加式**：条目只允许改 `状态` 与追加 `后续` 行，不删除、不改写既成事实。历史版本由 git 提供。
 > 阅读方式：先看 §3 索引，找与自己模块相关的 `Accepted` 条目，按“影响”执行。
 
@@ -70,13 +70,20 @@
 
 | 编号 | 标题 | 状态 | 影响 | 契约版本 |
 |---|---|---|---|---|
+| DEC-20261221-57 | W4-C2 sidecar round-trip 长路径失败根因（Windows MAX_PATH 缓存临时文件名）与 `\\?\` 修复 | Proposed | C、A、B | 0.1.6 |
+| DEC-20261221-56 | W4-C1 多格式解析：sidecar native 扩展 PDF/docx/html/csv/xlsx/图片（pypdf + python-docx + openpyxl） | Proposed | C、A、B、D | 0.1.6 |
+| DEC-20261221-55 | W4-A2 `kb_rebuild` 初版编排：整库重建 + `rebuild_state` 断点 + 设置快照对齐 | Accepted | A、B、C、D | 0.1.6（实现） |
+| DEC-20261221-54 | W4-A1 导出/导入接入索引快照：`kb/index/**`、`manifest.index.tantivy`、恢复失败回退整库重建 | Accepted | A、B、C | 0.1.6（实现） |
+| DEC-20261221-53 | W4-B2 图片向量化 + `SearchFilters` 全链路：多语种 CLIP（512 维 `image` 命名向量）+ 引入 `image` 0.25；`ImageRef`/`Embedder` 增图片字段与方法（契约 0.1.6 候选） | Accepted | B、C、A、D、CI | 0.1.6（待 A 落版本号） |
+| DEC-20261221-52 | W4-B1 `IndexService::snapshot/restore`：Tantivy + Qdrant 组合快照（`kb/index/{tantivy,qdrant.snapshot}`）+ 导入 rekey | Accepted | B、A、C | 0.1.5（实现，无外部字段变化） |
+| DEC-20261221-51 | W3-C 自动监听：引入 `notify` 8.2.0（BAN-20）+ 被动事件去抖/周期兜底 + 外壳起停接线 | Accepted | C、A、D | 0.1.5 |
 | DEC-20261220-50 | W3-B1 接线：外壳适配 `SecretProvider` 注入 `LlmGateway` + `AppSettings.llm` 动态配置（env 仅作开发兜底） | Accepted | B、A、D | 0.1.5 |
 | DEC-20261220-49 | 契约 0.1.5：密钥只读端口 `SecretProvider` 与 `settings_set_llm_secret` 语义 | Accepted | A、B、D | 0.1.5 |
 | DEC-20261220-48 | `kb_merge` 初版：复制/移动 + merge_op/merge_journal + 失败回滚 | Accepted | A、B、C、D | 0.1.2（实现，无契约改动） |
 | DEC-20261220-47 | 引入 `keyring` 3.6 存 LLM 密钥（系统凭据库）；`SecretStore`/`SecretProvider` 端口 | Accepted | A、B、D、CI | —（0.1.5 文档见 49） |
 | DEC-20261219-49 | W3-B2 历史服务落地：`HistoryService` + storage `history_*` + `history_*` 四命令；检索经 `HistoryRecorder` 端口写历史 | Accepted | B、A、C、D | 0.1.4 |
 | DEC-20261219-48 | W3-B5 接入真实多语种语义嵌入模型（distiluse-base-multilingual-cased-v2 int8，768 维）+ WordPiece 分词 + 模型变更重建索引；移除 Hashing/小词表兜底 | Accepted | B、A、C、D、CI | 0.1.4（示例默认值） |
-| DEC-20261219-47 | W3-B 引入 `reqwest`（rustls）实现 OpenAI 兼容 `LlmGateway`，总结模式接真实 LLM（DeepSeek 实测） | Proposed | B、A、C、D | 0.1.2 |
+| DEC-20261219-47 | W3-B 引入 `reqwest`（rustls）实现 OpenAI 兼容 `LlmGateway`，总结模式接真实 LLM（DeepSeek 实测） | Accepted | B、A、C、D | 0.1.2 |
 | DEC-20261219-46 | 系统打开/定位改为进程内 `ShellExecuteW`（windows-sys）；修复 `open::that` 仍派生子进程的问题 | Accepted | C、A | — |
 | DEC-20261219-45 | 系统打开/定位改用 `open` crate（ShellExecute，无子进程）；拖拽目标放宽到文件/空白=根目录 | Accepted（实现由 46 修订） | C、D、A | — |
 | DEC-20261219-44 | W2 验收续修：向量统计回读、删除级联（temp_store=MEMORY）、查询扩展兜底、系统打开/reveal 走 shell start | Accepted | A、B、C、D | — |
@@ -130,6 +137,176 @@
 ## 4. 决策详情（最新在上）
 
 
+### DEC-20261221-57 W4-C2 本机 sidecar round-trip 长路径失败：根因（Windows MAX_PATH 缓存临时文件名）与 `\\?\` 修复
+
+- 日期：2026-12-21　决策者：C　状态：Proposed　契约版本：0.1.6（无契约改动）
+- 影响：C（`python/parsers/cache.py`、fixtures 回归）、A（CI 保持必过）、B（解析缓存）　通知：@A @B　确认：C 已修复并在本机验证　关联：W4-C2、STATUS §5、DEC-20261221-56、data-model.md §7
+
+**根因**：`cargo test -p perknow-pipeline --test sidecar_roundtrip` 在 Windows 本机失败 `INTERNAL: sidecar 内部异常`，并非 Rust 传参/临时路径整体不可用，而是解析缓存写入时 `cache.write` 的原子临时文件名 `parsed.json.tmp-<pid>` 超过 Windows MAX_PATH(260)：测试缓存目录 `<repo>/target/tmp/sidecar-roundtrip/<kb_uuid>/cache/<file_uuid>/native-1-<16hex>/<64hex>` 长 240 字符，`parsed.json`(251) 能写，`parsed.json.tmp-<pid>`(≈263) 抛 `FileNotFoundError`，被 server `handle()` 的兜底 except 转成 `SIDECAR_INTERNAL` → Rust `INTERNAL: sidecar 内部异常`。直接调用同一参数若目录更短（或不用原子临时名）能成功，故之前误判为“长临时路径/权限”。已用最小 Python 复现脚本验证（240 字符目录 mkdir/直写 parsed.json OK，带 .tmp-12345 失败）。
+
+**修复**：`cache.py` 新增 `_long_path(path)`：仅当 `os.name == 'nt'` 且路径 `>= 240` 字符时，对真实文件操作使用 `\\?\` 扩展长度前缀（UNC 用 `\\?\UNC\...`）；`write` 的 mkdir、`_atomic_write`（tmp+os.replace）、`read_meta` 与新增 `write_assets` 都走该包装；返回给调用方/写入 `ParsedDocument.cache_path` 的仍是原始路径（不带前缀），契约缓存布局 `<cache>/<file_id>/<parser_version>-<options_hash>/<content_hash>/` 不变。非 Windows/短路径行为不变。加回归单测 `test_write_supports_windows_long_cache_paths`（目录+临时名 >260 仍可写/读/无残留）。
+
+**验证**：本机 `cargo test -p perknow-pipeline --test sidecar_roundtrip` 两条（`markdown_parse_writes_cache_and_hits_it`、`notebook_cells_keep_cell_locations`）现均通过（修复前均 INTERNAL）；`python -m unittest discover -s python/parsers/tests -t python/parsers` 全过；CI Linux 本来就未触发（路径长度<260/无盘符规则），修复不改变 Linux 行为，保持必过。
+
+**影响**：
+- [x] C：`python/parsers/src/perknow_parsers/cache.py`（`_long_path`/`write`/`_atomic_write`/`read_meta`/`write_assets`）、`tests/test_cache.py` 新测试
+- [x] C：STATUS §5 该阻塞项删除/更新（见 C 的 STATUS 收尾）
+- [ ] A：知悉根因与修复；本机以 `sidecar_roundtrip` 通过为准，CI 保持必过
+
+**回滚**：撤回 `cache._long_path` 包装回到直接 Path 操作（Windows 上长缓存路径会再现 W4-C2 失败）。无数据格式变化。
+
+---
+
+### DEC-20261221-56 W4-C1 多格式解析：sidecar native 扩展 PDF/docx/html/csv/xlsx/图片（pypdf + python-docx + openpyxl）
+
+- 日期：2026-12-21　决策者：C　状态：Proposed　契约版本：0.1.6（不改字段/枚举/命令；仅实现 §5.2 的格式解析路径）
+- 影响：C（`python/parsers`、`crates/pipeline`、fixtures 回归）、A（契约 §5.2 路径措辞/CI python 作业/许可）、B（图片嵌入以文搜图端到端）、D（多格式结果 UI/fixtures manifest）　通知：@A @B @D　确认：C 已实现并测试，待 A 确认依赖与路径措辞　关联：W4-C1、DEC-20261221-53、DEC-20261221-51、FR-12/F-12/F-11/FR-04、data-model.md §5.2/§2.4、BAN-20
+
+**决策**：
+① **实现路径**：W4-C1 在 sidecar 的 `--mode native` 里直接实现 PDF/docx/html/csv/xlsx/图片 解析（`native_parser.py` 扩展；二进制类走 `parse_native_bytes`），**不依赖 MinerU 安装**（MinerU 适配器仍留作后续可选增强）。data-model §5.2“解析路径”一列写的是 MinerU；本 DEC 记录实际落地为 native 解析，输出契约（`ParsedDocument`/`Block`/`SourceLocation`/`warnings`）不变，请 A 后续把该列措辞调整为 “native（pdf/docx/html/csv/xlsx/image）”。`initialize.supported_formats` 上报全部 11 个 FileKind（不再有 W4 待建告警）；`mineru_version` 仍如实报 `unavailable`。
+② **新增 Python 依赖（BAN-20；仅 sidecar 进程，不进 Rust 二进制）**：`pypdf==7.4.2`（BSD-3-Clause，PDF 文本层抽取/页数）、`python-docx==1.2.0`（MIT，DOCX 段落/表格/图片）、`openpyxl==3.1.5`（MIT，XLSX 按 sheet 读取）；传递依赖 `lxml==5.3.0`（BSD-3-Clause）、`typing_extensions==4.16.0`（PSF-2.0）、`et-xmlfile==2.0.0`（MIT）。写入 `python/parsers/pyproject.toml dependencies`（精确 pin），并在 `LICENSES/THIRD-PARTY.md` 新增 Python sidecar 表（§1b）。CI `python (sidecar)` 作业本就走 `pip install -e python/parsers`，会自动装这些依赖；Rust `rust` 作业的既有 sidecar_roundtrip 只用 text/md/ipynb，不触发新依赖导入（在函数内惰性 import）。
+③ **PDF（pypdf）**：逐页 `extract_text()`，每个有文本的页一个 TEXT 块（页内空行分段可保留为同块）；`SourceLocation.pdf(page=1-based, bbox=None)`；`page_count`=总页数；`options.page_range{start,end}`（1-based 含端点）只取该范围页但仍报总页数；加密 PDF → `PARSE_FAILED`（reason=encrypted_pdf，retryable）；损坏/不可解析 → `PARSE_FAILED`（reason=invalid_pdf）；扫描件无文本 → `blocks=[] + EMPTY_TEXT`（OCR 为扩展）。PDF 内嵌图（`page.images` 中 png/jpeg）尽力抽取为 `assets/pdf-<page>-<n>.<ext>` 的 IMAGE 块（见 ⑥；取不到/不支持的格式静默跳过，不使整篇失败）。
+④ **DOCX（python-docx）**：按 `document.iter_inner_content()` 的正文顺序：段落 `style.name` 为 `Heading 1..6`/`Title` → TITLE（level=1..6／Title=1），`List Bullet`/`List Number`（含 Localized 不带）→ LIST，其余非空段落 → TEXT；空段落跳过。表格 → `TABLE` 块（`TableData(sheet="table-<n>", rows)`，行文本按单元格 `cell.text`、空为 ""）。**定位**：docx 无页码；用文档顺序的“逻辑行号” `SourceLocation.text(line_start, line_end)`（每个段落/表格占连续逻辑行，表格每行按渲染行计）——写入本 DEC 向 A/B/D 说明（fixtures notes 允许文件级或行号）。内嵌图（`word/media/*` 中 png/jpg/jpeg，按条目名排序）→ IMAGE 块（`assets/docx-<n>.<ext>`）追加在正文块之后；其它格式跳过。
+⑤ **XLSX（openpyxl read_only+data_only）**：每个 sheet 一个 `TABLE` 块：`TableData(sheet=sheet 名, rows=所有非空行)`，单元格值转字符串（`None`→""、整数不带 `.0`、浮点用 repr、日期 isoformat）；`SourceLocation.table(sheet)`（row/col=None）；空 sheet 也产出空 TABLE 块（chunker 不会产块）。`.xls` 旧格式 best-effort：openpyxl 打不开 → `PARSE_FAILED`（reason=invalid_xlsx），不冒充支持。损坏/加密 → `PARSE_FAILED`。
+⑥ **CSV（stdlib csv）**：一个 TABLE 块，`sheet = rel_path 文件名（basename）`，rows 为全部记录（行宽不足补 ""，末尾全空行丢弃），`SourceLocation.table(sheet, row=0)`；空文件 → EMPTY_TEXT。
+⑦ **HTML（stdlib html.parser）**：`h1..h6`→TITLE(level)、`p`→TEXT、`li`→LIST、`pre`→CODE、`tr`→TEXT（单元格以 " | " 连接）、其余正文文本忽略；`script/style/noscript/template` 内容丢弃；`<title>` 只在正文没有任何块时作为 TITLE 兜底（避免与 `<h1>` 重复）；文本空白折叠为单空格；`SourceLocation.text` 用原文真实行号（HTMLParser.getpos 的起止标签行）。`<table>` 的行按 TEXT 输出（不造 table sheet 语义；table 块仅 csv/xlsx/docx）。
+⑧ **图片（独立文件）**：`jpg/jpeg/png` → 单个 IMAGE 块：`text=None`、`image=ImageRefData(rel_path=rel_path)`、`SourceLocation.image(rel_path)`、`page_count=None`、`warnings=[]`（不产 OCR 文本、不读像素；B 的 CLIP 嵌入按 `files/<rel_path>` 取像素）。**抽取图**：解析结果同时返回 `assets`（相对缓存目录的 `assets/<safe name>` → bytes）；server 仅在 `cache_enabled 且 cache_dir 非空` 时写入 `<cache_dir>/assets/`（用 cache 的 Windows 长路径保护），此时文档带抽取图 IMAGE 块；cache 关闭/无 cache_dir 时不产出抽取图块（避免引用不存在的资产）。独立图片不受此开关影响。chunker 对 IMAGE 块沿用 B 的实现（content=image.rel_path、chunk_type=image、token_count=0）。
+⑨ **Rust 侧**：`crates/pipeline/src/kinds.rs::supports_native` 扩为除 `Other` 外的全部 11 个 kind；`SidecarParser::parse` 的不支持提示改为 native 不支持；`ParserConfig.native_parser_version` 保持 `native-1`（W1-W3 的文本格式输出未变；新格式此前不会解析成功，无旧缓存可失效）；`parse_file` 请求/响应字段不变。`fs`/`sync` 的 kind 映射（`tree.rs`）本就覆盖这些扩展名，无需改。
+⑩ **fixtures 回归**：新增 `python/parsers/tests/test_integration_fixtures.py`，读取 `tests/integration/fixtures/manifest.json` 对 12 个 fixture 逐个调用 native 解析并断言 `block_types`(exact 或包含)/`text_contains`/`page_count`/`warnings`/`table`(csv rows/cols/sheet、xlsx sheets)/`images`；`manifest.json` 中 pdf/docx/html/csv/xlsx 的 `parser` 标签由 `mineru` 改为 `native`（与实现一致，字节/hash 不变）。Rust 侧新增 `crates/pipeline/tests/multiformat_fixtures.rs` 可选（依赖安装时跑：真实 sidecar）不强制——本 DEC 先用 Python 回归（CI python 作业装依赖）；如 A 愿意在 rust 作业加 pip install，可再补 Rust 端到端 fixtures。旧 sidecar golden/协议测试不变（golden 的 `parse_file` 回放只在 format 属于 native kinds 时改 kind，期望样例用 text 类）。**实现时核实**：`docx/summary.docx` 字节中并不含 manifest 原列的 `椭偏仪`（那是 xlsx `Params` 的内容；生成脚本与解包核实），已从 docx 的 `expect.text_contains` 移除并更新 `manifest.updated_at=2026-12-21`，样例字节/hash 不变、`check_fixtures.py` 通过。
+
+**理由**：W4-C1 判据“PDF/docx/html/xlsx/csv/图片：sidecar/native 解析、错误映射、缓存与 fixtures 回归”；MinerU 安装体积/渠道未定且当前环境没有，轻量 pure-Python/成熟库足以覆盖 W4 验收样例与常见文档；把解析放 sidecar native 模式可直接复用既有缓存/协议/错误映射。新依赖均为宽松许可（MIT/BSD/PSF），仅 sidecar 进程使用。
+
+**影响**：
+- [x] C：`python/parsers/src/perknow_parsers/native_parser.py`（+formats）、`server.py`（binary 分支/资产写）、`cache.py`（write_assets）、`pyproject.toml` 依赖；`python/parsers/README.md`
+- [x] C：`crates/pipeline/src/kinds.rs`、`parser.rs`（提示/文档/单测）；`crates/pipeline/README.md`
+- [x] C：`python/parsers/tests/test_integration_fixtures.py`、`test_native_formats.py`、`test_native_parser.py` 等新单测；`tests/integration/fixtures/manifest.json` parser 标签（mineru→native）+ docx 错误期望修正；`crates/pipeline/tests/multiformat_fixtures.rs`（真实 sidecar+chunker，缺 Python 依赖时 skip）；`tests/integration/fixtures/README.md`
+- [x] C：`crates/sync/src/worker.rs` 补图片块嵌入分流（`chunk_type=image` → `embed_image_chunks`，独立图/抽取图 abs_path 解析同 kb::ingest；`IndexItem.model_id` 使用 image_model_id）+ sync 集成测试
+- [x] C：`LICENSES/THIRD-PARTY.md` §1b Python sidecar 表（6 个包）与 DEC-20261221-56/57
+- [ ] A：确认依赖/许可；把 `contracts/data-model.md` §5.2 的解析路径列措辞更新为 native（或认可本 DEC 记录）；知悉 CI python 作业会 pip 安装 pyproject 依赖
+- [ ] A/D：知悉 docx 用逻辑行号定位、HTML 用源码真实行号、xlsx/csv 用 table(sheet,row)；`manifest.json` parser 标签已改 native
+- [ ] B：图片嵌入端到端（独立图片 IMAGE 块已产出；抽取图在 cache 打开时写 `cache_path/assets`）；D：W4-D3 多格式展示
+
+**回滚**：删除 `native_parser` 的 W4 分支/资产写与 pyproject 依赖、`supports_native` 退回 5 个 kind、manifest parser 标签回 mineru、撤回 LICENSES §1b；无表/契约字段/生成物改动。
+
+---
+
+
+### DEC-20261221-55 W4-A2 `kb_rebuild` 初版编排：整库重建 + `rebuild_state` 断点 + 设置快照对齐
+
+- 日期：2026-12-21　决策者：A　状态：Accepted　契约版本：0.1.6（实现，无新字段）
+- 影响：A（`crates/kb/src/rebuild.rs`、`kb_rebuild` 命令、storage 助手）、B（索引按 chunk id 删除复用 `IndexService::delete`）、C（重建期间同步应被 `KB_BUSY` 挡住）　通知：@B @C @D　确认：W4-A2 已列入看板，48h 无异议视为同意　关联：DEC-20261220-48、`interface-contracts.md` §3.1/§4/§7.4、`data-model.md` §5.5
+
+**决策**：
+- `KnowledgeBaseService::rebuild(plan)` 在后台线程执行：`ClearCache`（删 `<kb>/cache`）→ 按旧 `chunk_id` 调 `IndexService::delete` 清索引项 → `repo.reset_files()` → `ingest_files` 用**当前设置**整库重新解析/分块/嵌入/索引 → `Verify`（`stats_refresh` + `metadata.settings_snapshot` 对齐 + `vector_model`/`vector_dim` 同步）。
+- 每步写 `rebuild_state`（`rebuild_state_put`）；成功 `rebuild_state_clear`，失败/取消保留断点。初版“续跑”= 重跑整库重建（幂等）；按步骤断点续跑留 W5。
+- 命令 `kb_rebuild {kb_id}` 的 payload 只有 `kb_id`：服务新增 inherent `rebuild_for_kb(kb_id)`，用 `perknow_settings::patch::collect_rebuild_reasons(meta.settings_snapshot, settings)` 生成 `RebuildPlan`（reason 按差异字段归类，steps 固定六步）再调 trait `rebuild(plan)`。`rebuild(plan)` 直接调用时使用 plan.op_id。
+- 重建前若该库在当前进程打开，先关闭（同 delete/merge）；期间注册表状态 `busy`、`in_flight_op` 可见；结束恢复。索引旧项删除失败只记 `warnings`（元数据库是权威，未知 chunk 命中会被检索层丢弃），有 warning 时 op-done 为 `partial_failed`。
+- 冲突/回滚边界补测（W4-A2 判据）：merge 新增 `skip`/`overwrite` 策略测试与“取消后目标不变”测试；`overwrite` 备份恢复路径已由 W3 的失败回滚测试覆盖。
+**理由**：设置变更（chunk/embedding/parse）后必须让元数据、索引、`settings_snapshot` 一起回到一致状态；复用 `ingest_files` 与 `IndexService::delete` 不扩 trait。
+**影响**：
+- [x] A：`crates/kb/src/rebuild.rs`、`service.rs`（`rebuild`、`rebuild_for_kb`）、`storage`（`all_chunk_ids`/`rebuild_state_clear`/`rebuild_state_get`/`meta_update_settings_snapshot`）、桌面 `kb_rebuild` 注册（`table.rs` → Implemented）、单测 `rebuild_for_kb_rebuilds_index_and_aligns_snapshot`。
+- [ ] B（W5）：嵌入维度变化时 Qdrant collection 需重建（`IndexStore::recreate_collection` 未进 trait；当前 rebuild 假定维度不变，维度变更会由 `ensure_collection` 报 `INDEX_VERSION_MISMATCH`）。
+- [ ] C：重建期间被动 watcher 事件应被 `busy` 拒绝/排队（沿用 W2 `KB_BUSY`）。
+**回滚**：把 `rebuild` 恢复为返回 `INTERNAL` 并移除 `kb_rebuild` 注册即可；`rebuild_state` 表与存储方法保留。
+
+### DEC-20261221-54 W4-A1 导出/导入接入索引快照：`kb/index/**`、`manifest.index.tantivy`、恢复失败回退整库重建
+
+- 日期：2026-12-21　决策者：A　状态：Accepted　契约版本：0.1.6（实现，字段已在 0.1.5 存在）
+- 影响：A（`crates/kb/src/archive.rs`、`service.rs`）、B（`IndexService::snapshot/restore`，DEC-20261221-52）　通知：@B @C @D　确认：DEC-20261221-52 已由 A 确认；48h 无异议视为同意　关联：DEC-20261221-52、DEC-20261213-37、`data-model.md` §2.12/§6
+
+**决策**：
+- 导出（`include_index=true` 默认）：对当前打开库调 `IndexService::snapshot(kb_id, <storage_root>/.export-tmp/<op_id>)`；成功后 `archive::export_kb` 把快照目录打进 `kb/index/**`（`tantivy/**` + 可选 `qdrant.snapshot`），`manifest.index.tantivy=true`；op-done result 增 `index_included`。
+- **快照失败不阻断导出**：`snapshot` 报错（如 Qdrant 未就绪）时清理临时目录、按“不含索引”导出（`tantivy=false`），result 带 `index_warning`；导入时按无快照路径重建。
+- 导入：`manifest.index.tantivy=true` 时校验必须存在 `kb/index/tantivy/meta.json`（否则 `EXPORT_INVALID`）；解压/重命名后先 `IndexService::restore(new_kb_id, <kb根>/index)`（索引层负责 kb_id rekey）。成功则**不** reset 元数据、不重建索引，保留快照里的 file/chunk 行与统计。
+- `restore` 失败（或未装配索引管线）：先把文件节点标 `index_status=stale`（`mark_index_stale`），再 `reset_files()` + `ingest_files` 整库重建（等价于 W2 无快照路径）；result 带 `index_restored=false`、`rebuilt=true` 与 `index_restore_error`。
+- 无快照（`tantivy=false`）包：保持 W2 行为（reset + 重建）。
+**理由**：导出/导入是跨进程的“可回导”契约；快照带来的是可选的加速/保真，不能让 Qdrant 暂时不可用把导出也堵死。恢复失败必须收敛到可检索的整库重建。
+**影响**：
+- [x] A：`archive.rs`（`export_kb(..., index_snapshot: Option<&Path>, ...)`、`ExportOutcome.index_included`、导入校验索引目录）；`service.rs` 导出/导入 worker；`storage.mark_index_stale`；测试 `export_import_restores_index_snapshot`（导出 zip 含 `kb/index/tantivy/meta.json`、manifest.true、导入后对新 kb 检索有命中）。
+- [ ] W5：Qdrant 快照体积/耗时（约 386–430MB）与 `.export-tmp` 磁盘峰值在性能验收中验证。
+**回滚**：`include_index=false` 或让 `export_kb` 固定不传快照即可回退 W2 行为；导入的 restore 失败已自动回退重建。
+
+### DEC-20261221-53 W4-B2 图片向量化 + `SearchFilters` 全链路（多语种 CLIP 512 维 + image 依赖）
+
+- 日期：2026-12-21　决策者：B　状态：Accepted　契约版本：**0.1.6**（W4-X1 落版）
+- 影响：B（`crates/pipeline`、`crates/index`、`crates/search`、`apps/desktop`、`crates/contracts`）、C（解析图片块/缓存资产）、A（契约/许可/集合重建）、D（图片结果 UI）、CI（依赖/模型分发）　通知：@A @C @D　确认：**A 2026-12-21 确认**（接受 `ImageRef`/`Embedder` 新方法/命名向量 `image` 进 0.1.6；`image` 依赖已登记 LICENSES）→ **W4-X1 落版**；C 待确认　关联：W4-B2、W4-X1、FR-04/F-11、DEC-20261219-48、BAN-20
+
+**决策**：
+① **图片模型（真实多语种 CLIP，512 维共享空间）**：文本塔用 `sentence-transformers/clip-ViT-B-32-multilingual-v1`（Apache-2.0；ONNX 导出 `canavar/clip-ViT-B-32-multilingual-v1-ONNX`，`text_model.onnx` + `vocab.txt`，distilbert 多语种 WordPiece 复用 `BertWordPiece`）；视觉塔用 OpenAI CLIP ViT-B/32（MIT；`Xenova/clip-vit-base-patch32` 的 `vision_model_quantized.onnx`）。两者输出同一 512 维空间（L2 归一化），`IMAGE_MODEL_ID = multilingual-clip-vit-b32-int8`；模型文件不入库，由 `scripts/fetch-embedding-model.ps1` 下载到 `<app_data>/models/multilingual-clip-vit-b32/`（可用 `PKE_IMAGE_MODEL_DIR` 覆盖）。预处理按 CLIPFeatureExtractor（RGB、短边 224 双三次、中心裁剪 224、mean/std 归一化、CHW）。
+② **新增依赖**：`crates/pipeline` 引入 `image = 0.25`（`default-features=false, features=["png","jpeg"]`，MIT OR Apache-2.0）；已登记 `LICENSES/THIRD-PARTY.md` §1/§4（含 CLIP 模型许可与文件哈希）。
+③ **契约（0.1.6 候选，内部类型）**：`ImageRef` 增 `chunk_id`/`content_hash`（`EmbeddedChunk.record` 需要 id）；`Embedder` 增 `embed_image_query(text)`（CLIP 文本塔）、`supports_images()`、`image_model_id()`；`image_chunk` 向量写在 Qdrant 同名 collection 的第二个命名向量 `image`（512，Cosine），文本块仍在 `content`（`KbSettings.embedding.dim`，当前 768）；`IndexItem` 结构不变（按 `chunk_type=image` 选择命名向量）。`data-model.md` §3.1/§2.16 与 `interface-contracts.md` §3.5/§3.7 同步。**旧 collection 无 `image` 向量** → `ensure_collection` 返回 `INDEX_VERSION_MISMATCH`；桌面 `ensure_index_matches_model` 自动调用 `rebuild_vectors` 重建（重建同时重算文本与图片块）。
+④ **图片块链路**：`RecursiveChunker` 对 `BlockType::Image` 产出 `chunk_type=image` 的块（`content = image.rel_path`，`source_location = SourceLocation::Image{file}`，`token_count=0`，仅作预览/定位，语义由像素向量承担）；`kb::ingest` 按块类型分流：文本块 `embed_chunks`、图片块 `embed_image_chunks`（独立图片 `files/<rel_path>`；文档抽取图按 `ParsedDocument.cache_path/assets/...`）；`rebuild_vectors` 同样分流。桌面 `build_embedder` 改用 `OnnxEmbedder::semantic_model_with_vision`，缺图片模型/ORT 直接启动失败（**不降级为纯文本**）。**前置依赖**：C 的 W4-C1 需把 native 图片解析（`image/diagram.png` 夹具）从 `_DEFERRED_KINDS` 接入并输出 `IMAGE` 块；否则建库时图片文件仍标 `unsupported`（本 DEC 的嵌入/索引/检索链路已在单测与检索集成测试中真实跑通）。
+⑤ **`SearchFilters` 全链路**：`file_types` 与 `rel_path_prefix` 下推到 Tantivy（FILTER/Must 子句，前缀用转义后的 `RegexQuery`）；`file_types`/`chunk_types` 下推到 Qdrant `filter.must`（`match.any`）；`chunk_types`（BM25 无该字段）与 `mtime_after`（元数据库 `file_node.mtime` 为权威）在融合前按元数据库补过滤，并采用分批放大候选（50→2000）直到凑够 50 条过滤后命中或索引耗尽；`mtime_after` 含下界、非法时间戳返回 `SEARCH_INVALID_REQUEST`；删除 `FILTER_MTIME_UNSUPPORTED` 警告。向量通道同时查文本（`content`）与图片（`image`）两个命名向量，按 RRF 秩合并为单一向量列表（各自空间 cosine 分数不可比）。
+⑥ **测试**：`pipeline/tests/image_embed.rs`（真实 CLIP：`diagram.png` 512 维 + 中文 `折线图`/`图表` 相似度高于 `身份证`/`苹果` + 纯文本嵌入器拒绝图片）；`index/tests/filter_image_it.rs`（Tantivy 前缀/类型过滤、Qdrant 图片命名向量与 payload 过滤）；`search/tests/w4_filter_image_it.rs`（过滤全链路含 60 块压满 top50 的 `chunk_types`/`mtime_after` 过采样、真实 CLIP + Qdrant 以文搜图命中 `pics/diagram.png`）；E2E 断言 `supports_images()`。
+
+**影响**：
+- [x] `crates/contracts/src/parse.rs`（`ImageRef`）、`crates/pipeline`（`onnx.rs`/`ports.rs`/`embedding.rs`/`chunker.rs`/`lib.rs`/`Cargo.toml`/`README.md`）、`crates/kb/src/ingest.rs`、`crates/index`（`qdrant.rs`/`bm25.rs`/`service.rs`/`README.md`）、`crates/search`（`service.rs`/`rebuild.rs`/`README.md`）
+- [x] `apps/desktop/src-tauri/src/{services.rs,commands/search.rs}`、`tests/e2e_local_it.rs`；`scripts/fetch-embedding-model.ps1`、`LICENSES/THIRD-PARTY.md`
+- [ ] C（W4-C1）：native 图片解析输出 `IMAGE` 块（`source_location=image`），抽取图走 `cache_path/assets`，并在 fixtures 回归通过
+- [x] A（W4-X1）：契约 0.1.6 版本号与 CHANGELOG/TS 生成物落版；`kb_export/import` 接 W4-A1 快照
+- [ ] D（W4-D3）：图片结果 `file_type=image`/`chunk_type=image` 展示与跳转
+- [ ] W5：图片模型（约 602 MiB）随安装包分发或保留下载脚本
+
+**回滚**：把 `OnnxEmbedder` 装配退回 `semantic_model`、去掉 `image` 向量与 `embed_image_query` 调用即可回到纯文本 W3 行为；collection 重建会恢复单 `content` 向量（注意 0.1.6 字段保留需同步回退）。
+
+---
+
+### DEC-20261221-52 W4-B1 `IndexService::snapshot/restore`：Tantivy + Qdrant 组合快照
+
+- 日期：2026-12-21　决策者：B　状态：Accepted　契约版本：0.1.6（随 W4-X1 落版；快照实现）
+- 影响：B（`crates/index`）、A（W4-A1 `archive.rs`）、C（同步/重建协调）　通知：@A @C　确认：**A 2026-12-21 确认**：W4-A1 已按该布局接入（`kb/index/tantivy/**` + `kb/index/qdrant.snapshot`，`restore` 失败回退整库重建并标 stale）；C 待确认　关联：W4-B1、W4-A1（承接 W3-A3）、DEC-20261213-37、`data-model.md` §6
+
+**决策**：
+① **快照目录布局（`snapshot(kb_id, out)`，`out` 必须不存在或为空目录；非空 → `PATH_CONFLICT`）**：直接对齐 `data-model.md` §6 的 `kb/index/**`：
+   - `out/tantivy/`：该库 Tantivy 索引目录文件副本（持写锁复制；跳过 `*.lock`；`meta.json` 最后复制）；
+   - `out/qdrant.snapshot`：Qdrant collection 快照（仅当向量通道启用且 collection 存在；BM25-only/无点时不生成）。
+   不新增元数据文件。Qdrant 侧走 REST：`POST /collections/{c}/snapshots?wait=true` → 流式下载 `GET /collections/{c}/snapshots/{name}` 到 `qdrant.snapshot.part` → 校验大小与服务端 `checksum`（sha256）→ 原子改名 → `DELETE` 清理服务端临时快照。下载/上传均为流式（不把 300+MB 快照读进内存）。导出不改动现有索引。
+② **恢复（`restore(kb_id, snapshot)`，调用方保证无并发写）**：
+   - 校验：目录不存在 → `PATH_NOT_FOUND`；缺 `tantivy/meta.json`/schema 缺字段/空 `qdrant.snapshot`/损坏 tar（不满足 `ustar` 头）→ `INDEX_VERSION_MISMATCH`；快照带 Qdrant 但当前装配无向量通道 → `INDEX_UNAVAILABLE`；
+   - 先暂存 Tantivy（复制到 `<tantivy_root>/.restore-<kb_id>-*`、校验 schema，并在 `kb_id` 不同时重写文档 `kb_id` 字段以支持导入 rekey）；
+   - Qdrant：删除目标 collection（404 忽略）→ 流式 multipart 上传快照到 `POST /collections/{c}/snapshots/upload?priority=snapshot` → `scroll`+`set payload` 将全部点 `kb_id` 对齐目标库（导入 rekey）；无 `qdrant.snapshot` 时也会清理目标库旧 collection；
+   - 最后交换 Tantivy 目录（释放缓存句柄→删旧目录→rename）；任一步失败由上层按契约标 `index_status=stale` 并触发重建。
+③ **与导入导出（W4-A1）的接口**：A 导出时对每个库调用 `snapshot(kb_id, <kb临时根>/index)` 后打包 `kb/index/**`（`manifest.index.tantivy=true`）；导入解压后对**新 kb_id** 调用 `restore(new_kb_id, <kb根>/index)`，索引层负责 rekey。`snapshot` 仅导出单个库的 Tantivy 目录（不是整个 `<app_data>/tantivy`），因此 A 无需知道内部路径。
+④ **测试**：`crates/index/tests/snapshot_it.rs`（BM25-only 快照/恢复 + rekey + 空/非空目标 + 缺快照 + 损坏快照；真实 Qdrant 快照→覆盖目标旧数据→payload/Tantivy kb_id 对齐→损坏 qdrant 快照显式失败）。真实 Qdrant 用例需 `PKE_QDRANT_BIN`，否则 `[skip]`。
+
+**影响**：
+- [x] `crates/index/src/{qdrant.rs,bm25.rs,service.rs,README.md}`、`tests/snapshot_it.rs`
+- [x] A（W4-A1）：`crates/kb/src/archive.rs` 打包/恢复 `kb/index/**`，`manifest.index.tantivy` 反映是否含快照；导入失败保留整库重建路径
+- [x] 备注：Qdrant collection 快照按 `on_disk=true` 页文件大小约 386–430MB（空/小库也占这么多，deflate 可压缩零页）；导出/导入耗时与磁盘峰值需在 W5 性能/打包验证
+
+**回滚**：撤掉 `snapshot/restore` 实现恢复占位（`EXPORT_INVALID`/`not_implemented`），A 退回 W2-A1 重建路径；`data-model.md` §6 布局不变。
+
+---
+
+### DEC-20261221-51 W3-C 自动监听：引入 `notify` 8.2.0（BAN-20）+ 被动事件去抖/周期兜底 + 外壳起停接线
+
+- 日期：2026-12-21　决策者：C　状态：Accepted　契约版本：0.1.5（无契约字段/命令/事件改动）
+- 影响：C（`crates/sync`）、A（`apps/desktop/src-tauri/src/commands/kb.rs` 起停接线、LICENSES）、D（自动同步无需改前端类型）　通知：@A @D　确认：C 已实现并测试；**A 于 2026-12-21 W3 收尾确认** notify 8.2.0→lock 8.2.2 依赖与 CC0-1.0 登记、`commands/kb.rs` 起停接线及 watcher 冒烟；D 无需改前端（`sync-status-store` 已用 `phase==="done"`）　关联：W3-C1/C2/C3、DEC-20261026-04、BAN-20、interface-contracts.md §3.6/§7.2、data-model.md §2.10/§5.4、立项报告 FR-08/F-06
+
+**决策**：
+① **依赖**：`crates/sync` 新增 `notify = "8.2.0"`（caret 解析到 lock 的 **8.2.2**；crates.io 最新 9.x 未采用；MSRV 1.77、许可 **CC0-1.0**，纯 Rust 跨平台文件监听）。`LICENSES/THIRD-PARTY.md` 的 Rust 表补 notify 行并从“计划引入”移除；lock 级传递依赖（未直接使用）：notify-types 2.3.1（MIT OR Apache-2.0）、walkdir 2.5.1（Unlicense/MIT）、bitflags（MIT OR Apache-2.0）、mio（MIT）、log（MIT OR Apache-2.0）、libc（MIT OR Apache-2.0）、windows-sys 0.61.2（MIT OR Apache-2.0）；Linux inotify/inotify-sys（ISC）；macOS kqueue/kqueue-sys（MIT）、objc2-core-foundation/core-services 0.3.2（Zlib OR Apache-2.0 OR MIT）。sync 依赖矩阵本就允许 `notify`（architecture-boundaries §2），`scripts/check-deps.ps1` 白名单无需改；无前端/契约/表结构改动。
+② **监听器**（`crates/sync/src/watcher.rs`）：每个 KB 一个后台 watcher 任务（`tokio::spawn`），`notify::recommended_watcher` 递归 watch `<root>/files`；回调把 `notify::Event` 送入 tokio unbounded channel；`SyncServiceImpl::start` 幂等挂 watcher（`KbRuntime.watcher = Some(AbortHandle)`，`status.watched=true`），`stop` 幂等 abort 并置 false（已入队/运行中任务继续到完成，不取消）。start 只挂 watcher **不触发扫描**（§3.6）。
+③ **去抖与事件映射（passive）**：同路径的原始事件按到达顺序进 `Debouncer`，最后一次事件后静默 **500ms** 合并输出（§7.2）：Create/Modify(数据/元数据) → upsert（`SyncEventKind::Create|Modify`，文件已存在则交给同一个 `process_file` 按 content_hash 判 no-op/modify）；Remove → Delete；`Modify(Name(From/To))|Name(Both)` 配对成 **Move**（`old_rel_path=from`，不解析不嵌入；跨 500ms 只到 From 的残留按 Delete；只到 To 无 From 按 upsert）。目录事件 `is_dir=true`（Create 目录在 worker 里递归列文件，Delete 目录递归 DB 子树）；**目录的纯 Modify 事件忽略**（Windows 子项变化会顺手报父目录元数据变化，避免整目录重扫）；Create+Delete 同路径在窗口内抵消；删除后同类 upsert/子路径 upsert 被丢弃。忽略：Access/Other、`files/` 之外、空路径、非法 rel_path、常见临时文件名（每段以 `.~`/`~$` 开头、以 `~`/`.swp`/`.swx`/`.tmp`/`.part`/`.partial`/`.crdownload` 结尾）。paths 用 `strip_prefix(files_root)`（含 canonical 回退）转 POSIX 相对路径。
+④ **同一执行器**：passive 事件与 fs 的 active 事件进同一个 `KbRuntime.queue`，空闲时由 `maybe_start_next` 领取为批量 `SyncTrigger::Watch`（队列里有 passive）或 `Active`（纯 active）任务，逐条走 `route_event` → `apply_event`（create/modify/delete/move 同一套）。重复事件幂等：第二次处理见 `content_hash` 未变且 `parsed+indexed` 直接 no-op、不调用 parser；move 后再收到同路径 upsert 也是 no-op。自写（fs_* active）与 watcher 的重复通知允许重复入队，靠幂等兜底。
+⑤ **周期兜底**：watcher 任务内有 `tokio::time::interval(interval_secs)` 定时器；每个 tick 仅当该库空闲时起一个 `trigger=watch`、`scope=All` 的对账任务（复用 `run_manual_task`/reconcile_all；忙则跳过本次 tick）。`set_interval` 校验 10..=3600 → 写 `AppSettings.watch.interval_secs` → 若 watcher 在跑则 **abort 旧任务并重挂**（“重排 watcher”）；未运行只写设置。`AppSettings.watch.active_sync=false` 时 watcher 仍挂（`watched` 真实为 true）但**丢弃 passive 事件且跳过周期 tick**（不自动同步）；true（默认）才自动。
+⑥ **失败恢复**：保留 A 的 `index_write_with_retry`（对 retryable 的 `INDEX_UNAVAILABLE` 最多 3 次 ×50ms）；单文件失败写 `file_node.error` + `parse_status/index_status=failed|stale`，事件任务 `partial_failed`；失败/悬空文件在后续被动事件、周期 All 对账或手动触发时因 no-op 条件不满足会自动重试（因而不设单独死信队列）。取消（token）仍不在 W3-C 范围。
+⑦ **外壳接线（跨 owner，小改 A 的 `commands/kb.rs`）**：`kb_open` 成功后 best-effort `services.sync.start(kb_id)`；`kb_switch` 成功后停旧库 watcher 并 start 新库；`kb_close` → stop；`kb_delete` → 先 stop 再删除；start 失败只记日志不影响 open（§3.1 不因索引/监听取证失败）。不改 kb crate 本身（kb 仍不依赖 sync）。
+⑧ **进度/终态收尾（W3-C3）**：阶段 `scanning`（开始）→ `indexing`（逐项，≥200ms 节流合并）→ `done`（强制终态帧，`done=total`；空任务 `0/0`）。调整收尾顺序：先 `persist_task` + `record_finish`（清 `running_task_id`、写 `last_success_at/last_error`）→ 发 `done` 帧 → `maybe_start_next`，保证订阅方收到终态帧后立刻查 `sync_status` 不再看到已完成任务为 running。缓存：不变量“hash 未变且已入库 → 不调 parser；hash 变化才 parse（`SidecarParser` 按 file_id+parser_version+options_hash+content_hash 自行缓存，命中不启 sidecar），改回旧内容时可命中缓存”；补测试验证。
+
+**理由**：FR-08/F-06 要求文件增删改后手动或自动更新索引（默认监听周期 1 分钟、可配置）；立项报告“被动监听：系统定时同步”，DEC-20261026-04 定 Rust `notify`。W3-C1/C2 要求在 W2 active 增量执行器之上补被动发现与四类事件；`notify` 是矩阵允许但未登记的依赖，故先 DEC + LICENSES。起停需在 open/close 生命周期触发，而 kbcrate 不依赖 sync，最小改动是外壳命令层。
+
+**影响**：
+- [x] C：`crates/sync/Cargo.toml`（+notify 8.2.0）、`src/watcher.rs`（分类/去抖/监听任务/周期 tick + 单测）、`src/service.rs`（start/stop/set_interval、passive 入队、Watch 触发、周期任务）、`src/worker.rs`（终态帧顺序/注释）、`src/lib.rs` 文档、`README.md`；`Cargo.lock`
+- [x] C：`apps/desktop/src-tauri/src/commands/kb.rs`（kb_open/switch/close/delete 接 sync.start/stop，best-effort）
+- [x] C：`LICENSES/THIRD-PARTY.md` 登记 notify 8.2.0（CC0-1.0）及 lock 级传递依赖
+- [x] C：`crates/sync/tests/` 补 watcher 集成（真实 notify：create/modify/delete/move、start/stop 幂等、重复事件幂等、失败后重扫恢复、缓存命中）与去抖/分类单测
+- [x] A：确认 notify 8.2.0 依赖与 license 行；知悉 `commands/kb.rs` 的起停接线（W3 收尾已确认，行为不变）
+- [x] D：无需改前端；状态栏会因新任务收到 `watch` 任务产生的 `sync://progress`（已有 `phase==="done"` 判定可直接用）
+
+**回滚**：删除 `crates/sync` 的 `notify` 依赖与 `watcher.rs`、`start/stop/set_interval` 回退 W2 语义、撤回 `commands/kb.rs` 的 start/stop 调用；无 schema/契约/生成物变更。
+
+---
+
 ### DEC-20261220-50 W3-B1 接线：外壳适配 `SecretProvider` 注入 `LlmGateway` + `AppSettings.llm` 动态配置
 
 - 日期：2026-12-20　决策者：B　状态：Accepted　契约版本：0.1.5（实现 DEC-20261220-49）
@@ -144,7 +321,11 @@
 - [x] `crates/llm/src/{gateway.rs,openai.rs,lib.rs}`、`tests/llm_it.rs`
 - [x] `apps/desktop/src-tauri/src/{services.rs,commands/search.rs,commands/llm.rs}`、`tests/e2e_local_it.rs`、`tests/llm_wiring_it.rs`（设置+内存凭据库接线：无密钥不配置、写入后 probe 携带密钥、清除后失效）
 - [x] `LICENSES/THIRD-PARTY.md`（reqwest 行确认 MIT OR Apache-2.0）
-- [ ] D：W3-D3 设置面板写入 `settings_set_llm_secret` / `AppSettings.llm` 后直接生效
+- [x] D：W3-D3 设置面板写入 `settings_set_llm_secret` / `AppSettings.llm` 后直接生效（W3 收尾已确认 provider 字面值为 `openai_compat`）
+
+**后续（2026-12-21，W3 收尾）**：`LlmProvider::OpenAiCompat` 重命名为 `OpenaiCompat`，使 `serde(rename_all="snake_case")` 与契约/TS 统一输出 `openai_compat`；删除前端临时映射 `secretProviderSlug`，`settings_update_app` 与 `settings_set_llm_secret` 使用同一 provider 键（`W3-D3` 已实测生效）。
+
+**后续（2026-12-21，W3 验收修复）**：`LlmCfg.timeout_ms`（及 `LlmRequest.timeout_ms`、`LlmResponse.elapsed_ms`、`LlmProbeResult.latency_ms`）的 TS 生成类型改为 `number`（`#[ts(type = "number")]`）；前端不再用 `BigInt` 构造 `settings_update_app` payload，避免 Tauri JSON 序列化抛错被 `toAppError` 包装成 `INTERNAL`。设置页对 `INTERNAL` 同时展示底层 message；保存配置、保存/清除密钥均实测通过。
 
 **回滚**：`resolve_llm` 退回启动期 env 构造网关即可；`SecretProvider` 端口与适配保留无害。
 
@@ -271,8 +452,8 @@
 
 ### DEC-20261219-47 W3-B 引入 `reqwest`（rustls）实现 OpenAI 兼容 `LlmGateway`，总结模式接真实 LLM（DeepSeek 实测）
 
-- 日期：2026-12-19　决策者：B　状态：Proposed　契约版本：0.1.2（不改字段）
-- 影响：B（`crates/llm`、`crates/search`）、A（`LICENSES/` 的 reqwest 行、`settings_set_llm_secret` 凭据库、desktop 装配）、CI（新增 reqwest/rustls 依赖树）　通知：@A @C @D　确认：B 已提出，待 A 确认　关联：W3-B LLM 网关、`interface-contracts.md` §3.8、BAN-20、BAN-16、DEC-20261219-39
+- 日期：2026-12-19　决策者：B　状态：Accepted　契约版本：0.1.2（不改字段）
+- 影响：B（`crates/llm`、`crates/search`）、A（`LICENSES/` 的 reqwest 行、`settings_set_llm_secret` 凭据库、desktop 装配）、CI（新增 reqwest/rustls 依赖树）　通知：@A @C @D　确认：B 已提出并实现；**A 于 2026-12-21 W3 收尾确认** reqwest（0.12 rustls-tls，MIT/Apache-2.0）已登记、LLM 网关/凭据库装配已接通、`llm_it`/`llm_wiring_it` 通过　关联：W3-B LLM 网关、`interface-contracts.md` §3.8、BAN-20、BAN-16、DEC-20261219-39
 
 **决策**：
 ① `crates/llm` 引入 `reqwest = "0.12"`（`default-features=false, features=["json","rustls-tls"]`，不依赖系统 OpenSSL），**直接声明在 crate 内**，未改根 `Cargo.toml`；其余新增依赖仅 `tokio`/`serde_json`/`async-trait`。`LICENSES/THIRD-PARTY.md` §3 的 `reqwest` 行由 A 从「待确认」改为已确认（MIT/Apache-2.0）。
@@ -290,10 +471,10 @@
 
 **影响**：
 - [x] `crates/llm`（`gateway.rs`/`openai.rs`/`tests/llm_it.rs`）、`crates/search`（`service.rs` 总结 + `Cargo.toml`）、`apps/desktop`（`services.rs`、`commands/llm.rs`、`dto/llm.rs`、`commands/search.rs`、`mod.rs`、`table.rs`、`lib.rs`、`Cargo.toml`）
-- [ ] A：`LICENSES/THIRD-PARTY.md` §3 的 `reqwest` 行改为已确认（MIT/Apache-2.0）
-- [ ] A：`settings_set_llm_secret` 与凭据库落地后，装配层改为从密钥库读密钥、从 `AppSettings.llm` 读配置
-- [ ] A：如需要，把 `reqwest` 收拢进根 `[workspace.dependencies]`（本次未改根 `Cargo.toml`）
-- [ ] CI：首次编译新增 reqwest/rustls 依赖树（约 +1–2 分钟）；CI 不发外网请求
+- [x] A：`LICENSES/THIRD-PARTY.md` §3 的 `reqwest` 行改为已确认（MIT/Apache-2.0）
+- [x] A：`settings_set_llm_secret` 与凭据库落地后，装配层改为从密钥库读密钥、从 `AppSettings.llm` 读配置（DEC-20261220-50）
+- [x] A：`reqwest` 保持 `crates/llm` 直接声明（根 Cargo.toml 未收拢，行为不变）
+- [x] CI：reqwest/rustls 依赖树已在 W3 收尾编译通过；测试不发外网真实请求
 
 **回滚**：移除 `crates/llm` 的 reqwest 实现、`search` 的 `with_llm` 接线与 desktop 网关装配，即回到「无网关 → 总结降级」的 W2 行为；契约字段不变。
 

@@ -16,10 +16,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use perknow_contracts::{AppError, AppResult, ErrorCode, IndexItem, PathUpdate, SourceLocation};
-use tantivy::collector::TopDocs;
-use tantivy::query::QueryParser;
-use tantivy::schema::{TantivyDocument, Value};
+use perknow_contracts::{
+    AppError, AppResult, ErrorCode, IndexItem, PathUpdate, SearchFilters, SourceLocation,
+};
+use tantivy::collector::{DocSetCollector, TopDocs};
+use tantivy::query::{AllQuery, BooleanQuery, Occur, QueryParser, RegexQuery, TermQuery};
+use tantivy::schema::{IndexRecordOption, TantivyDocument, Value};
 use tantivy::{doc, Index, IndexReader, IndexWriter, TantivyError, Term};
 use tantivy_jieba::JiebaTokenizer;
 
@@ -68,6 +70,102 @@ impl TantivyIndex {
     /// 单个知识库的索引目录（调用前必须已通过 `validate_kb_id`）。
     pub fn index_dir(&self, kb_id: &str) -> PathBuf {
         self.root.join(kb_id)
+    }
+
+    /// 把单个知识库的 Tantivy 索引复制到 `dest`（`<kb_id>` 下的全部索引文件）。
+    ///
+    /// 持写锁保证复制期间没有新 commit；锁文件（`.lock`）不复制，由恢复侧重新生成。
+    pub fn snapshot_to(&self, kb_id: &str, dest: &Path) -> AppResult<()> {
+        validate_kb_id(kb_id)?;
+        let _ = self.handle(kb_id, false)?;
+        let _guard = self
+            .write_lock
+            .lock()
+            .map_err(|_| perknow_core::internal_error("tantivy write lock poisoned"))?;
+        let source = self.index_dir(kb_id);
+        copy_index_dir(&source, dest)
+    }
+
+    /// 把快照里的 Tantivy 目录恢复到临时暂存目录并校验 schema；返回暂存路径。
+    ///
+    /// 只做校验、拷贝与必要的 `kb_id` 重写（导入后 rekey），不动现有索引；
+    /// 调用方在 Qdrant 恢复成功后再 [`Self::commit_restore`] 交换目录。
+    /// 快照缺失/损坏/旧 schema → `INDEX_VERSION_MISMATCH`（需重建）。
+    pub fn stage_restore(&self, kb_id: &str, src: &Path) -> AppResult<PathBuf> {
+        validate_kb_id(kb_id)?;
+        if !src.is_dir() || !src.join("meta.json").is_file() {
+            return Err(AppError::new(
+                ErrorCode::IndexVersionMismatch,
+                "index snapshot is missing its tantivy meta.json; rebuild required",
+            ));
+        }
+        fs::create_dir_all(&self.root)
+            .map_err(|error| perknow_core::io_error("cannot prepare index root", &error))?;
+        let staging = self.root.join(format!(
+            ".restore-{kb_id}-{}",
+            perknow_core::new_id().replace('-', "")
+        ));
+        if staging.exists() {
+            fs::remove_dir_all(&staging)
+                .map_err(|error| perknow_core::io_error("clean stale restore dir", &error))?;
+        }
+        fs::create_dir_all(&staging)
+            .map_err(|error| perknow_core::io_error("create restore staging dir", &error))?;
+        let result = (|| -> AppResult<()> {
+            copy_index_dir(src, &staging)?;
+            let index = open_with_retry(&staging)?;
+            index
+                .tokenizers()
+                .register(JIEBA_TOKENIZER, JiebaTokenizer::new());
+            let fields = Bm25Fields::from_schema(&index.schema())?;
+            rekey_snapshot_docs(&index, &fields, kb_id)?;
+            Ok(())
+        })();
+        match result {
+            Ok(()) => Ok(staging),
+            Err(error) => {
+                let _ = fs::remove_dir_all(&staging);
+                Err(error)
+            }
+        }
+    }
+
+    /// 交换暂存目录为当前索引目录（调用方保证无并发写/读）。
+    pub fn commit_restore(&self, kb_id: &str, staged: &Path) -> AppResult<()> {
+        validate_kb_id(kb_id)?;
+        let _creating = self
+            .create_lock
+            .lock()
+            .map_err(|_| perknow_core::internal_error("tantivy create lock poisoned"))?;
+        let _guard = self
+            .write_lock
+            .lock()
+            .map_err(|_| perknow_core::internal_error("tantivy write lock poisoned"))?;
+        // 先释放缓存句柄（mmap/reader），否则 Windows 无法删除旧目录。
+        let old = self
+            .handles
+            .lock()
+            .map_err(|_| perknow_core::internal_error("tantivy handle lock poisoned"))?
+            .remove(kb_id);
+        drop(old);
+        let target = self.index_dir(kb_id);
+        if target.exists() {
+            fs::remove_dir_all(&target)
+                .map_err(|error| perknow_core::io_error("remove old tantivy index", &error))?;
+        }
+        if let Err(error) = fs::rename(staged, &target) {
+            let _ = fs::remove_dir_all(staged);
+            return Err(perknow_core::io_error(
+                "activate restored tantivy index",
+                &error,
+            ));
+        }
+        Ok(())
+    }
+
+    /// 丢弃暂存的恢复目录（恢复中途失败时清理）。
+    pub fn discard_staged(&self, staged: &Path) {
+        let _ = fs::remove_dir_all(staged);
     }
 
     /// 建索引（幂等）：目录不存在则创建并写入 schema。
@@ -183,6 +281,18 @@ impl TantivyIndex {
     ///
     /// 索引不存在时返回 `INDEX_UNAVAILABLE`（读路径不建索引、不返回假空结果）。
     pub fn search(&self, kb_id: &str, query_text: &str, limit: u32) -> AppResult<Vec<Bm25Hit>> {
+        self.search_filtered(kb_id, query_text, limit, None)
+    }
+
+    /// 带过滤条件的 BM25 检索（W4-B2）：`file_types` 与 `rel_path_prefix` 下推为
+    /// Tantivy 的 FILTER 子句；`chunk_types`/`mtime_after` 不在 schema 内，由检索服务补过滤。
+    pub fn search_filtered(
+        &self,
+        kb_id: &str,
+        query_text: &str,
+        limit: u32,
+        filters: Option<&SearchFilters>,
+    ) -> AppResult<Vec<Bm25Hit>> {
         let handle = self.handle(kb_id, false)?;
         handle.reader.reload().map_err(|error| {
             perknow_core::internal_error(&format!("cannot reload tantivy reader: {error}"))
@@ -196,15 +306,16 @@ impl TantivyIndex {
             .parse_query(query_text)
             .or_else(|_| parser.parse_query(&quote_phrase(query_text)));
 
-        let query = match parsed {
+        let base_query = match parsed {
             Ok(query) => query,
             // 空查询或只含分隔符：无命中，不是错误。
             Err(_) => return Ok(Vec::new()),
         };
+        let query = apply_tantivy_filters(&handle, base_query, filters)?;
 
         let top = searcher
             .search(
-                &query,
+                query.as_ref(),
                 &TopDocs::with_limit(limit.max(1) as usize).order_by_score(),
             )
             .map_err(|error| index_error("bm25 search failed", &error))?;
@@ -417,6 +528,213 @@ fn open_reader_with_retry(index: &Index) -> AppResult<IndexReader> {
 fn quote_phrase(query: &str) -> String {
     let cleaned = query.replace('"', " ");
     format!("\"{}\"", cleaned.trim())
+}
+
+/// 把可下推的过滤条件包在 BM25 查询外层（FILTER：不影响打分，只裁剪命中集）。
+fn apply_tantivy_filters(
+    handle: &Handle,
+    base: Box<dyn tantivy::query::Query>,
+    filters: Option<&SearchFilters>,
+) -> AppResult<Box<dyn tantivy::query::Query>> {
+    let Some(filters) = filters else {
+        return Ok(base);
+    };
+    let mut clauses: Vec<(Occur, Box<dyn tantivy::query::Query>)> = Vec::new();
+    clauses.push((Occur::Must, base));
+    if !filters.file_types.is_empty() {
+        let mut file_terms = Vec::new();
+        for file_type in &filters.file_types {
+            let raw = encode(file_type)?;
+            let term = Term::from_field_text(handle.fields.file_type, &raw);
+            file_terms.push((
+                Occur::Should,
+                Box::new(TermQuery::new(term, IndexRecordOption::Basic))
+                    as Box<dyn tantivy::query::Query>,
+            ));
+        }
+        let mut file_query = BooleanQuery::new(file_terms);
+        file_query.set_minimum_number_should_match(1);
+        clauses.push((Occur::Must, Box::new(file_query)));
+    }
+    if let Some(prefix) = filters
+        .rel_path_prefix
+        .as_deref()
+        .map(str::trim)
+        .filter(|prefix| !prefix.is_empty())
+    {
+        let pattern = format!("{}.*", regex_escape(prefix));
+        let regex = RegexQuery::from_pattern(&pattern, handle.fields.rel_path)
+            .map_err(|_| perknow_core::internal_error("cannot build rel_path_prefix filter"))?;
+        clauses.push((Occur::Must, Box::new(regex)));
+    }
+    if clauses.len() == 1 {
+        return Ok(clauses.pop().map(|(_, query)| query).expect("base query"));
+    }
+    Ok(Box::new(BooleanQuery::new(clauses)))
+}
+
+/// 转义正则元字符（`rel_path_prefix` 按字面前缀匹配）。
+fn regex_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if matches!(
+            ch,
+            '\\' | '.' | '+' | '*' | '?' | '(' | ')' | '|' | '[' | ']' | '{' | '}' | '^' | '$'
+        ) {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// 复制 Tantivy 索引目录内的文件到目标目录（跳过锁文件；目标目录必须存在）。
+fn copy_index_dir(src: &Path, dest: &Path) -> AppResult<()> {
+    if !src.is_dir() {
+        return Err(AppError::new(
+            ErrorCode::IndexUnavailable,
+            "tantivy index directory does not exist",
+        ));
+    }
+    fs::create_dir_all(dest)
+        .map_err(|error| perknow_core::io_error("create index copy directory", &error))?;
+    let mut entries: Vec<PathBuf> = fs::read_dir(src)
+        .map_err(|error| perknow_core::io_error("read index directory", &error))?
+        .map(|entry| entry.map(|item| item.path()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| perknow_core::io_error("read index entry", &error))?;
+    entries.sort();
+    let mut meta_file: Option<PathBuf> = None;
+    for path in entries {
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if !path.is_file() || name.ends_with(".lock") {
+            continue;
+        }
+        if name == "meta.json" {
+            meta_file = Some(path);
+            continue;
+        }
+        fs::copy(&path, dest.join(name))
+            .map_err(|error| perknow_core::io_error("copy index file", &error))?;
+    }
+    // meta.json 最后复制：它指向的段文件先就位。
+    if let Some(meta) = meta_file {
+        fs::copy(&meta, dest.join("meta.json"))
+            .map_err(|error| perknow_core::io_error("copy index metadata", &error))?;
+    }
+    Ok(())
+}
+
+/// 单个 Tantivy 文档的 8 个 STORED 字段（恢复 rekey 时原样保留）。
+struct SnapshotDoc {
+    chunk_id: String,
+    file_id: String,
+    content: String,
+    rel_path: String,
+    file_type: String,
+    source_location: String,
+    seq: u64,
+}
+
+/// 导入后 kb_id 被 rekey：把快照内文档的 `kb_id` 字段改写成目标库。
+fn rekey_snapshot_docs(index: &Index, fields: &Bm25Fields, kb_id: &str) -> AppResult<()> {
+    let reader = open_reader_with_retry(index)?;
+    let searcher = reader.searcher();
+    let addresses = searcher
+        .search(&AllQuery, &DocSetCollector)
+        .map_err(|error| index_error("cannot scan snapshot documents", &error))?;
+    if addresses.is_empty() {
+        return Ok(());
+    }
+    let mut docs: Vec<SnapshotDoc> = Vec::with_capacity(addresses.len());
+    let mut needs_rekey = false;
+    for address in addresses {
+        let stored: TantivyDocument = searcher
+            .doc(address)
+            .map_err(|error| index_error("cannot read snapshot document", &error))?;
+        let text = |field| {
+            stored
+                .get_first(field)
+                .and_then(|value| value.as_str())
+                .map(str::to_owned)
+        };
+        let missing = |field: &str| {
+            AppError::new(
+                ErrorCode::IndexVersionMismatch,
+                format!("snapshot document is missing stored field `{field}`; rebuild required"),
+            )
+        };
+        let chunk_id = text(fields.chunk_id).ok_or_else(|| missing("chunk_id"))?;
+        let old_kb_id = text(fields.kb_id).ok_or_else(|| missing("kb_id"))?;
+        let file_id = text(fields.file_id).ok_or_else(|| missing("file_id"))?;
+        let content = text(fields.content).ok_or_else(|| missing("content"))?;
+        let rel_path = text(fields.rel_path).ok_or_else(|| missing("rel_path"))?;
+        let file_type = text(fields.file_type).ok_or_else(|| missing("file_type"))?;
+        let source_location =
+            text(fields.source_location).ok_or_else(|| missing("source_location"))?;
+        let seq = stored
+            .get_first(fields.seq)
+            .and_then(|value| value.as_u64())
+            .ok_or_else(|| missing("seq"))?;
+        if old_kb_id != kb_id {
+            needs_rekey = true;
+        }
+        docs.push(SnapshotDoc {
+            chunk_id,
+            file_id,
+            content,
+            rel_path,
+            file_type,
+            source_location,
+            seq,
+        });
+    }
+    drop(searcher);
+    drop(reader);
+    if !needs_rekey {
+        return Ok(());
+    }
+    let mut writer = open_writer_retry(index)?;
+    writer
+        .delete_all_documents()
+        .map_err(|error| index_error("cannot clear snapshot documents", &error))?;
+    for doc in docs {
+        writer
+            .add_document(doc!(
+                fields.chunk_id => doc.chunk_id,
+                fields.kb_id => kb_id.to_owned(),
+                fields.file_id => doc.file_id,
+                fields.content => doc.content,
+                fields.rel_path => doc.rel_path,
+                fields.file_type => doc.file_type,
+                fields.source_location => doc.source_location,
+                fields.seq => doc.seq,
+            ))
+            .map_err(|error| index_error("cannot rewrite snapshot document", &error))?;
+    }
+    writer
+        .commit()
+        .map_err(|error| index_error("cannot commit rekeyed snapshot", &error))?;
+    Ok(())
+}
+
+fn open_writer_retry(index: &Index) -> AppResult<IndexWriter<TantivyDocument>> {
+    let mut last: Option<TantivyError> = None;
+    for _ in 0..OPEN_ATTEMPTS {
+        match index.writer_with_num_threads(1, 50_000_000) {
+            Ok(writer) => return Ok(writer),
+            Err(error) => {
+                last = Some(error);
+                std::thread::sleep(OPEN_RETRY_DELAY);
+            }
+        }
+    }
+    Err(match last {
+        Some(error) => index_error("cannot open tantivy writer", &error),
+        None => perknow_core::internal_error("cannot open tantivy writer"),
+    })
 }
 
 /// Tantivy 错误 → `AppError`。

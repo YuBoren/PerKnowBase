@@ -79,3 +79,28 @@ class WriteTest(unittest.TestCase):
             cache.write(make_document(), target, source_hash="x", created_at="2026-12-11T12:00:00.000Z")
             self.assertEqual(cache.read_meta(target)["source_hash"], "x")
             self.assertIsNone(cache.read_meta(Path(tmp) / "missing"))
+
+    def test_write_supports_windows_long_cache_paths(self):
+        """W4-C2：缓存目录 + `parsed.json.tmp-<pid>` 超过 Windows MAX_PATH(260) 仍能原子写入。"""
+        with temp_dir() as tmp:
+            # 拼出与真实契约布局等长的目录（`<kb_root>/cache/<file_id>/<parser>-<hash>/<content_hash>`）。
+            kb_root = Path(tmp) / ("k" * 70)
+            target = cache.cache_dir(
+                kb_root,
+                "0199aaaa-bbbb-7ccc-8ddd-ffffffffffff",
+                "native-1",
+                models.ParseOptions(),
+                "a" * 64,
+            )
+            self.assertGreater(len(str(target)) + len("/parsed.json.tmp-12345"), 260)
+            document = cache.write(make_document(), target, source_hash="long", created_at="2026-12-21T00:00:00.000Z")
+            # 返回给调用方的 cache_path 仍是普通绝对/相对路径（不带 \\?\ 前缀）。
+            self.assertEqual(document.cache_path, str(target))
+            self.assertFalse(document.cache_path.startswith("\\\\?\\"))
+            self.assertEqual(cache.read_meta(target)["source_hash"], "long")
+            fs_target = cache._long_path(target)
+            parsed = json.loads((fs_target / "parsed.json").read_text(encoding="utf-8"))
+            self.assertIsNone(parsed["cache_path"])
+            self.assertEqual(parsed["rel_path"], "optics/basics.md")
+            leftovers = [item.name for item in fs_target.iterdir() if ".tmp-" in item.name]
+            self.assertEqual(leftovers, [])

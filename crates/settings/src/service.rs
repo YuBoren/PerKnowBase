@@ -323,4 +323,50 @@ mod tests {
             .expect_err("invalid provider");
         assert_eq!(error.code, ErrorCode::SettingsInvalid);
     }
+
+    #[tokio::test]
+    async fn export_import_roundtrip_never_carries_secret() {
+        let store = Arc::new(MemorySecretStore::new());
+        let svc = service(store.clone());
+        svc.set_llm_secret("openai_compat", "sk-top-secret")
+            .await
+            .expect("set secret");
+        let exported = svc.export_json().await.expect("export json");
+        assert!(
+            !exported.contains("sk-top-secret"),
+            "exported JSON must never contain the secret"
+        );
+        let value: serde_json::Value = serde_json::from_str(&exported).expect("valid json");
+        assert!(value
+            .get("llm")
+            .and_then(|llm| llm.get("has_key"))
+            .is_some());
+
+        // 导入到没有密钥的后端：has_key 以“现有状态”为准，不随文件变成 true。
+        let store2 = Arc::new(MemorySecretStore::new());
+        let svc2 = service(store2);
+        let imported = svc2.import_json(&exported).await.expect("import");
+        assert!(!imported.llm.cfg.has_key);
+        // 原库自己导入：保留 has_key=true，但明文仍只在凭据库。
+        let reimported = svc.import_json(&exported).await.expect("reimport");
+        assert!(reimported.llm.cfg.has_key);
+        assert_eq!(
+            svc.get_llm_secret("openai_compat").expect("still stored"),
+            "sk-top-secret"
+        );
+
+        // 未知字段（例如手写 api_key）必须拒绝。
+        let mut bad: serde_json::Value = serde_json::from_str(&exported).expect("json");
+        bad["llm"]["api_key"] = serde_json::json!("sk-should-not-be-accepted");
+        let error = svc2
+            .import_json(&bad.to_string())
+            .await
+            .expect_err("unknown field must be rejected");
+        assert_eq!(error.code, ErrorCode::SettingsInvalid);
+        let error = svc2
+            .import_json("{not-json")
+            .await
+            .expect_err("invalid json must be rejected");
+        assert_eq!(error.code, ErrorCode::SettingsInvalid);
+    }
 }

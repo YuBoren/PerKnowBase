@@ -61,4 +61,4 @@ cargo run -p perknow-desktop # 只跑 Rust 侧（需要 apps/ui 的 devUrl 或 d
 - 已注册 13 条命令：`app_info`、6 条 `kb_*`、6 条 `settings_*`（清单以 `commands/table.rs` 为准，其余 26 条为 `Pending`）。
 - 启动时在 `setup` 里：解析 `<app_data>` → 建 `kbs/logs/tmp` 目录 → 打开 `app.sqlite3`（跑迁移）→ 装配设置/知识库服务。
 - 事件：`kb://changed`（打开、建库完成）、`kb://op-done`（建库/删除的成功与失败）。
-- 未接：`history_*`、`llm_probe`（owner B）；其余 W1–W3 的 A 命令已注册（`settings_set_llm_secret`、`kb_merge` 已从 Pending 变 Implemented）。
+- 未接：`history_*`、`llm_probe`（owner B）；其余 W1–W4 的 A 命令已注册（`settings_set_llm_secret`、`kb_merge`、`kb_rebuild` 均已从 Pending 变 Implemented）。

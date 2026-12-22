@@ -1,6 +1,6 @@
 # 契约总览与治理（contracts/）
 
-> 状态：**`contract_version 0.1.5` 已冻结**（2026-12-20；W3 增量：密钥只读端口 `SecretProvider`）。变更须走 §3 流程。
+> 状态：**`contract_version 0.1.6` 已冻结**（2026-12-21；W4 增量：图片向量化/过滤/索引快照）。变更须走 §3 流程。
 > 阅读顺序、事实源层级、PR 与分支规则见 [`AGENTS.md`](../AGENTS.md)，此处不重复。
 
 ## 1. 文件与 owner
@@ -49,7 +49,7 @@ decisions.md (Proposed) → contracts/*.md + CHANGELOG.md → crates/contracts �
 | 路径 | 契约内一律 POSIX 相对路径（相对知识库副本根）；仅 `root_dir`/`abs_path` 为绝对路径 |
 | 哈希 | SHA-256 小写 hex，64 字符，不写 `sha256:` 前缀 |
 | 数值 | 字节 `u64`；时长毫秒；分页 `offset/limit`（`limit <= 200`）；进度 `{done, total}`，`total=0` 表示未知 |
-| 向量 | `f32` little-endian，维度见 `KbSettings.embedding.dim`；Qdrant 命名向量 `content` |
+| 向量 | `f32` little-endian；文本向量维度见 `KbSettings.embedding.dim`，Qdrant 命名向量 `content`；图片向量 512 维，命名向量 `image`（W4-B2，DEC-20261221-53） |
 | 空值 | `null` 表示“无”，空串表示“空内容”；禁止用 `0`/`""` 重载“未设置” |
 
 ## 5. 校验（Phase-0 已可跑）

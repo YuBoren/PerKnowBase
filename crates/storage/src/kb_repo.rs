@@ -385,6 +385,107 @@ impl SqliteKbRepo {
         self.kb_id = new_kb_id.to_owned();
         Ok(())
     }
+    /// 读重构断点行（测试/恢复用）。
+    pub fn rebuild_state_get(&self, kb_id: &str) -> AppResult<Option<RebuildStateRow>> {
+        let guard = self.lock()?;
+        let row = guard
+            .query_row(
+                "SELECT kb_id, op_id, reason, step, done, total, started_at, updated_at \
+                 FROM rebuild_state WHERE kb_id = ?1",
+                params![kb_id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, i64>(4)?,
+                        row.get::<_, i64>(5)?,
+                        row.get::<_, i64>(6)?,
+                        row.get::<_, i64>(7)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(error::db)?;
+        match row {
+            Some((kb_id, op_id, reason, step, done, total, started_at, updated_at)) => {
+                Ok(Some(RebuildStateRow {
+                    kb_id,
+                    op_id,
+                    reason: wire::enum_from_string(&reason)?,
+                    step: wire::enum_from_string(&step)?,
+                    done: done.max(0) as u32,
+                    total: total.max(0) as u32,
+                    started_at,
+                    updated_at,
+                }))
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// 全库所有块的 id（重建索引前按 id 删除旧文档/向量点）。
+    pub fn all_chunk_ids(&self) -> AppResult<Vec<String>> {
+        let guard = self.lock()?;
+        let mut statement = guard
+            .prepare("SELECT chunk_id FROM chunk WHERE kb_id = ?1")
+            .map_err(error::db)?;
+        let rows = statement
+            .query_map(params![self.kb_id], |row| row.get::<_, String>(0))
+            .map_err(error::db)?;
+        let mut ids = Vec::new();
+        for row in rows {
+            ids.push(row.map_err(error::db)?);
+        }
+        Ok(ids)
+    }
+
+    /// 重建成功：清掉该库的断点行（失败/取消时保留，供观测与重跑）。
+    pub fn rebuild_state_clear(&self) -> AppResult<()> {
+        let guard = self.lock()?;
+        guard
+            .execute(
+                "DELETE FROM rebuild_state WHERE kb_id = ?1",
+                params![self.kb_id],
+            )
+            .map_err(error::db)?;
+        Ok(())
+    }
+
+    /// 重建成功：把当前库级设置写回 `kb_meta.settings_snapshot`（并同步向量模型/维度），
+    /// 这样下次 `collect_rebuild_reasons(meta.settings_snapshot, settings)` 不再重复报差异。
+    pub fn meta_update_settings_snapshot(&self, settings: &KbSettings) -> AppResult<()> {
+        let json = wire::to_json(settings)?;
+        let guard = self.lock()?;
+        guard
+            .execute(
+                "UPDATE kb_meta SET settings_snapshot = ?2, vector_model = ?3, vector_dim = ?4, \
+                                   updated_at = ?5 WHERE kb_id = ?1",
+                params![
+                    self.kb_id,
+                    json,
+                    settings.embedding.model_id,
+                    i64::from(settings.embedding.dim),
+                    now_ms()
+                ],
+            )
+            .map_err(error::db)?;
+        Ok(())
+    }
+
+    /// 索引恢复失败且无法立即重建时：把全部文件节点标成 `stale`（检索据此提示重建）。
+    pub fn mark_index_stale(&self) -> AppResult<()> {
+        let guard = self.lock()?;
+        guard
+            .execute(
+                "UPDATE file_node SET index_status = 'stale' WHERE kb_id = ?1 AND is_dir = 0",
+                params![self.kb_id],
+            )
+            .map_err(error::db)?;
+        Ok(())
+    }
+
     /// 读融合操作行（测试/恢复用）。
     pub fn merge_op_get(&self, op_id: &str) -> AppResult<Option<MergeOpRow>> {
         let guard = self.lock()?;

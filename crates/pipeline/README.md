@@ -1,15 +1,17 @@
 # perknow-pipeline（L2）
 
-> owner：C　|　状态：W3 已实现（sidecar 解析客户端 + 确定性分块 + 真实多语种语义 ONNX 嵌入 + 占位兼容）　|　契约：见下
+> owner：C　|　状态：W4 已实现（sidecar 解析客户端 + 确定性分块 + 文本语义 ONNX + 多语种 CLIP 图片塔 + 占位兼容）　|　契约：见下
 
 ## 职责
 
 - `SidecarParser`：实现 `DocumentParser`，spawn `python -m perknow_parsers --mode native`，
   按 `interface-contracts.md` §6 走 NDJSON JSON-RPC（initialize/health/parse_file/cancel/shutdown）。
 - `RecursiveChunker`：实现 `Chunker`，纯函数、确定性分块，块带 `source_location`。
-- `OnnxEmbedder`：实现 `Embedder`，用 `ort` 加载 ONNX 模型做批量推理。**生产装配用 `OnnxEmbedder::semantic_model(dir)`**：`distiluse-base-multilingual-cased-v2` int8 量化（多语种语义，768 维，DEC-20261219-48）。
+- `OnnxEmbedder`：实现 `Embedder`，用 `ort` 加载 ONNX 模型做批量推理。**生产装配用 `OnnxEmbedder::semantic_model_with_vision(text_dir, image_dir)`**：文本 `distiluse-base-multilingual-cased-v2` int8（768 维，DEC-20261219-48）+ 多语种 CLIP 图片塔（文本塔 distilbert + CLIP ViT-B/32 视觉塔，512 维，DEC-20261221-53）；`semantic_model(dir)` 仅文本（测试/纯文本场景，`supports_images=false`）。
 - `BertWordPiece`：纯 Rust BERT WordPiece 分词（`distiluse` 模型用；无额外依赖）。
 - `HashingEmbedder` / `OnnxEmbedder::interim`：W1 占位（确定性词法哈希 / 线性投影），仅保留给测试与兼容，**不再用于生产装配**（DEC-20261211-32）。
+- **W4-C1 多格式（DEC-20261221-56）**：sidecar native 现支持除 `other` 外全部 FileKind——text/md/json/code/ipynb + PDF(pypdf)/docx(python-docx)/html/csv/xlsx/图片；`supports_native(kind)` 仅 `other` 为 false（`kinds.rs`）。定位：PDF=`pdf(page 1-based)`；CSV/XLSX=`table(sheet[,row])`；DOCX=文档顺序逻辑行号 `text`；HTML=源码真实行号；图片=`image(file)`（独立图=rel_path；抽取图=`assets/...`，写 `<cache_dir>/assets/`，仅 cache 打开时）。Python 依赖与许可见 DEC-20261221-56、LICENSES §1b、`python/parsers/pyproject.toml`。
+- `RecursiveChunker`：W4-B2 起 `BlockType::Image` 产出单个 `chunk_type=image` 块（`content=image.rel_path`、`SourceLocation::Image`），语义向量由 `embed_image_chunks` 从像素计算；`kb::ingest` 与 `sync` 的 worker 都按 `chunk_type` 分流文本/图片嵌入（W4-C1 补 sync）。
 - 解析缓存：按 `data-model.md` §7 计算目录并读取 `parsed.json`（写入由 sidecar 完成，§6.4.7）。
 
 ## 用法（由外壳/编排层装配）
@@ -70,7 +72,7 @@ let query_vector = embedder.embed_query("苹果").await?;
 - `contracts/interface-contracts.md` §3.5（端口）、§6（sidecar 协议）、§3.0（方法语义）
 - `contracts/data-model.md` §2.4（ParsedDocument/Block）、§2.5（DocumentChunk）、§2.6（EmbeddingRecord）、§7（缓存）
 - 评审/遗留：`decisions.md` DEC-20261211-32（端口签名与嵌入数据类型）、DEC-20261211-33（sidecar 0.1.2 小项）、DEC-20261211-34（ort 与占位模型）
-- 许可：`LICENSES/THIRD-PARTY.md` §1（ort/ort-sys/libloading）、§4（ONNX Runtime 运行库与语义模型 `distiluse-base-multilingual-cased-v2`，Apache-2.0）
+- 许可：`LICENSES/THIRD-PARTY.md` §1（ort/ort-sys/libloading、image 0.25）、§4（ONNX Runtime 运行库、文本语义模型 `distiluse-base-multilingual-cased-v2`、图片模型 `multilingual-clip-vit-b32`（文本塔 Apache-2.0 + CLIP ViT-B/32 MIT））
 
 ## 模块
 
@@ -81,7 +83,7 @@ let query_vector = embedder.embed_query("苹果").await?;
 | `src/sidecar.rs` | 进程启动、单飞请求、取消、超时、崩溃重启、stderr 转发（§6） |
 | `src/chunker.rs` | 确定性分块（段落→换行→硬切，代码块按行）、`source_location`、heading_path |
 | `src/embedding.rs` | `HashingEmbedder`、`EmbeddedChunk`、词法特征/归一化/记录构造（ONNX 复用） |
-| `src/onnx.rs` | `OnnxEmbedder`：语义模型（WordPiece + mean pooling）/占位模型、运行库探测、`ort` 会话、`spawn_blocking` 批量推理、错误映射 |
+| `src/onnx.rs` | `OnnxEmbedder`：文本语义模型（WordPiece + mean pooling）+ 多语种 CLIP 图片塔（视觉塔预处理/推理 + 文本塔）、占位模型、运行库探测、`ort` 会话、`spawn_blocking` 批量推理、错误映射 |
 | `src/wordpiece.rs` | `BertWordPiece`：BERT normalizer + 预分词 + WordPiece（512 截断、特殊 token 校验） |
 | `models/` | W1 占位模型 `text-projection-64-768.onnx` + 生成脚本（固定种子、可重建，见 `models/README.md`）；W3 语义模型不入库，由 `scripts/fetch-embedding-model.ps1` 获取 |
 | `src/kinds.rs` | `FileKind` ↔ wire 取值 / 扩展名映射 |
@@ -93,10 +95,15 @@ let query_vector = embedder.embed_query("苹果").await?;
 cargo test -p perknow-pipeline
 # 集成：真实 Python sidecar（md/ipynb → ParsedDocument → 缓存命中 → 分块）
 cargo test -p perknow-pipeline --test sidecar_roundtrip
+# 集成：W4-C1 多格式 fixtures 回归（真实 sidecar → ParsedDocument → RecursiveChunker → 缓存命中）
+#   需要 python/parsers 的 W4 依赖（pip install -e python/parsers）；缺依赖时打印 skip（CI python 作业有 Python 版回归）
+cargo test -p perknow-pipeline --test multiformat_fixtures -- --nocapture
 # 集成：ONNX 占位模型推理（缺 ORT 动态库时打印 skip）
 cargo test -p perknow-pipeline --test onnx_interim
 # 集成：真实语义模型（需要 ORT_DYLIB_PATH + PKE_EMBED_MODEL_DIR；否则打印 skip）
 cargo test -p perknow-pipeline --test semantic_embed -- --nocapture
+# 集成：真实图片塔 + 以文搜图（需要 ORT_DYLIB_PATH + PKE_EMBED_MODEL_DIR + PKE_IMAGE_MODEL_DIR；否则 skip）
+cargo test -p perknow-pipeline --test image_embed -- --nocapture
 ```
 
 - 集成测试依赖 `python`/`python3` 能 import `perknow_parsers`（测试自动设 `PYTHONPATH=python/parsers/src`）；
@@ -109,4 +116,4 @@ cargo test -p perknow-pipeline --test semantic_embed -- --nocapture
 - 公共 API 只从 `src/lib.rs` `pub use` 导出，禁止外部访问私有模块（BAN-09）。
 - 错误一律返回 `perknow_contracts::AppError`，不在库里 `unwrap`/`expect`（测试除外）。
 - 日志不含正文、密钥、绝对路径（BAN-16）；sidecar stderr 只按行转发到 `tracing`。
-- 新增依赖必须先 DEC + 登记 `LICENSES/`（BAN-20）；`ort` 已按 DEC-20261211-34 引入，`image` 仍待 W4。
+- 新增依赖必须先 DEC + 登记 `LICENSES/`（BAN-20）；`ort` 已按 DEC-20261211-34 引入，`image` 已按 DEC-20261221-53 引入（Python sidecar 依赖见 LICENSES §1b）。

@@ -842,4 +842,94 @@ mod tests {
             "source intact"
         );
     }
+
+    #[tokio::test]
+    async fn skip_and_overwrite_follow_conflict_policy() {
+        let f = fixture("conflict");
+        make_kb(&f, "kb-src4", "源库", &[("a.md", "src-a")]);
+        make_kb(&f, "kb-dst4", "目标库", &[("a.md", "keep-a")]);
+        let index = IndexStore::bm25_only(f.root.join("tantivy"));
+        let parser = FakeParser { fail_on: None };
+
+        let outcome = run(
+            &f,
+            &parser,
+            &index,
+            &request(
+                "kb-src4",
+                "kb-dst4",
+                "",
+                MergeMode::Copy,
+                MergeConflict::Skip,
+            ),
+            "op-skip",
+        )
+        .await
+        .expect("skip merge");
+        assert_eq!(outcome.copied, 0);
+        assert_eq!(outcome.skipped, 1);
+        let dest = f.storage_root.join("kb-dst4/files/a.md");
+        assert_eq!(fs::read_to_string(&dest).expect("read"), "keep-a");
+
+        let outcome = run(
+            &f,
+            &parser,
+            &index,
+            &request(
+                "kb-src4",
+                "kb-dst4",
+                "",
+                MergeMode::Copy,
+                MergeConflict::Overwrite,
+            ),
+            "op-over",
+        )
+        .await
+        .expect("overwrite merge");
+        assert_eq!(outcome.copied, 1);
+        assert_eq!(outcome.overwritten, 1);
+        assert_eq!(fs::read_to_string(&dest).expect("read"), "src-a");
+        let repo = SqliteKbRepo::open("kb-dst4", &f.storage_root.join("kb-dst4/kb.sqlite3"))
+            .expect("open");
+        assert!(repo.file_get("kb-dst4", "a.md").expect("get").is_some());
+    }
+
+    #[tokio::test]
+    async fn cancelled_merge_leaves_target_untouched() {
+        let f = fixture("cancel");
+        make_kb(&f, "kb-src5", "源库", &[("a.md", "alpha")]);
+        make_kb(&f, "kb-dst5", "目标库", &[]);
+        let index = IndexStore::bm25_only(f.root.join("tantivy"));
+        let parser = FakeParser { fail_on: None };
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        let deps = MergeDeps {
+            app: &f.app,
+            events: &f.events,
+            parser: &parser,
+            chunker: &RecursiveChunker,
+            index: &index,
+            embedder: None,
+        };
+        let error = run_merge(
+            &request(
+                "kb-src5",
+                "kb-dst5",
+                "",
+                MergeMode::Copy,
+                MergeConflict::Rename,
+            ),
+            "op-cancel",
+            &deps,
+            &cancel,
+            &|_, _, _| {},
+        )
+        .await
+        .expect_err("cancelled merge must fail");
+        assert_eq!(error.code, ErrorCode::Cancelled);
+        assert!(!f.storage_root.join("kb-dst5/files/a.md").exists());
+        let repo = SqliteKbRepo::open("kb-dst5", &f.storage_root.join("kb-dst5/kb.sqlite3"))
+            .expect("open");
+        assert!(repo.merge_op_get("op-cancel").expect("op").is_none());
+    }
 }

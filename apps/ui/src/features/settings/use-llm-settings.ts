@@ -9,7 +9,6 @@ import type {
   LlmProbeResult,
   LlmProvider,
 } from "../../lib/tauri-api";
-import { secretProviderSlug } from "./llm-provider";
 
 /** 保存 LLM 配置所需的字段（密钥单独走 `settings_set_llm_secret`，不经过本结构）。 */
 export type LlmSaveInput = {
@@ -55,7 +54,7 @@ export function useLlmSettings() {
         provider: input.provider,
         base_url: input.baseUrl.trim(),
         model: input.model.trim(),
-        timeout_ms: BigInt(input.timeoutMs),
+        timeout_ms: input.timeoutMs,
         max_tokens: input.maxTokens,
         // 密钥不在 patch 里：后端以已存值为准，忽略此位（settings/patch.rs）。
         has_key: false,
@@ -86,7 +85,7 @@ export function useLlmSettings() {
       setNotice(null);
       try {
         await commands.settings_set_llm_secret({
-          provider: secretProviderSlug(provider),
+          provider,
           secret,
         });
         setSettings(await commands.settings_get_app());

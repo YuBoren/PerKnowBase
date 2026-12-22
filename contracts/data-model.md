@@ -1,6 +1,6 @@
 # 数据模型契约（data-model）
 
-> 版本：`contract_version = 0.1.5`　|　owner：A（存储/表结构）、B（Qdrant payload、Tantivy schema）、C（解析缓存、ParsedDocument）
+> 版本：`contract_version = 0.1.6`　|　owner：A（存储/表结构）、B（Qdrant payload、Tantivy schema）、C（解析缓存、ParsedDocument）
 > 规定：磁盘布局、核心领域对象字段、枚举与状态机、SQLite 表结构、向量/全文索引结构、导出包、版本与迁移。
 > **字段命名、类型、必填性是硬约束**；实现偏离即视为契约违规。
 
@@ -395,11 +395,11 @@
 | `FileRef`（内部） | `{kb_id, file_id, rel_path, abs_path, kind, size, content_hash?}` | C |
 | `ParseOptions`（内部） | `{mineru_mode, cache_enabled: bool, ocr: bool=false(扩展), page_range?: {start,end}}` | C |
 | `ChunkOptions`（内部） | `{strategy, max_chars, overlap_chars, code_aware: bool}` | C |
-| `ImageRef`（内部） | `{kb_id, file_id, rel_path, abs_path}` | C |
-| `IndexItem`（内部） | `{chunk_id, kb_id, file_id, rel_path, file_type, chunk_type, content, content_hash, model_id, seq, source_location, vector: f32[]}`；W1 BM25 允许 `vector=[]` | B |
+| `ImageRef`（内部） | `{kb_id, file_id, chunk_id, rel_path, abs_path, content_hash}`（W4-B2 增 `chunk_id`/`content_hash` 以生成 `EmbeddedChunk.record`） | C |
+| `IndexItem`（内部） | `{chunk_id, kb_id, file_id, rel_path, file_type, chunk_type, content, content_hash, model_id, seq, source_location, vector: f32[]}`；W1 BM25 允许 `vector=[]`；W4-B2 起 `chunk_type=image` 时 `vector` 为 512 维图片向量（写入 `image` 命名向量），其余写入 `content`（DEC-20261221-53） | B |
 | `EmbeddedChunk`（内部） | `{record: EmbeddingRecord, vector: f32[]}`：嵌入端口输出，裸向量只供 `IndexItem`，不落库（DEC-20261211-32） | C |
 | `Bm25Searcher` / `Bm25Hit`（内部） | 检索侧读取 BM25 的高信息量端口：`hit={chunk_id, kb_id, file_id, rel_path, file_type, source_location, score}`，避免为预览反查文件（DEC-20261208-32） | B |
-| `VectorSearcher` / `VectorHit`（内部） | 向量检索高信息量端口：`search_vector_hits(kb_id, VectorQuery) -> VectorHit[]`；`hit` 字段同 `Bm25Hit`（`with_payload` 直接带回路径/定位），与 BM25 对称（DEC-20261219-39） | B |
+| `VectorSearcher` / `VectorHit`（内部） | 向量检索高信息量端口：`search_vector_hits(kb_id, VectorQuery)`（`content` 文本向量）与 `search_image_vector_hits(kb_id, VectorQuery)`（`image` 图片向量，W4-B2）→ `VectorHit[]`；`hit` 字段同 `Bm25Hit`（`with_payload` 直接带回路径/定位），与 BM25 对称（DEC-20261219-39/53） | B |
 | `HistoryRecorder`（内部端口） | `record(HistoryRecord) -> Result<()>`：检索服务写历史的端口（`search` 不依赖 `history`，由外壳适配到 `HistoryService`）（DEC-20261219-49） | B |
 | `TextPreview`（内部） | `{content: string, size: u64, truncated: bool}`：`fs_read_text` 的内置查看器内容；UTF-8 有损解码、超 `max_bytes` 截断（0.1.4，DEC-20261219-42） | C |
 | `VectorCfg`（内部） | `{collection, dim, distance:"cosine", on_disk: true}` | B |
@@ -437,7 +437,7 @@
 |---|---|
 | 进程 | 单进程，`127.0.0.1:<端口>`；数据目录 `<app_data>/qdrant/storage`（DEC-20261026-06）；启动参数、端口回退、单实例、健康/重启、关闭、数据目录迁移见 §3.1.1 |
 | collection | `kb_<kb_id 去掉连字符>`（例 `kb_0199a1f011117c3a...`）；**每库一个** |
-| vector | 命名向量 `content`；`size = KbSettings.embedding.dim`；`distance = Cosine`；`on_disk = true` |
+| vector | 命名向量 `content`（文本块；`size = KbSettings.embedding.dim`，当前 768）与 `image`（图片块；`size = 512`，多语种 CLIP）；`distance = Cosine`；`on_disk = true`（W4-B2，DEC-20261221-53） |
 | point id | `chunk_id`（UUID 字符串） |
 | HNSW | `m=16, ef_construct=100`；查询 `hnsw_ef=64`；可按 P-01 调优但需记录 |
 | 写入 | 批量 `upsert`，批大小 64；`wait=true`（保证读己写） |
@@ -894,6 +894,7 @@
 2. `files` 的 `content_hash` 必须与 `file_hash` 表一致，否则中止（数据已损坏）。
 3. `includes_cache` 默认 `false`；`true` 时 `cache/` 参与 `checksums.sha256`。
 4. 导入失败不得污染已有库：全部在 `.import-tmp` 内完成校验。
+5. `kb/index/**` 由 `IndexService::snapshot/restore` 产出/恢复（W4-B1/DEC-20261221-52）：`tantivy/` 为该库全文索引文件，`qdrant.snapshot` 为 collection 快照（BM25-only 时省略）；导入到新 `kb_id` 时索引层负责 rekey `kb_id`。
 
 ---
 

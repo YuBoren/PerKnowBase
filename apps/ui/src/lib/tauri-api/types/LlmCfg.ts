@@ -20,7 +20,7 @@ model: string,
 /**
  * 单次超时毫秒（默认 60000）。
  */
-timeout_ms: bigint, 
+timeout_ms: number, 
 /**
  * 输出上限；`null` 表示用服务端默认。
  */

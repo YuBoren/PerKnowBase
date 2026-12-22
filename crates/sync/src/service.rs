@@ -5,16 +5,17 @@
 //! - `fs` 的 active 事件进 `queue`（`pending_events = queue.len()`）；空闲时起 `trigger=active` 任务批量消费；
 //! - 任务在 `tokio::spawn` 的后台任务里执行；状态快照放共享 `Mutex`（不在持锁期间 await）。
 //!
-//! 已知边界：`MetadataRepo::sync_task_create/update` 目前是 storage 的占位实现（返回 `INTERNAL`），
-//! 本服务**尽力持久化**（失败只记 debug 日志），任务状态以内存为准；storage 补齐后自动落库。
+//! W3 起：`start` 挂真实 `notify` watcher（`watcher.rs`，500ms 去抖）并起周期兜底对账；
+//! passive 事件与 fs 的 active 事件走同一个队列与增量执行器（`trigger=watch` / `active`）。
+//! `stop` 只停 watcher，已入队/运行中的任务继续到完成。
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_trait::async_trait;
 use perknow_contracts::{
-    AppError, AppResult, ErrorCode, SyncAction, SyncEvent, SyncScope, SyncStatus, SyncTask,
-    SyncTaskStatus, SyncTrigger,
+    AppError, AppResult, ErrorCode, SyncAction, SyncEvent, SyncScope, SyncSource, SyncStatus,
+    SyncTask, SyncTaskStatus, SyncTrigger,
 };
 use perknow_core::{new_id, now_rfc3339_ms, EventSink};
 use perknow_fs::{KbHandle, KbLocator, SyncEventSink};
@@ -24,6 +25,7 @@ use perknow_storage::AppRepo;
 
 use crate::ports::SyncService;
 use crate::router::route_event;
+use crate::watcher;
 use crate::worker;
 
 /// 服务共享状态（`SyncServiceImpl` 与后台任务共用）。
@@ -43,8 +45,10 @@ pub(crate) struct Shared {
 pub(crate) struct KbRuntime {
     /// 运行中（含排队）任务的 id；空闲为 `None`。
     pub(crate) running_task_id: Option<String>,
-    /// 期望的监听状态（W3 的 notify watcher 跟上后才有真实监听）。
+    /// 期望的监听状态（`status.watched`：watcher 任务是否在跑）。
     pub(crate) watched: bool,
+    /// 运行中的 `notify` watcher 任务（start 挂上、stop/set_interval 重排时 abort）。
+    pub(crate) watcher: Option<tokio::task::AbortHandle>,
     /// 最近一次成功的完成时间。
     pub(crate) last_success_at: Option<String>,
     /// 最近一次错误摘要（脱敏）。
@@ -163,18 +167,34 @@ pub(crate) async fn trigger_manual(
     Ok(task_for_return)
 }
 
-/// 把 active 事件入队；空闲时立刻起 `trigger=active` 任务消费。
+/// 把单个事件入队；空闲时立刻起任务消费。
 fn submit_event(shared: &Arc<Shared>, event: SyncEvent) {
-    let kb_id = event.kb_id.clone();
+    enqueue_events(shared, vec![event]);
+}
+
+/// 批量入队（W3：watcher 去抖窗口一次提交全部 passive 事件），随后尝试消费。
+pub(crate) fn submit_passive_events(shared: &Arc<Shared>, events: Vec<SyncEvent>) {
+    enqueue_events(shared, events);
+}
+
+fn enqueue_events(shared: &Arc<Shared>, events: Vec<SyncEvent>) {
+    let mut kb_id: Option<String> = None;
     {
         let mut state = lock_state(shared);
-        state
-            .entry(kb_id.clone())
-            .or_default()
-            .queue
-            .push_back(event);
+        for event in events {
+            if kb_id.is_none() {
+                kb_id = Some(event.kb_id.clone());
+            }
+            state
+                .entry(event.kb_id.clone())
+                .or_default()
+                .queue
+                .push_back(event);
+        }
     }
-    maybe_start_next(shared, &kb_id);
+    if let Some(kb_id) = kb_id {
+        maybe_start_next(shared, &kb_id);
+    }
 }
 
 /// 若该库空闲且队列非空：领取全部排队事件，起一个 `trigger=active` 任务。
@@ -198,6 +218,15 @@ pub(crate) fn maybe_start_next(shared: &Arc<Shared>, kb_id: &str) {
         (task_id, rel_paths, events)
     };
     let (task_id, rel_paths, events) = claimed;
+    // 队列里有 passive（watcher）事件 → `watch`；纯 fs_* active 事件 → `active`。
+    let trigger = if events
+        .iter()
+        .any(|event| event.source == SyncSource::Passive)
+    {
+        SyncTrigger::Watch
+    } else {
+        SyncTrigger::Active
+    };
     let task = SyncTask {
         task_id,
         kb_id: kb_id.to_owned(),
@@ -210,7 +239,7 @@ pub(crate) fn maybe_start_next(shared: &Arc<Shared>, kb_id: &str) {
         created_at: now_rfc3339_ms(),
         started_at: None,
         finished_at: None,
-        trigger: SyncTrigger::Active,
+        trigger,
     };
     let shared_clone = Arc::clone(shared);
     tokio::spawn(async move {
@@ -218,19 +247,90 @@ pub(crate) fn maybe_start_next(shared: &Arc<Shared>, kb_id: &str) {
     });
 }
 
+/// 周期兜底对账（W3-C1）：仅当该库空闲时起一个 `trigger=watch`、`scope=All` 的任务；
+/// 忙/无运行时则跳过本次 tick（返回 `false`）。
+pub(crate) fn spawn_watch_scan(shared: &Arc<Shared>, kb_id: &str, handle: KbHandle) -> bool {
+    if tokio::runtime::Handle::try_current().is_err() {
+        return false;
+    }
+    let task_id = new_id();
+    {
+        let mut state = lock_state(shared);
+        let runtime = state.entry(kb_id.to_owned()).or_default();
+        if runtime.running_task_id.is_some() {
+            return false;
+        }
+        runtime.running_task_id = Some(task_id.clone());
+    }
+    let task = SyncTask {
+        task_id,
+        kb_id: kb_id.to_owned(),
+        status: SyncTaskStatus::Queued,
+        scope: SyncScope::All,
+        total: 0,
+        done: 0,
+        failed: 0,
+        errors: Vec::new(),
+        created_at: now_rfc3339_ms(),
+        started_at: None,
+        finished_at: None,
+        trigger: SyncTrigger::Watch,
+    };
+    worker::persist_task(handle.repo.as_ref(), &task, true);
+    let shared_clone = Arc::clone(shared);
+    tokio::spawn(async move {
+        worker::run_manual_task(shared_clone, handle, task).await;
+    });
+    true
+}
+
 #[async_trait]
 impl SyncService for SyncServiceImpl {
     async fn start(&self, kb_id: &str) -> AppResult<()> {
-        let _handle = locate_kb(&self.shared, kb_id)?;
+        // 幂等：已有 watcher 直接 no-op（不重复挂、不触发扫描）。
+        {
+            let state = lock_state(&self.shared);
+            if state
+                .get(kb_id)
+                .map(|runtime| runtime.watcher.is_some())
+                .unwrap_or(false)
+            {
+                return Ok(());
+            }
+        }
+        let handle = locate_kb(&self.shared, kb_id)?;
+        let fallback_interval = self
+            .shared
+            .app
+            .app_settings_get()?
+            .map(|settings| settings.watch.interval_secs)
+            .unwrap_or(60);
+        // 持锁创建：并发 start 只有一个会挂上 watcher。
         let mut state = lock_state(&self.shared);
-        state.entry(kb_id.to_owned()).or_default().watched = true;
+        let runtime = state.entry(kb_id.to_owned()).or_default();
+        if runtime.watcher.is_some() {
+            return Ok(());
+        }
+        let abort = watcher::spawn_watcher(
+            Arc::clone(&self.shared),
+            kb_id.to_owned(),
+            handle,
+            fallback_interval,
+        )?;
+        runtime.watcher = Some(abort);
+        runtime.watched = true;
         Ok(())
     }
 
     async fn stop(&self, kb_id: &str) -> AppResult<()> {
+        // 幂等；已入队/运行中的任务继续到完成（不取消），只停 watcher。
         let mut state = lock_state(&self.shared);
-        let runtime = state.entry(kb_id.to_owned()).or_default();
-        runtime.watched = false;
+        if let Some(runtime) = state.get_mut(kb_id) {
+            if let Some(abort) = runtime.watcher.take() {
+                abort.abort();
+            }
+            runtime.watched = false;
+        }
         Ok(())
     }
 
@@ -285,6 +385,26 @@ impl SyncService for SyncServiceImpl {
         if settings.watch.interval_secs != secs {
             settings.watch.interval_secs = secs;
             self.shared.app.app_settings_put(&settings)?;
+        }
+        // 重排 watcher：在跑 → abort 旧任务并按新设置重挂（首个 tick 从新间隔起算）。
+        let restart = {
+            let mut state = lock_state(&self.shared);
+            match state
+                .get_mut(kb_id)
+                .and_then(|runtime| runtime.watcher.take())
+            {
+                Some(abort) => {
+                    abort.abort();
+                    if let Some(runtime) = state.get_mut(kb_id) {
+                        runtime.watched = false;
+                    }
+                    true
+                }
+                None => false,
+            }
+        };
+        if restart {
+            self.start(kb_id).await?;
         }
         Ok(())
     }

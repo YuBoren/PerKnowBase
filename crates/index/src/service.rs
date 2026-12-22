@@ -7,20 +7,28 @@
 //! - `search_vector`：Qdrant REST `points/search`。
 //! - `delete` / `update_path`：两路同步（Qdrant 不存在时为 no-op）。
 
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use perknow_contracts::{
     AppError, AppResult, Bm25Query, ErrorCode, IndexHealth, IndexItem, PathUpdate, Retriever,
-    ScoredChunk, VectorCfg, VectorQuery,
+    ScoredChunk, SearchFilters, VectorCfg, VectorQuery,
 };
 
 use crate::bm25::TantivyIndex;
-use crate::model::{Bm25Hit, VectorHit};
+use crate::model::{validate_kb_id, Bm25Hit, VectorHit};
 use crate::ports::IndexService;
 use crate::proc::QdrantProcess;
 use crate::qdrant;
+
+/// 快照目录内的 Qdrant collection 快照文件名（`data-model.md` §6 的 `kb/index/qdrant.snapshot`）。
+const QDRANT_SNAPSHOT_FILE: &str = "qdrant.snapshot";
+/// 下载过程中的临时文件名（校验通过后再原子改名）。
+const QDRANT_SNAPSHOT_PART: &str = "qdrant.snapshot.part";
+/// 快照目录内的 Tantivy 子目录名（`data-model.md` §6 的 `kb/index/tantivy/`）。
+const TANTIVY_SNAPSHOT_DIR: &str = "tantivy";
 
 /// 富 BM25 命中端口：给 `perknow-search` 用，多带 `rel_path`/`file_type`/`source_location`。
 ///
@@ -29,12 +37,34 @@ use crate::qdrant;
 pub trait Bm25Searcher: Send + Sync {
     /// 按查询串检索，返回按分数降序的命中（含路径与定位符）。
     fn search_bm25_hits(&self, kb_id: &str, query: &str, limit: u32) -> AppResult<Vec<Bm25Hit>>;
+    /// 带过滤条件的检索（W4-B2）：`file_types`/`rel_path_prefix` 下推到 Tantivy；
+    /// 默认实现忽略过滤，供测试替身使用。
+    fn search_bm25_hits_filtered(
+        &self,
+        kb_id: &str,
+        query: &str,
+        limit: u32,
+        _filters: Option<&SearchFilters>,
+    ) -> AppResult<Vec<Bm25Hit>> {
+        self.search_bm25_hits(kb_id, query, limit)
+    }
 }
 
 /// 富向量命中端口：与 `Bm25Searcher` 对称，供 RRF 融合时复用路径/定位符。
 pub trait VectorSearcher: Send + Sync {
-    /// 向量检索；返回带 payload 元信息的命中（按分数降序）。
+    /// 文本向量检索（`content` 命名向量）；返回带 payload 元信息的命中（按分数降序）。
     fn search_vector_hits(&self, kb_id: &str, q: &VectorQuery) -> AppResult<Vec<VectorHit>>;
+    /// 图片向量检索（`image` 命名向量，W4-B2 以文搜图）；默认返回 `INDEX_UNAVAILABLE`。
+    fn search_image_vector_hits(
+        &self,
+        _kb_id: &str,
+        _q: &VectorQuery,
+    ) -> AppResult<Vec<VectorHit>> {
+        Err(AppError::new(
+            ErrorCode::IndexUnavailable,
+            "image vector search is not supported by this index",
+        ))
+    }
 }
 
 /// 索引门面：Tantivy（必需）+ Qdrant（可选）。
@@ -116,6 +146,81 @@ impl IndexStore {
         qdrant::ensure_collection(port, &fresh)
     }
 
+    /// 快照主体（同步执行）：Tantivy 复制 + Qdrant collection 快照下载与校验。
+    fn snapshot_to(
+        &self,
+        kb_id: &str,
+        tantivy_out: &Path,
+        qdrant_out: &Path,
+        qdrant_part: &Path,
+    ) -> AppResult<()> {
+        self.tantivy.snapshot_to(kb_id, tantivy_out)?;
+        let Some(process) = self.qdrant.as_ref() else {
+            return Ok(());
+        };
+        let port = process.ensure_started()?;
+        let collection = qdrant::collection_name(kb_id);
+        let Some(info) = qdrant::create_collection_snapshot(port, &collection)? else {
+            // collection 尚不存在（无向量数据）：沿用 BM25-only 语义，仅导出 Tantivy。
+            return Ok(());
+        };
+        let downloaded = (|| -> AppResult<()> {
+            let written =
+                qdrant::download_collection_snapshot(port, &collection, &info.name, qdrant_part)?;
+            if let Some(expected_size) = info.size {
+                if written != expected_size {
+                    return Err(AppError::new(
+                        ErrorCode::IndexUnavailable,
+                        "qdrant snapshot download is incomplete (size mismatch)",
+                    ));
+                }
+            }
+            if let Some(expected) = info.checksum.as_deref() {
+                let actual = perknow_core::sha256_file(qdrant_part)
+                    .map_err(|error| perknow_core::io_error("hash qdrant snapshot", &error))?;
+                if !actual.eq_ignore_ascii_case(expected) {
+                    return Err(AppError::new(
+                        ErrorCode::IndexUnavailable,
+                        "qdrant snapshot checksum mismatch",
+                    ));
+                }
+            }
+            fs::rename(qdrant_part, qdrant_out)
+                .map_err(|error| perknow_core::io_error("finalise qdrant snapshot", &error))?;
+            Ok(())
+        })();
+        // 服务端临时快照无论下载成功与否都清理，避免占满 snapshots 目录。
+        qdrant::delete_collection_snapshot(port, &collection, &info.name);
+        let _ = fs::remove_file(qdrant_part);
+        downloaded
+    }
+
+    /// 恢复主体（同步执行）：Qdrant 覆盖恢复 + payload kb_id 对齐，最后交换 Tantivy 目录。
+    fn restore_into(
+        &self,
+        kb_id: &str,
+        qdrant_src: &Path,
+        has_qdrant: bool,
+        staged: &Path,
+    ) -> AppResult<()> {
+        if let Some(process) = self.qdrant.as_ref() {
+            let port = process.ensure_started()?;
+            let collection = qdrant::collection_name(kb_id);
+            // 覆盖恢复前先删除目标 collection（包括「快照无向量」时清理旧残留）。
+            qdrant::delete_collection(port, &collection)?;
+            if has_qdrant {
+                qdrant::upload_collection_snapshot(port, &collection, qdrant_src)?;
+                qdrant::set_payload_kb_id(port, &collection, kb_id)?;
+            }
+        } else if has_qdrant {
+            return Err(AppError::new(
+                ErrorCode::IndexUnavailable,
+                "snapshot contains qdrant vectors but the vector channel is not enabled",
+            ));
+        }
+        self.tantivy.commit_restore(kb_id, staged)
+    }
+
     /// 取端口；未启用 → `INDEX_UNAVAILABLE`。
     fn require_qdrant(&self) -> AppResult<(u16, &QdrantProcess)> {
         match self.qdrant.as_ref() {
@@ -132,12 +237,27 @@ impl Bm25Searcher for IndexStore {
     fn search_bm25_hits(&self, kb_id: &str, query: &str, limit: u32) -> AppResult<Vec<Bm25Hit>> {
         self.tantivy.search(kb_id, query, limit)
     }
+
+    fn search_bm25_hits_filtered(
+        &self,
+        kb_id: &str,
+        query: &str,
+        limit: u32,
+        filters: Option<&SearchFilters>,
+    ) -> AppResult<Vec<Bm25Hit>> {
+        self.tantivy.search_filtered(kb_id, query, limit, filters)
+    }
 }
 
 impl VectorSearcher for IndexStore {
     fn search_vector_hits(&self, kb_id: &str, q: &VectorQuery) -> AppResult<Vec<VectorHit>> {
         let (port, _) = self.require_qdrant()?;
         qdrant::search(port, &qdrant::collection_name(kb_id), q)
+    }
+
+    fn search_image_vector_hits(&self, kb_id: &str, q: &VectorQuery) -> AppResult<Vec<VectorHit>> {
+        let (port, _) = self.require_qdrant()?;
+        qdrant::search_image(port, &qdrant::collection_name(kb_id), q)
     }
 }
 
@@ -204,7 +324,9 @@ impl IndexService for IndexStore {
     }
 
     async fn search_bm25(&self, kb_id: &str, q: &Bm25Query) -> AppResult<Vec<ScoredChunk>> {
-        let hits = self.tantivy.search(kb_id, &q.query, q.top_k)?;
+        let hits = self
+            .tantivy
+            .search_filtered(kb_id, &q.query, q.top_k, q.filters.as_ref())?;
         Ok(hits
             .into_iter()
             .map(|hit| ScoredChunk {
@@ -215,12 +337,81 @@ impl IndexService for IndexStore {
             .collect())
     }
 
-    async fn snapshot(&self, _kb_id: &str, _out: &Path) -> AppResult<()> {
-        Err(perknow_core::not_implemented("index snapshot (W4)"))
+    async fn snapshot(&self, kb_id: &str, out: &Path) -> AppResult<()> {
+        validate_kb_id(kb_id)?;
+        // 快照目录约定：调用方传一个不存在或空的目录；提前拒绝非空目录，避免覆盖/混入旧文件。
+        if out.exists() {
+            if !out.is_dir() {
+                return Err(AppError::new(
+                    ErrorCode::PathConflict,
+                    "snapshot destination exists and is not a directory",
+                ));
+            }
+            let mut entries = fs::read_dir(out)
+                .map_err(|error| perknow_core::io_error("read snapshot destination", &error))?;
+            if entries.next().is_some() {
+                return Err(AppError::new(
+                    ErrorCode::PathConflict,
+                    "snapshot destination directory is not empty",
+                ));
+            }
+        }
+        fs::create_dir_all(out)
+            .map_err(|error| perknow_core::io_error("create snapshot directory", &error))?;
+
+        let tantivy_out = out.join(TANTIVY_SNAPSHOT_DIR);
+        let qdrant_out = out.join(QDRANT_SNAPSHOT_FILE);
+        let qdrant_part = out.join(QDRANT_SNAPSHOT_PART);
+        let result = self.snapshot_to(kb_id, &tantivy_out, &qdrant_out, &qdrant_part);
+        if result.is_err() {
+            let _ = fs::remove_dir_all(&tantivy_out);
+            let _ = fs::remove_file(&qdrant_out);
+            let _ = fs::remove_file(&qdrant_part);
+        }
+        result
     }
 
-    async fn restore(&self, _kb_id: &str, _snapshot: &Path) -> AppResult<()> {
-        Err(perknow_core::not_implemented("index restore (W4)"))
+    async fn restore(&self, kb_id: &str, snapshot: &Path) -> AppResult<()> {
+        validate_kb_id(kb_id)?;
+        if !snapshot.is_dir() {
+            return Err(AppError::new(
+                ErrorCode::PathNotFound,
+                "index snapshot directory does not exist",
+            ));
+        }
+        let tantivy_src = snapshot.join(TANTIVY_SNAPSHOT_DIR);
+        if !tantivy_src.is_dir() || !tantivy_src.join("meta.json").is_file() {
+            return Err(AppError::new(
+                ErrorCode::IndexVersionMismatch,
+                "index snapshot is missing its tantivy index; rebuild required",
+            ));
+        }
+        let qdrant_src = snapshot.join(QDRANT_SNAPSHOT_FILE);
+        let has_qdrant = qdrant_src.exists();
+        if has_qdrant {
+            let metadata = fs::metadata(&qdrant_src)
+                .map_err(|error| perknow_core::io_error("read qdrant snapshot metadata", &error))?;
+            if !metadata.is_file() || metadata.len() == 0 {
+                return Err(AppError::new(
+                    ErrorCode::IndexVersionMismatch,
+                    "qdrant snapshot file is missing or empty; rebuild required",
+                ));
+            }
+            if self.qdrant.is_none() {
+                return Err(AppError::new(
+                    ErrorCode::IndexUnavailable,
+                    "snapshot contains qdrant vectors but the vector channel is not enabled",
+                ));
+            }
+        }
+
+        // 先校验并暂存 Tantivy（含导入 rekey 的 kb_id 改写），Qdrant 成功后再交换目录。
+        let staged = self.tantivy.stage_restore(kb_id, &tantivy_src)?;
+        let result = self.restore_into(kb_id, &qdrant_src, has_qdrant, &staged);
+        if result.is_err() {
+            self.tantivy.discard_staged(&staged);
+        }
+        result
     }
 
     async fn health(&self) -> AppResult<IndexHealth> {

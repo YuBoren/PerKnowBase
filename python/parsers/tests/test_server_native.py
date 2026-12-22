@@ -122,18 +122,20 @@ class NativeParseTest(unittest.TestCase):
             self.assertEqual(responses[1]["error"]["code"], -32012)
             self.assertEqual(responses[1]["error"]["data"]["app_code"], "PATH_NOT_FOUND")
 
-    def test_deferred_format_is_unsupported(self):
+    def test_invalid_pdf_is_parse_failed(self):
+        """W4-C1：pdf 已不是“不支持”，坏 PDF 映射为 PARSE_FAILED（-32010）而不是 PARSE_UNSUPPORTED。"""
         with temp_dir() as tmp:
             source = Path(tmp) / "a.pdf"
-            source.write_bytes(b"%PDF-1.4")
+            source.write_bytes(b"%PDF-1.4\nnot a real pdf body")
             _, responses = run_native(
                 [
                     request("initialize", {"protocol_version": "1.0"}),
                     parse_request(source, rel_path="a.pdf", fmt="pdf", cache_dir=Path(tmp) / "c"),
                 ]
             )
-            self.assertEqual(responses[1]["error"]["code"], -32011)
-            self.assertEqual(responses[1]["error"]["data"]["app_code"], "PARSE_UNSUPPORTED")
+            self.assertEqual(responses[1]["error"]["code"], -32010)
+            self.assertEqual(responses[1]["error"]["data"]["app_code"], "PARSE_FAILED")
+            self.assertEqual(responses[1]["error"]["data"]["reason"], "invalid_pdf")
 
     def test_invalid_notebook_is_parse_failed(self):
         with temp_dir() as tmp:

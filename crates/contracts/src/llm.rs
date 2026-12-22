@@ -13,7 +13,7 @@ use crate::error::AppError;
 #[cfg_attr(feature = "ts", ts(export))]
 pub enum LlmProvider {
     /// OpenAI 兼容接口。
-    OpenAiCompat,
+    OpenaiCompat,
     /// Ollama 本地服务。
     Ollama,
     /// llama.cpp server。
@@ -34,6 +34,7 @@ pub struct LlmCfg {
     /// 模型名。
     pub model: String,
     /// 单次超时毫秒（默认 60000）。
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub timeout_ms: u64,
     /// 输出上限；`null` 表示用服务端默认。
     pub max_tokens: Option<u32>,
@@ -82,6 +83,7 @@ pub struct LlmRequest {
     /// 是否流式（本期恒 `false`）。
     pub stream: bool,
     /// 超时毫秒。
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub timeout_ms: u64,
 }
 
@@ -128,6 +130,7 @@ pub struct LlmResponse {
     /// 结束原因。
     pub finish_reason: FinishReason,
     /// 耗时毫秒。
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub elapsed_ms: u64,
 }
 
@@ -141,6 +144,7 @@ pub struct LlmProbeResult {
     /// 实际模型名。
     pub model: Option<String>,
     /// 往返毫秒。
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub latency_ms: u64,
     /// 失败原因（已脱敏，不含密钥）。
     pub error: Option<AppError>,

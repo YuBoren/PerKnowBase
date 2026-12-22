@@ -7,6 +7,7 @@ use perknow_contracts::{
     MergeRequest, OperationHandle,
 };
 use perknow_kb::KnowledgeBaseService;
+use perknow_sync::SyncService;
 use tauri::State;
 
 use crate::dto::kb::{KbDeletePayload, KbIdPayload, KbOpIdPayload};
@@ -27,28 +28,49 @@ pub async fn kb_create(
     services.kb.create(payload).await
 }
 
-/// 打开已注册库。
+/// 打开已注册库（成功后 best-effort 挂被动监听；watcher 失败不影响打开）。
 #[tauri::command]
 pub async fn kb_open(
     payload: KbIdPayload,
     services: State<'_, Services>,
 ) -> Result<KnowledgeBase, AppError> {
-    services.kb.open(&payload.kb_id).await
+    let kb = services.kb.open(&payload.kb_id).await?;
+    if let Err(error) = services.sync.start(&kb.kb_id).await {
+        tracing::warn!(
+            code = error.code.as_str(),
+            "sync watcher did not start after kb_open"
+        );
+    }
+    Ok(kb)
 }
 
-/// 关闭当前库（未打开时幂等）。
+/// 关闭当前库（未打开时幂等；先停被动监听，已入队任务继续完成）。
 #[tauri::command]
 pub async fn kb_close(payload: KbIdPayload, services: State<'_, Services>) -> Result<(), AppError> {
+    let _ = services.sync.stop(&payload.kb_id).await;
     services.kb.close(&payload.kb_id).await
 }
 
-/// 切换当前库；失败恢复旧库。
+/// 切换当前库；失败恢复旧库。成功后停旧库 watcher、挂新库 watcher。
 #[tauri::command]
 pub async fn kb_switch(
     payload: KbIdPayload,
     services: State<'_, Services>,
 ) -> Result<KnowledgeBase, AppError> {
-    services.kb.switch(&payload.kb_id).await
+    let previous = services.kb.current().map(|kb| kb.kb_id);
+    let kb = services.kb.switch(&payload.kb_id).await?;
+    if let Some(previous) = previous {
+        if previous != kb.kb_id {
+            let _ = services.sync.stop(&previous).await;
+        }
+    }
+    if let Err(error) = services.sync.start(&kb.kb_id).await {
+        tracing::warn!(
+            code = error.code.as_str(),
+            "sync watcher did not start after kb_switch"
+        );
+    }
+    Ok(kb)
 }
 
 /// 导出当前打开的知识库（ZIP + manifest + 校验和）。
@@ -78,6 +100,15 @@ pub async fn kb_merge(
     services.kb.merge(payload).await
 }
 
+/// 按当前设置重建索引（命令只带 kb_id；服务端据设置差异生成 RebuildPlan）。
+#[tauri::command]
+pub async fn kb_rebuild(
+    payload: KbIdPayload,
+    services: State<'_, Services>,
+) -> Result<OperationHandle, AppError> {
+    services.kb.rebuild_for_kb(&payload.kb_id).await
+}
+
 /// 取消长任务（幂等；未知/已完成返回 Ok）。
 #[tauri::command]
 pub async fn kb_cancel_op(
@@ -87,14 +118,25 @@ pub async fn kb_cancel_op(
     services.kb.cancel(&payload.op_id).await
 }
 
-/// 删除知识库（W1：删副本 + 注册表；`keep_export=true` 在 W2）。
+/// 删除知识库（先停该库 watcher；删除失败且库仍打开时恢复 watcher）。
 #[tauri::command]
 pub async fn kb_delete(
     payload: KbDeletePayload,
     services: State<'_, Services>,
 ) -> Result<OperationHandle, AppError> {
-    services
+    let _ = services.sync.stop(&payload.kb_id).await;
+    let result = services
         .kb
         .delete(&payload.kb_id, payload.keep_export)
-        .await
+        .await;
+    if result.is_err()
+        && services
+            .kb
+            .current()
+            .map(|kb| kb.kb_id == payload.kb_id)
+            .unwrap_or(false)
+    {
+        let _ = services.sync.start(&payload.kb_id).await;
+    }
+    result
 }

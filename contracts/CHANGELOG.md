@@ -3,6 +3,14 @@
 > 记录 `contract_version` 变化；每次变更只在顶部新增一条（版本、日期、级别、影响面、DEC），不在此重述字段。
 > 版本号须与 `README.md` 顶部、`crates/contracts/src/version.rs`、生成的 `lib/tauri-api/version.ts` 一致。
 
+## [0.1.6] - 2026-12-21 - MINOR（W4 增量：图片向量化、过滤全链路、索引快照与 TS 数值修正）
+
+- `interface-contracts.md` §3.5：`Embedder` 新增 `embed_image_query(text)`、`supports_images()`、`image_model_id()`；`embed_chunks`/`embed_query` 语义限定为文本通道，`embed_image_chunks` 由多语种 CLIP 视觉塔支持（DEC-20261221-53）。
+- `data-model.md` §2.16/§3.2：`ImageRef` 增 `chunk_id`/`content_hash`；`IndexItem.chunk_type=image` 时 `vector` 为 512 维图片向量并写入 Qdrant 命名向量 `image`；`VectorSearcher` 新增 `search_image_vector_hits`（DEC-20261221-53）。
+- `data-model.md` §6：`kb/index/**` 由 `IndexService::snapshot/restore` 产出/恢复（`tantivy/` + 可选 `qdrant.snapshot`，导入到新 kb_id 时索引层 rekey）（DEC-20261221-52）。
+- `SearchFilters`（`file_types`/`chunk_types`/`rel_path_prefix`/`mtime_after`）全链路生效：Tantivy/Qdrant 下推 + 元数据库补过滤（DEC-20261221-53）；字段定义不变。
+- 生成物：`LlmCfg`/`LlmRequest`/`LlmResponse`/`LlmSettings`/`LlmProbeResult` 等 `u64` 字段的 TS 类型改为 `number`（避免前端传 BigInt 导致 `INTERNAL`，DEC-20261220-50 后续修复 `c9afb6f`）。
+- 无新增命令/事件/DTO 删除；命令数不变（40）；`contract_version` 0.1.5 → 0.1.6，TS 重新生成 `version.ts`（B 已同步 `ImageRef.ts`）。
 ## [0.1.5] - 2026-12-20 - MINOR（W3 增量：LLM 密钥只读端口）
 
 - `interface-contracts.md` §3.2：新增 Rust-only 端口 `SecretProvider`（`get_llm_secret` / `has_llm_secret`），由 `perknow-settings` 实现并经外壳注入 `LlmGateway`；不是 Tauri 命令。

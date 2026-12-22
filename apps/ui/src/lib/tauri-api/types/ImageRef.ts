@@ -13,10 +13,18 @@ kb_id: string,
  */
 file_id: string, 
 /**
- * 相对路径。
+ * 图片块 id（`EmbeddedChunk.record.chunk_id` / Qdrant point id）。
+ */
+chunk_id: string, 
+/**
+ * 相对路径（独立图片即文件 `rel_path`）。
  */
 rel_path: string, 
 /**
  * 绝对路径。
  */
-abs_path: string, };
+abs_path: string, 
+/**
+ * 块内容哈希（写入 `EmbeddingRecord.content_hash`）。
+ */
+content_hash: string, };

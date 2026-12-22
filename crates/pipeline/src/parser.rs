@@ -2,7 +2,7 @@
 //!
 //! 流程（`interface-contracts.md` §3.5）：
 //!
-//! 1. 校验类型（W1 只支持 native 直读的 txt/md/json/code/ipynb）；
+//! 1. 校验类型（W4-C1 起 native sidecar 支持除 other 外的全部 FileKind：txt/md/pdf/docx/html/csv/xlsx/json/ipynb/code/image）；
 //! 2. 算 `content_hash`，命中缓存直接返回（不启动 sidecar）；
 //! 3. 未命中原样委托 sidecar `parse_file`（缓存由 sidecar 写，§6.4.7）；
 //! 4. 校验返回的 `file_id/rel_path` 与请求一致（防止串档）。
@@ -162,7 +162,7 @@ impl DocumentParser for SidecarParser {
         if !supports_native(file.kind) {
             return Err(AppError::new(
                 ErrorCode::ParseUnsupported,
-                "format needs the MinerU sidecar (W4)",
+                "file type is not supported by the native parser",
             ));
         }
 

@@ -2,16 +2,23 @@
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
-# Phase-0 只建协议骨架：**不声明任何第三方运行时依赖**（BAN-20 要求先 DEC 再登记 LICENSES/）。
-# Phase-1 接入 MinerU 时，按 decisions.md → LICENSES/THIRD-PARTY.md → 本文件 的顺序追加。
+# 第三方运行时依赖：先 decisions.md（DEC-20261221-56）→ LICENSES/THIRD-PARTY.md §1b → 本文件。
+# W4-C1 multi-format native parsing (PDF/docx/xlsx); only inside the isolated Python sidecar.
 [project]
 name = "perknow-parsers"
-version = "0.0.0"
-description = "PerKnowBase 解析 sidecar（Phase-0：NDJSON JSON-RPC 协议骨架）"
+version = "0.1.6"
+description = "PerKnowBase 解析 sidecar：NDJSON JSON-RPC + native 多格式解析（txt/md/json/code/ipynb/pdf/docx/html/csv/xlsx/image）"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT OR Apache-2.0" }
-dependencies = []
+dependencies = [
+    "pypdf==7.4.2",
+    "python-docx==1.2.0",
+    "openpyxl==3.1.5",
+    "lxml==5.3.0",
+    "typing_extensions==4.16.0",
+    "et-xmlfile==2.0.0",
+]
 
 [project.scripts]
 perknow-parsers = "perknow_parsers.__main__:main"

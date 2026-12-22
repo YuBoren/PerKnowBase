@@ -152,6 +152,7 @@ pub fn run() {
             commands::kb::kb_export,
             commands::kb::kb_import,
             commands::kb::kb_merge,
+            commands::kb::kb_rebuild,
             commands::kb::kb_cancel_op,
             commands::llm::llm_probe,
             commands::search::search_minimal,

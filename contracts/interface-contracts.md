@@ -1,6 +1,6 @@
 # 接口契约（interface-contracts）
 
-> 版本：`contract_version = 0.1.5`　|　状态：**已冻结（2026-12-20，W3 增量）**　|　owner：A（sidecar 段 C，检索/索引段 B）
+> 版本：`contract_version = 0.1.6`　|　状态：**已冻结（2026-12-21，W4 增量）**　|　owner：A（sidecar 段 C，检索/索引段 B）
 > 本文件规定：模块间 Rust 接口、前端↔后端命令与事件、Rust↔Python sidecar 协议、错误码与关键时序。
 > 字段级定义在 `data-model.md`；分层与禁令在 `architecture-boundaries.md`。**本文件与 `data-model.md` 冲突时，以 `data-model.md` 的字段定义为准，并立即提 PR 修正本文件。**
 
@@ -274,14 +274,20 @@ pub trait Embedder: Send + Sync {
     /// 批量嵌入块：输出与输入**等长、同序**；`EmbeddedChunk { record, vector }` 同时给出记录与裸向量（`IndexItem.vector` 需要）。
     /// 不写库；模型未就绪 → `MODEL_NOT_READY`，推理失败 → `EMBED_FAILED`。
     async fn embed_chunks(&self, chunks: &[DocumentChunk]) -> Result<Vec<EmbeddedChunk>>;
-    /// 批量嵌入图片：输出与输入**等长、同序**；错误语义同 `embed_chunks`（W4 起由视觉塔支持）。
+    /// 批量嵌入图片：输出与输入**等长、同序**；错误语义同 `embed_chunks`（W4-B2 由多语种 CLIP 视觉塔支持）。
     async fn embed_image_chunks(&self, images: &[ImageRef]) -> Result<Vec<EmbeddedChunk>>;
-    /// 查询文本向量（检索侧使用）；与 `embed_chunks` 使用同一模型与维度。
+    /// 查询文本向量（文本块检索侧使用）；与 `embed_chunks` 使用同一模型与维度。
     async fn embed_query(&self, text: &str) -> Result<Vec<f32>>;
+    /// 图片检索的查询文本向量（W4-B2：多语种 CLIP 文本塔，512 维，与 `embed_image_chunks` 同一空间）。
+    async fn embed_image_query(&self, text: &str) -> Result<Vec<f32>>;
     /// 当前模型维度（常量，不随请求变化）。
     fn dim(&self) -> u32;
     /// 当前模型标识（常量，与 `EmbeddingRecord.model_id` 一致）。
     fn model_id(&self) -> &str;
+    /// 是否支持图片向量化/以文搜图（仅装配视觉塔的嵌入器返回 true；未装配时检索只走文本向量）。
+    fn supports_images(&self) -> bool;
+    /// 图片嵌入模型标识（未装配视觉塔时回退 `model_id`）。
+    fn image_model_id(&self) -> &str;
 }
 ```
 
@@ -339,7 +345,7 @@ pub trait IndexService: Send + Sync {
 ```
 
 - 双写顺序：先 Qdrant upsert，再 Tantivy commit；任一失败标记 `index_status=stale` 并返回 `INDEX_UNAVAILABLE`（可重试），**不得**只写一半后报告成功。
-- **W2 装配边界**：配置了 Qdrant（`IndexStore::with_qdrant_if_installed`）时 `ensure_collection` 建/校验 collection，`upsert` 对全带向量批双写、全空向量批只写 Tantivy；未安装 Qdrant 的装配自动退回 BM25-only。`snapshot`/`restore` 仍属 W4（DEC-20261219-39）。
+- **装配边界**：配置了 Qdrant（`IndexStore::with_qdrant_if_installed`）时 `ensure_collection` 建/校验 collection（W4-B2 起为命名向量 `content` + `image`），`upsert` 对全带向量批双写、全空向量批只写 Tantivy；未安装 Qdrant 的装配自动退回 BM25-only。W4-B1 已实现 `snapshot`/`restore`（DEC-20261221-52），快照目录布局与 `data-model.md` §6 的 `kb/index/**` 对齐。
 - `search_vector`/`search_bm25` 只返回 `ScoredChunk{chunk_id, score, retriever}`，**不返回预览文本**；预览由 `MetadataRepo.chunk_get` 补齐（避免两套文本源）。
 
 ### 3.8 检索与 AI（B）

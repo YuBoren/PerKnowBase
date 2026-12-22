@@ -120,7 +120,7 @@ fn read_request(stream: &mut TcpStream) -> Option<String> {
 
 fn cfg_for(base_url: &str) -> LlmCfg {
     LlmCfg {
-        provider: LlmProvider::OpenAiCompat,
+        provider: LlmProvider::OpenaiCompat,
         base_url: base_url.to_owned(),
         model: "deepseek-chat".to_owned(),
         timeout_ms: 5_000,

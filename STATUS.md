@@ -8,16 +8,16 @@
 
 | 项 | 值 |
 |---|---|
-| 阶段 | **Phase-1 / W3：总结、测试与自动同步** |
-| 契约版本 | `0.1.5` 已冻结（2026-12-20，密钥只读端口 `SecretProvider` + `settings_set_llm_secret` 语义，DEC-20261220-49） |
+| 阶段 | **Phase-1 / W4：多格式、历史与设置** |
+| 契约版本 | `0.1.6` 已冻结（2026-12-21，W4 增量：图片向量化/过滤/索引快照）；下一增量走 `0.1.7`，流程见 `contracts/README.md` §2/§3 |
 | 分支 | `ybr`（开发分支；`master` 稳定） |
-| 当前里程碑 | W3：LLM 总结/测试模式、历史服务、自动监听与引用跳转 |
+| 当前里程碑 | W4：多格式与图片、历史 UI、设置导入导出；A 已接索引快照（W4-A1）、重建编排（W4-A2）、设置导入导出（W4-A3） |
 | 本地启动 | 普通模式用 `powershell -ExecutionPolicy Bypass -File scripts/run-desktop.ps1`；约定见 [`AGENTS.md`](AGENTS.md) §11，执行要点见 §6 |
 | 更新日期 | 2026-12-22 |
 
-W2（BM25+向量+RRF 混合检索、手动增量同步、文件系统命令、多标签/预览/跳转）已完成并收尾：0.1.3 落地 `FileNode.is_dir`、`sync_task` 持久化、`kb::ingest` 目录节点与空任务终态修复；混合检索实测 `degraded=false`（`bm25_candidates=1`、`vector_candidates=2`）。**2026-12-19 验收修复（0.1.4）**：知识依据页目录树、默认混合检索请求、知识库页手动更新/刷新反馈、内置文本查看器按命中行高亮（不依赖管理员或系统默认应用）；`fs_read_text` 新增。**2026-12-19 浏览器操作补齐（DEC-20261219-43）**：文件夹行图标（导入文件/文件夹、删除、打开位置、刷新该文件夹）、拖拽移动、顶部“刷新”合并对账/打开知识库位置/导入；文件预览增加删除/打开位置/手动更新；引入 Tauri dialog 插件（仅 `dialog:allow-open`）；Windows 系统应用打开/定位改为进程内 `ShellExecuteW`（`windows-sys`；`open` 仅非 Windows），普通模式需以 Medium 完整性启动（见 [`AGENTS.md`](AGENTS.md) §11）；窗口 `dragDropEnabled=false` 让目录树 HTML5 拖拽在管理员模式也可用；拖到文件=同级目录、拖到页面空白/边缘=根目录。
+**2026-12-21 W4-B 已交付**：B 完成 `IndexService::snapshot/restore`（Tantivy + Qdrant 组合快照，`kb/index/{tantivy,qdrant.snapshot}`，DEC-20261221-52）与图片向量化 + `SearchFilters` 全链路（多语种 CLIP 512 维 `image` 命名向量、`image` 0.25、过滤下推/过采样，DEC-20261221-53）；真实模型 + Qdrant 的以文搜图与过滤集成测试、全工作区测试通过。W3（总结/测试 + 自动同步）已完成并收尾：A 完成 `kb_merge` 初版、keyring 系统凭据库密钥与 0.1.5 `SecretProvider`；B 完成 `LlmGateway`/`llm_probe`、`HistoryService` + `history_*`、真实引用总结与真实多语种语义嵌入（`distiluse-base-multilingual-cased-v2-int8` + WordPiece + 旧库 `rebuild_vectors`），并统一 `LlmProvider` 字面值为 `openai_compat`；C 完成 `notify` watcher、`start/stop`、四类被动事件去抖/周期兜底与缓存/进度收尾（DEC-20261221-51 Accepted）；D 完成三模式检索 UI、引用跳转与 LLM 设置面板。W3-A3（导出索引快照）因 B 的 `snapshot/restore` 尚未实现，顺延 W4-A1/W4-B1。
 
-**W3-B 已完成（2026-12-19）**：B1/B3 `LlmGateway` + 真实总结（DeepSeek 实测）；B2 历史服务 + `history_list/delete/clear/get` 四命令；B4 提示词包收尾与单测；B5 真实多语种语义嵌入（`distiluse-base-multilingual-cased-v2-int8`）+ WordPiece 分词 + 旧库自动重建索引。运行前置：`scripts/fetch-embedding-model.ps1` + `ORT_DYLIB_PATH`（见 §5/§6）。
+**W3 验收修复（2026-12-21）**：修复 LLM 设置保存返回 `INTERNAL`（`LlmCfg.timeout_ms` 等大整数 TS 类型改为 `number`，前端不再发送 `BigInt`）；设置页 `INTERNAL` 附加底层 message；保存配置、保存/清除系统凭据库密钥均已实测通过。
 
 ## 2. Phase-1 里程碑
 
@@ -25,93 +25,77 @@ W2（BM25+向量+RRF 混合检索、手动增量同步、文件系统命令、�
 |---|---|---|
 | W1 | 文本 MVP（已完成） | 建库（txt/md/ipynb）、BM25 检索、UI 极简检索 |
 | W2 | 极简模式闭环（已完成） | 混合检索（BM25+向量+RRF）、手动增量同步、多标签与行号跳转 |
-| **W3** | 总结/测试 + 自动同步 | LLM 总结带引用跳转；测试模式输出提示词；监听触发四类变更 |
-| W4 | 多格式 + 图片 | PDF/docx/html/xlsx/csv/图片可解析检索；历史 UI；设置导入导出 |
-| W5 | 质量收敛 | CI/打包/Qdrant 集成；性能与并发达标；E2E 与兼容冒烟 |
+| W3 | 总结/测试 + 自动同步（已完成） | LLM 总结带引用跳转；测试模式输出提示词；监听触发四类变更 |
+| **W4** | 多格式 + 图片 | PDF/docx/html/xlsx/csv/图片可解析检索；历史 UI；设置导入导出 |
+| W5 | 质量收敛 | CI/打包/Qdrant/ORT/模型分发；性能与并发达标；E2E 与兼容冒烟 |
 | W6 | 验收交付 | 安装包、导出包、性能报告、格式矩阵、验收脚本 |
 
 > 周次与人员职责见 [`任务分工建议.md`](任务分工建议.md) §四；目录与 crate 见 [`docs/project-structure.md`](docs/project-structure.md)。
 
-## 3. 任务看板
+## 3. W4 任务看板
 
 ### A — 平台与知识库
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W3-A1 | `kb_merge` 初版（复制/移动 + merge journal） | 完成 | `merge.rs`：`copy`/`move`、冲突 `skip`/`overwrite`/`rename`、`merge_op`+`merge_journal` 写入目标库、失败/取消逆序回滚；`kb_merge` 命令已注册；测试 3 个（重命名冲突、move 删源、失败回滚）；DEC-20261220-48 |
-| W3-A2 | `set_llm_secret` + 密钥存储后端 | 完成 | `keyring` 3.6 系统凭据库（DEC-20261220-47）+ `MemorySecretStore` 测试注入；空串清除、只回写 `has_key`、不落 JSON/日志/事件；`settings_set_llm_secret` 已注册；`SecretProvider` 只读端口（DEC-20261220-49） |
-| W3-A3 | 导出接入索引快照（B 提供 snapshot 后） | 阻塞 | 等 B 实现 `IndexService::snapshot/restore`（`crates/index/src/service.rs` 仍是 `not_implemented("index snapshot (W4)")` 占位）；B 交付后 A 在 `archive.rs` 打包 `kb/index/**` 并恢复索引 |
+| W4-A1 | 导出/导入索引快照（承接 W3-A3） | 完成 | 导出调 `IndexService::snapshot` → 打包 `kb/index/**` + `manifest.index.tantivy=true`（快照失败降级为不含索引并带 `index_warning`）；导入 `restore(new_kb_id)` 成功则不重建，失败/无快照先标 `stale` 再整库重建；单测 `export_import_restores_index_snapshot`；DEC-20261221-54 |
+| W4-A2 | `kb_merge` / `kb_rebuild` 编排完善 | 完成 | `kb_rebuild {kb_id}` 注册 + `rebuild_for_kb` 生成 `RebuildPlan` + `rebuild.rs` 整库重建（ClearCache→删旧索引项→reset→ingest→Verify，写/清 `rebuild_state`，对齐 `settings_snapshot`）；merge 补 `skip`/`overwrite` 与取消测试；DEC-20261221-55 |
+| W4-A3 | 设置导入导出（不含密钥） | 完成 | `settings_export/import` 服务与命令（W1 起已有）：导出脱敏不含密钥、导入拒绝未知字段且 `has_key` 以现有状态为准、坏 JSON → `SETTINGS_INVALID`；补测 `export_import_roundtrip_never_carries_secret`；设置面板交互由 D（W4-D2）接入 |
 
 ### B — 检索与 AI
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W3-B1 | `LlmGateway` 真实调用 + `llm_probe` | 完成 | 配置可用时完成补全/探活；超时/重试/错误码按契约；DEC-20261219-47；0.1.5 起经外壳适配 `SecretProvider` 从系统凭据库实时取密钥、配置读 `AppSettings.llm`（DEC-20261220-50） |
-| W3-B2 | `HistoryService` 实现 + `history_*` 命令 | 完成 | 历史落库/分页/删除/clear/get/裁剪可用；快照 `alive` 读取时按块表复算；检索经 `HistoryRecorder` 端口写历史（DEC-20261219-49） |
-| W3-B3 | `search_summary` 接真实 LLM 与引用校验 | 完成 | 有配置时真实 DeepSeek 输出总结 + `[n]` 引用（`citations`/`usage`/`model`）；越界/失败降级；无配置保持契约降级 |
-| W3-B4 | `search_test` 提示词包收尾 | 完成 | 预算截断（字符边界安全）、`truncated`、`hit_refs` 对齐、模式校验通过；单测覆盖见 `crates/search/src/prompt.rs` |
-| W3-B5 | 接入真实多语种语义嵌入模型并重建索引 | 完成 | `distiluse-base-multilingual-cased-v2-int8`（768 维，Apache-2.0，135 MB 不入库）+ 纯 Rust WordPiece；生产装配不回退 Hashing；已删 `expand` 小词表；`rebuild_vectors` 自动重建旧库；DEC-20261219-48 |
+| W4-B1 | `IndexService::snapshot/restore`（Tantivy+Qdrant 组合快照） | 完成 | `out/{tantivy,qdrant.snapshot}`；流式下载/上传 + sha256/tar 校验；损坏/版本 → `INDEX_VERSION_MISMATCH`、缺快照 → `PATH_NOT_FOUND`；导入 rekey；测试见 `crates/index/tests/snapshot_it.rs`（DEC-20261221-52）；A 可接 W4-A1 |
+| W4-B2 | 图片向量索引与过滤条件 | 完成 | 多语种 CLIP（文本塔 + ViT-B/32 视觉塔，512 维 `image` 命名向量）+ `ImageRef`/`Embedder` 图片方法；`SearchFilters` 下推（Tantivy/Qdrant）+ `chunk_types`/`mtime_after` 融合前过采样过滤；测试见 `crates/pipeline/tests/image_embed.rs`、`crates/index/tests/filter_image_it.rs`、`crates/search/tests/w4_filter_image_it.rs`（DEC-20261221-53）；图片文件建库解析由 C 的 W4-C1 接入（DEC-20261221-56） |
 
 ### C — 数据管线与同步
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W3-C1 | `notify` 监听器 + `SyncService::start/stop` | 未开始 | 自动发现变更并去抖；引入前写 DEC + 许可 |
-| W3-C2 | 自动同步四类事件（create/modify/delete/move） | 未开始 | 被动事件走同一增量执行器；幂等/缓存复用/失败恢复 |
-| W3-C3 | 解析缓存与同步进度收尾 | 未开始 | 命中缓存不重解析；`sync://progress` 阶段/终态正确 |
+| W4-C1 | 多格式解析：PDF/docx/html/xlsx/csv/图片 | 完成 | `python/parsers/native_formats.py`：PDF（pypdf 7.4.2，逐页 pdf 定位/总页数/page_range/加密→PARSE_FAILED）、DOCX（python-docx 1.2.0：标题层级/段落/列表/表格 + 内嵌 png/jpg 抽到 `cache_path/assets`）、XLSX（openpyxl 3.1.5：按 sheet 拆 TABLE 块）、CSV（单 TABLE，sheet=文件名）、HTML（html.parser 抽正文，script/style 丢弃，title 仅兜底）、图片（IMAGE 块，source_location=image）；`parse_native_bytes` + 二进制 server 分支 + `cache.write_assets`；`pipeline::kinds::supports_native` 扩为除 other 外全部 kind；sync worker 按 chunk_type 分流 `embed_image_chunks`；DEC-20261221-56（pypdf/python-docx/openpyxl + lxml/typing_extensions/et-xmlfile 已登记 LICENSES §1b）；fixtures 回归 `test_integration_fixtures.py`（12 样例）+ `multiformat_fixtures.rs`（真实 sidecar+chunker+cache）；manifest parser 标签 mineru→native 并修正 docx 错误期望（椭偏仪不在 docx） |
+| W4-C2 | 本机 sidecar round-trip 长路径失败 | 完成 | 根因：`cache._atomic_write` 写 `parsed.json.tmp-<pid>` 时目录+临时名超过 Windows MAX_PATH(260) → FileNotFoundError → sidecar INTERNAL（非 Rust 传参/权限）；修复 `cache._long_path` 对 `>=240` 字符的 Windows 路径加 `\\?\` 前缀（mkdir/atomic write/read_meta/write_assets；对外 cache_path 不变）；回归 `test_write_supports_windows_long_cache_paths`；本机 `cargo test -p perknow-pipeline --test sidecar_roundtrip` 2 条现通过；DEC-20261221-57 |
 
 ### D — 前端
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W3-D1 | 总结/测试模式 UI | 完成 | tab 三态（mode/summary/prompt）；`useSearch` 按模式分发三命令；`SummaryAnswer`（answer+引用列表+降级提示）、`PromptPackageView`（复制 `rendered_prompt`）；单测覆盖 tab-store/`parseAnswerSegments` |
-| W3-D2 | 引用跳转 | 完成 | `[n]` 经 `parseAnswerSegments` 切为可点击引用，点击走 `fs_read_text` 内置查看器定位；`PATH_NOT_FOUND` 提示“原文件已变更” |
-| W3-D3 | 设置面板（LLM 配置/密钥） | 完成 | `SettingsPage` 落地 LLM 分组；配置校验（timeout>0、启用时 base_url/model 非空）；密钥只写不回显（写后 `settings_get_app` 刷新 `has_key`）；`llm_probe` 探活入口 |
+| W4-D1 | 历史 UI | 完成 | 列表/筛选（查询/模式/起止时间）/分页；展开命中快照；复现自动检索；删除/清空；`alive=false` 置灰禁跳 |
+| W4-D2 | 设置导入导出与通用/高级设置组件 | 进行中 | 设置导入导出已完成（剪贴板导出 JSON / 粘贴导入，导入后刷新 LLM 面板）；通用/高级设置组件未开始 |
+| W4-D3 | 多格式/图片结果与浏览器联调 | 进行中 | 浏览器联调已完成（前端级 typecheck/lint/vitest/build 全绿）；多格式/图片结果展示未开始 |
 
 ### 跨角色
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W3-X1 | `0.1.5` 契约增量（LLM/History/密钥相关） | 完成 | 0.1.5 已冻结：§3.2 新增 `SecretProvider` 只读端口 + `settings_set_llm_secret` 语义（DEC-20261220-49）；`version.rs`/CHANGELOG/TS `version.ts` 同步；History 相关无缺口（B 可直接用现有 trait/命令） |
-| W3-X2 | GitHub 分支保护勾选 `onnx` required check | 阻塞 | 需要仓库管理员在 GitHub 分支保护里勾选（代码侧 CI 作业已存在）；Agent 无仓库设置权限 |
+| W4-X1 | `0.1.6` 契约增量 | 完成 | 0.1.6 已冻结：`Embedder` 新方法、`ImageRef` 字段、`image` 命名向量、索引快照布局、`SearchFilters` 全链路、LLM u64 TS 数值修正；DEC-20261221-52/53 已由 A 确认；CHANGELOG/`version.rs`/`version.ts` 同步；`validate-contracts` 通过 |
+| W4-X2 | GitHub 分支保护勾选 `onnx` required check | 阻塞 | 承接 W3-X2；需仓库管理员人工确认（代码侧 CI 作业已存在） |
 
-**W3 联调顺序**：B1/B2 → B3 → D1/D2；B5 独立并行（先 DEC/许可）；C1/C2 独立并行；A2 → D3；A1/A3 在 B2/B1 稳定后接入。
-
-### W4 — 前端（进行中）
-
-| ID | 任务 | 状态 | 完成判据 / 交付物 |
-|---|---|---|---|
-| W4-D1 | 历史 UI（FR-13） | 完成 | 列表/筛选（查询/模式/起止时间）/分页；展开命中快照；复现自动检索；单条删除/清空；`alive=false` 置灰禁跳 |
-| W4-D2 | 设置导入导出组件 | 完成 | 剪贴板导出 JSON / 粘贴导入（不新增 Tauri 权限）；导入后刷新 LLM 面板；密钥不迁移提示 |
-| W4-D3 | 浏览器联调 | 完成 | 前端级验证：typecheck/lint/vitest（60 通过）/build 全绿；输出桌面端手动验证清单 |
+**W4 联调顺序**：A1（B1 已就绪）；A3 ↔ D2；C1 ↔ D3（图片文件端到端需 C 先输出 IMAGE 块）；D1 独立并行。
 
 ## 4. 后续里程碑任务提纲
 
 | 周 | A | B | C | D |
 |---|---|---|---|---|
-| W4 | 融合完善；重构编排；许可证清单 | 图片向量索引；过滤条件 | PDF/docx/html/xlsx/csv/图片解析 | 历史 UI；设置导入导出组件；浏览器联调 |
-| W5 | CI/打包；Qdrant 安装集成 | 检索性能；并发；降级 | 同步幂等；解析失败恢复 | E2E；兼容冒烟；性能指标 |
+| W5 | CI/打包；Qdrant/ORT/模型分发集成 | 检索性能；并发；降级 | 同步幂等；解析失败恢复 | E2E；兼容冒烟；性能指标 |
 | W6 | 安装包；导出包；交付文档 | 性能报告；检索验收 | 格式矩阵；同步验收 | 验收脚本；演示；缺陷收敛 |
 
 ## 5. 阻塞与待决
 
-> 已实现或已形成约定的运行事项统一见 [`AGENTS.md`](AGENTS.md) §11，执行要点摘要见 §6。
+> 已实现或已形成约定的运行事项统一见 [`AGENTS.md`](AGENTS.md) §11，执行要点摘要见 §6。本节只保留真正未解决的阻塞。
 
-- **语义模型分发（W3 运行前置）**：W3-B5 起桌面端启动必须提供真实语义模型与 ORT 动态库（不再回退 Hashing）：先运行 `scripts/fetch-embedding-model.ps1`（或设 `PKE_EMBED_MODEL_DIR`）并设 `ORT_DYLIB_PATH`；模型 135 MB 不入库，W5 打包需随安装包分发或保留脚本。CI 的 `onnx` 作业只跑占位推理，真实语义模型测试在缺少 `PKE_EMBED_MODEL_DIR` 时 `[skip]`。
-- **W3-A1/A2 已完成**：融合初版与系统凭据库密钥；`W3-A3` 等 B 的索引快照实现，`W3-X2` 等管理员勾选 required check（见 §3 状态）。
-- **W3 sync 测试修复（已完成，2026-12-21）**：`crates/sync/tests/sync_service.rs` 目录优先断言过时已改（根子节点顺序 `["notes","b.txt"]`）；并修复 `worker.rs` 并发下 Tantivy `commit` 瞬时失败的竞态——`index_write_with_retry` 对 retryable 的 `INDEX_UNAVAILABLE` 重试 3 次（50ms 退避），`cargo test --workspace` 全绿。
-- **sidecar round-trip 本机失败**：Windows 长临时路径下 `cargo test -p perknow-pipeline --test sidecar_roundtrip` 仍失败（2026-12-19 复测：`parse failed: INTERNAL: sidecar 内部异常`；sidecar 直接调用同参数可成功）；CI Linux 该集成测试为必过项。需 C 复现并判断是缩短临时路径还是调整 sidecar 参数/工作目录传递；修复前本机以 CI 结果为准。
-- **`LlmProvider` 字面值不一致（待 A 确认）**：`crates/contracts/llm.rs` 的 `LlmProvider::OpenAiCompat` 经 `serde(rename_all="snake_case")` 序列化为 `open_ai_compat`（TS 生成类型同），但 `crates/settings/secrets.rs::validate_provider` 与 `crates/llm::provider_slug` 用 `openai_compat`（契约文档 §3.2 亦写 `openai_compat`）。D3 前端已在 `apps/ui/src/features/settings/llm-provider.ts` 做映射（`open_ai_compat`→`openai_compat`）绕过；请 A 统一为同一侧（改枚举变体名或 `validate_provider`/`provider_slug`），否则 `settings_update_app`（cfg.provider）与 `settings_set_llm_secret`（密钥键）会落到不同 provider，导致密钥取不到。
+- **索引快照的真 Qdrant 用例**：`crates/index/tests/snapshot_it.rs` 的 Qdrant 快照/覆盖恢复用例需 `PKE_QDRANT_BIN`，CI 默认 `[skip]`；W5 打包/性能阶段补实跑。
+- **W4-C 交接（待 A 确认 DEC-20261221-56 / DEC-20261221-57，均 Proposed）**：W4-C1 用 sidecar native（pypdf/python-docx/openpyxl）落地 PDF/docx/html/csv/xlsx/图片解析，依赖已按 BAN-20 登记 LICENSES §1b + `python/parsers/pyproject.toml` 精确 pin；请 A 把 `contracts/data-model.md` §5.2 解析路径列措辞改为 native（并知悉 CI `python` 作业会 pip 安装这些依赖）；manifest 原 docx `text_contains` 的“椭偏仪”实际不在 docx 样例里（是 xlsx 内容），已从 manifest 移除该 needle（字节/hash 未变）。W4-C2 根因是 Windows MAX_PATH 下缓存临时文件名超长，已修并本机复测 `sidecar_roundtrip` 通过；CI Linux 仍为必过项。新依赖/许可/定位约定详见 DEC。
 
 ## 6. 交接约定
 
 **接手执行要点**（完整约定见 [`AGENTS.md`](AGENTS.md) §11）：
 
 - 普通模式启动用 `powershell -ExecutionPolicy Bypass -File scripts/run-desktop.ps1`；不要直接 `cargo run`（仓库低完整性标签使进程为 Low IL，AppData 与 `ShellExecuteW` 会被拒）。
-- 完整混合检索需确认 `<app_data>/qdrant/bin/qdrant(.exe)` 存在；缺失时自动 BM25-only 属预期降级。
-- 语义嵌入模型：首次运行前执行 `scripts/fetch-embedding-model.ps1`（默认 `<app_data>/models/distiluse-base-multilingual-cased-v2/`；或设 `PKE_EMBED_MODEL_DIR`），并提供 `ORT_DYLIB_PATH`；模型/运行库缺失会直接启动失败（不回退占位）。旧库首次检索自动重建向量索引。
-- LLM：`AppSettings.llm.enabled=true` 时用设置配置 + 系统凭据库密钥（`settings_set_llm_secret`，Rust 侧经 `SecretProvider` 注入网关）；默认 `enabled=false` 时开发兜底读环境变量 `PKE_LLM_*`（本机 `E:/dev/llm.env`，不入库）。
-- W2 导出包不含索引快照（W3-A3 阻塞等 B 快照）；新依赖按 BAN-20 先 DEC + `LICENSES/`。
+- 启动前确保文本与图片模型及 ORT：首次运行执行 `scripts/fetch-embedding-model.ps1`（下载 distiluse 文本模型到 `<app_data>/models/distiluse-base-multilingual-cased-v2/`，以及多语种 CLIP 图片模型到 `<app_data>/models/multilingual-clip-vit-b32/`；可用 `PKE_EMBED_MODEL_DIR`/`PKE_IMAGE_MODEL_DIR` 覆盖，图片模型约 602 MiB）；ORT 1.17.3 动态库由 `ORT_DYLIB_PATH`/`PERKNOW_ORT_DYLIB` 提供（`run-desktop.ps1` 会探测 `%LOCALAPPDATA%\PerKnowBase\onnxruntime.dll` 与仓库 `.tmp\ort-win`）。任一模型或运行库缺失会直接启动失败，不回退纯文本/占位。
+- 完整混合检索需确认 `<app_data>/qdrant/bin/qdrant(.exe)` 存在；缺失时自动 BM25-only 属预期降级。旧库首次检索会按语义模型自动重建向量索引（`rebuild_vectors`，首次可能较慢；旧 collection 无 `image` 命名向量时也会自动重建）。
+- LLM：设置页启用后使用 `AppSettings.llm` + 系统凭据库密钥（`settings_set_llm_secret`）；默认 `enabled=false` 可用开发兜底环境变量 `PKE_LLM_*`；无配置时总结模式降级为拼接上下文。
+- 新依赖按 BAN-20 先 DEC + `LICENSES/`（W4-C1 Python sidecar 依赖已登记 §1b）；模型与 ORT 的分发/打包归 W5。sidecar 集成测试（`sidecar_roundtrip`、`multiformat_fixtures`）需 Python 能 import `perknow_parsers` 且 W4 依赖已安装（`pip install -e python/parsers`；本机已装）。
 
 **新会话阅读顺序**：`AGENTS.md` §1 → 本文件 → `decisions.md` §3 索引 → 与任务相关的契约/代码。
 

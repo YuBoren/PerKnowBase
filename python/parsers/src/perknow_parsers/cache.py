@@ -16,6 +16,7 @@ import json
 import os
 from dataclasses import replace
 from pathlib import Path
+from typing import Sequence
 
 from . import models
 
@@ -49,10 +50,59 @@ def cache_dir(
     return Path(kb_root) / "cache" / _safe_token(file_id) / token / _safe_token(content_hash)
 
 
+def _long_path(path: Path) -> Path:
+    r"""Windows MAX_PATH（260）保护：真实文件操作改用 \\?\ 扩展长度路径。
+
+    缓存目录按契约是 `<kb_root>/cache/<file_id>/<parser_version>-<options_hash>/<content_hash>/`，
+    再加 `parsed.json.tmp-<pid>` 中段可达 260+ 字符；Python 的 pathlib 默认不带 `\\?\` 前缀，
+    会在原子写的临时文件名上抛 FileNotFoundError（W4-C2 本机 sidecar round-trip 失败根因）。
+    仅在 Windows 且路径 >= 240 字符时加前缀；返回给调用方/写进文档的 `cache_path` 仍是原始路径。
+    """
+    if os.name != "nt":
+        return path
+    text = str(path)
+    if len(text) < 240 or text.startswith("\\\\?\\"):
+        return path
+    absolute = os.path.abspath(text)
+    if absolute.startswith("\\\\"):
+        # UNC：\\server\share -> \\?\UNC\server\share
+        return Path("\\\\?\\UNC\\" + absolute.lstrip("\\"))
+    return Path("\\\\?\\" + absolute)
+
+
 def _atomic_write(path: Path, payload: str) -> None:
-    tmp = path.with_name(f"{path.name}.tmp-{os.getpid()}")
+    fs_path = _long_path(path)
+    tmp = fs_path.with_name(f"{fs_path.name}.tmp-{os.getpid()}")
     tmp.write_text(payload, encoding="utf-8", newline="\n")
-    os.replace(tmp, path)
+    os.replace(tmp, fs_path)
+
+
+def _atomic_write_bytes(path: Path, payload: bytes) -> None:
+    fs_path = _long_path(path)
+    tmp = fs_path.with_name(f"{fs_path.name}.tmp-{os.getpid()}")
+    tmp.write_bytes(payload)
+    os.replace(tmp, fs_path)
+
+
+def write_assets(directory: str | Path, assets: Sequence[tuple[str, bytes]]) -> None:
+    """把抽取图资产写到 `<cache_dir>/assets/...`（W4-C1；仅允许安全的相对路径）。
+
+    资产只写调用方给的 cache_dir（BAN-10）；Windows 长路径走 `_long_path`；每张图原子替换。
+    """
+    target = _long_path(Path(directory))
+    for rel_path, payload in assets:
+        rel_posix = rel_path.replace("\\", "/")
+        parts = [part for part in rel_posix.split("/") if part]
+        if (
+            not parts
+            or rel_posix.startswith("/")
+            or ":" in rel_posix
+            or any(part in (".", "..") for part in parts)
+        ):
+            raise ValueError(f"unsafe asset path: {rel_path!r}")
+        destination = target.joinpath(*parts)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        _atomic_write_bytes(destination, payload)
 
 
 def write(
@@ -67,7 +117,7 @@ def write(
     `parsed.json` 内 `cache_path` 置 null（§7 规则 3：缓存文件内只用相对路径）。
     """
     target = Path(directory)
-    target.mkdir(parents=True, exist_ok=True)
+    _long_path(target).mkdir(parents=True, exist_ok=True)
 
     payload = document.to_dict()
     payload["cache_path"] = None
@@ -86,7 +136,7 @@ def write(
 
 def read_meta(directory: str | Path) -> dict | None:
     """读 `meta.json`（Rust 侧命中后可用来判断 parser/version 是否一致）。"""
-    path = Path(directory) / "meta.json"
+    path = _long_path(Path(directory)) / "meta.json"
     if not path.is_file():
         return None
     try:

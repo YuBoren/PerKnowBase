@@ -41,7 +41,7 @@ tests/integration/fixtures/
 |---|---|
 | `path` | 相对本目录的 POSIX 路径 |
 | `kind` | `FileKind`（data-model §5.2 小写取值） |
-| `parser` | `native`（txt/md/json/ipynb/code/image）或 `mineru`（pdf/docx/html/csv/xlsx） |
+| `parser` | `native`（W4-C1 起全部格式由 sidecar native 解析：txt/md/json/ipynb/code/image + pdf/docx/html/csv/xlsx，DEC-20261221-56） |
 | `bytes` / `sha256` | 由 `check_fixtures.py --update` 回写；评审可据此判断样例是否被悄悄替换 |
 | `purpose` | 这个样例证明什么（一句话） |
 | `acceptance` | 关联验收编号（F-xx / FR-xx / DR-xx），与 `docs/acceptance-traceability.md` 对齐 |

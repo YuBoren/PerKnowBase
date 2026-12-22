@@ -20,8 +20,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use async_trait::async_trait;
-use perknow_contracts::{AppError, AppResult, DocumentChunk, ErrorCode, ImageRef};
-use perknow_core::internal_error;
+use perknow_contracts::{
+    AppError, AppResult, DocumentChunk, EmbeddingRecord, ErrorCode, ImageRef, VectorRef,
+};
+use perknow_core::{internal_error, now_rfc3339_ms};
 
 use crate::embedding::{embedding_record, l2_normalize, lexical_features, EmbeddedChunk};
 use crate::ports::Embedder;
@@ -54,6 +56,40 @@ pub const SEMANTIC_VOCAB_FILE: &str = "vocab.txt";
 /// 语义模型目录名（`<app_data>/models/<this>` 的默认布局）。
 pub const SEMANTIC_MODEL_DIR_NAME: &str = "distiluse-base-multilingual-cased-v2";
 
+/// W4 图片/跨语种检索模型 id（多语种 CLIP 文本塔 + CLIP ViT-B/32 视觉塔，512 维共享空间）。
+pub const IMAGE_MODEL_ID: &str = "multilingual-clip-vit-b32-int8";
+
+/// 图片向量维度（CLIP ViT-B/32 输出）。
+pub const IMAGE_MODEL_DIM: u32 = 512;
+
+/// 图片模型目录名（`<app_data>/models/<this>` 的默认布局）。
+pub const IMAGE_MODEL_DIR_NAME: &str = "multilingual-clip-vit-b32";
+
+/// 图片模型目录内的视觉塔文件。
+pub const IMAGE_VISION_MODEL_FILE: &str = "vision_model_quantized.onnx";
+/// 图片模型目录内的多语种文本塔文件（与视觉塔同一 512 维空间）。
+pub const IMAGE_TEXT_MODEL_FILE: &str = "text_model.onnx";
+/// 图片模型目录内的 WordPiece 词表（distilbert-base-multilingual-cased）。
+pub const IMAGE_VOCAB_FILE: &str = "vocab.txt";
+
+/// CLIP 视觉输入边长（`224x224`）。
+const IMAGE_SIDE: u32 = 224;
+/// 图片查询文本最大 token 数（M-CLIP distilbert 塔）。
+const IMAGE_TEXT_LIMIT: usize = 128;
+/// 图片推理批大小。
+const IMAGE_BATCH_SIZE: usize = 8;
+/// CLIP 归一化参数。
+const CLIP_MEAN: [f32; 3] = [0.481_454_7, 0.457_827_5, 0.408_210_7];
+const CLIP_STD: [f32; 3] = [0.268_629_5, 0.261_302_6, 0.275_777_1];
+
+/// 多语种 CLIP 塔：视觉塔（图片）+ 文本塔（图片检索查询），输出同一 512 维空间。
+struct ImageTower {
+    vision: Mutex<ort::session::Session>,
+    text: Mutex<ort::session::Session>,
+    tokenizer: Arc<BertWordPiece>,
+    dim: u32,
+}
+
 /// 单次推理的最大 token 数（含 `[CLS]`/`[SEP]`，与 `max_position_embeddings` 一致）。
 const SEMANTIC_MAX_TOKENS: usize = crate::wordpiece::MAX_POSITION_EMBEDDINGS;
 
@@ -80,6 +116,8 @@ struct OnnxInner {
     model_id: String,
     dim: u32,
     input: InputKind,
+    /// W4-B2：多语种 CLIP 图片塔（仅 `semantic_model_with_vision` 装配）。
+    image: Option<ImageTower>,
 }
 
 impl OnnxEmbedder {
@@ -98,16 +136,32 @@ impl OnnxEmbedder {
                 model_id: model_id.into(),
                 dim,
                 input: InputKind::LexicalFeatures,
+                image: None,
             }),
         })
     }
 
-    /// 加载 W3 多语种语义嵌入模型（`distiluse-base-multilingual-cased-v2` int8 量化）。
+    /// 加载 W3 多语种文本语义嵌入模型（`distiluse-base-multilingual-cased-v2` int8 量化）。
     ///
     /// 目录约定（见 `scripts/fetch-embedding-model.ps1`）：`model_quantized.onnx` + `vocab.txt`。
     /// 缺失/损坏 → `MODEL_NOT_READY`，由装配层直接报错（不再退回 Hashing 占位）。
     pub fn semantic_model(model_dir: impl AsRef<Path>) -> AppResult<Self> {
-        let dir = model_dir.as_ref();
+        Self::semantic_model_inner(model_dir.as_ref(), None)
+    }
+
+    /// 加载文本语义模型 + 多语种 CLIP 图片塔（W4-B2 生产装配）。
+    ///
+    /// `text_dir` 同 [`Self::semantic_model`]；`image_dir` 需要 `vision_model_quantized.onnx`、
+    /// `text_model.onnx`、`vocab.txt`（见 `scripts/fetch-embedding-model.ps1`）。
+    /// 任一文件缺失 → `MODEL_NOT_READY`（不静默降级为纯文本）。
+    pub fn semantic_model_with_vision(
+        text_dir: impl AsRef<Path>,
+        image_dir: impl AsRef<Path>,
+    ) -> AppResult<Self> {
+        Self::semantic_model_inner(text_dir.as_ref(), Some(image_dir.as_ref()))
+    }
+
+    fn semantic_model_inner(dir: &Path, image_dir: Option<&Path>) -> AppResult<Self> {
         let model_path = dir.join(SEMANTIC_MODEL_FILE);
         let vocab_path = dir.join(SEMANTIC_VOCAB_FILE);
         if !model_path.is_file() || !vocab_path.is_file() {
@@ -125,6 +179,10 @@ impl OnnxEmbedder {
                 "semantic embedding model must accept input_ids and attention_mask",
             ));
         }
+        let image = match image_dir {
+            Some(image_dir) => Some(load_image_tower(image_dir)?),
+            None => None,
+        };
         let environment = environment()?;
         Ok(Self {
             inner: Arc::new(OnnxInner {
@@ -133,6 +191,7 @@ impl OnnxEmbedder {
                 model_id: SEMANTIC_MODEL_ID.to_owned(),
                 dim: SEMANTIC_MODEL_DIM,
                 input: InputKind::WordPiece(Arc::new(tokenizer)),
+                image,
             }),
         })
     }
@@ -290,11 +349,48 @@ impl Embedder for OnnxEmbedder {
             .collect())
     }
 
-    async fn embed_image_chunks(&self, _images: &[ImageRef]) -> AppResult<Vec<EmbeddedChunk>> {
-        Err(AppError::new(
-            ErrorCode::ModelNotReady,
-            "image embedding needs the ONNX vision model (W4)",
-        ))
+    async fn embed_image_chunks(&self, images: &[ImageRef]) -> AppResult<Vec<EmbeddedChunk>> {
+        if self.inner.image.is_none() {
+            return Err(AppError::new(
+                ErrorCode::ModelNotReady,
+                "image embedding model is not loaded",
+            ));
+        }
+        if images.is_empty() {
+            return Ok(Vec::new());
+        }
+        let paths: Vec<PathBuf> = images
+            .iter()
+            .map(|image| PathBuf::from(&image.abs_path))
+            .collect();
+        let inner = Arc::clone(&self.inner);
+        let vectors = tokio::task::spawn_blocking(move || embed_image_paths(&inner, &paths))
+            .await
+            .map_err(|_| internal_error("ONNX image embedding task join failed"))??;
+        if vectors.len() != images.len() {
+            return Err(embed_failed(
+                "ONNX vision model returned a different number of embeddings",
+            ));
+        }
+        Ok(images
+            .iter()
+            .zip(vectors)
+            .map(|(image, vector)| EmbeddedChunk {
+                record: EmbeddingRecord {
+                    chunk_id: image.chunk_id.clone(),
+                    model_id: IMAGE_MODEL_ID.to_owned(),
+                    dim: IMAGE_MODEL_DIM,
+                    vector_ref: VectorRef {
+                        store: "qdrant".to_owned(),
+                        collection: format!("kb_{}", image.kb_id.replace('-', "")),
+                        point_id: image.chunk_id.clone(),
+                    },
+                    content_hash: image.content_hash.clone(),
+                    created_at: now_rfc3339_ms(),
+                },
+                vector,
+            })
+            .collect())
     }
 
     async fn embed_query(&self, text: &str) -> AppResult<Vec<f32>> {
@@ -304,6 +400,24 @@ impl Embedder for OnnxEmbedder {
             .ok_or_else(|| embed_failed("ONNX returned no embedding"))
     }
 
+    async fn embed_image_query(&self, text: &str) -> AppResult<Vec<f32>> {
+        if self.inner.image.is_none() {
+            return Err(AppError::new(
+                ErrorCode::ModelNotReady,
+                "image embedding model is not loaded",
+            ));
+        }
+        let inner = Arc::clone(&self.inner);
+        let text = text.to_owned();
+        let vectors = tokio::task::spawn_blocking(move || embed_image_texts(&inner, &[text]))
+            .await
+            .map_err(|_| internal_error("ONNX image query embedding task join failed"))??;
+        vectors
+            .into_iter()
+            .next()
+            .ok_or_else(|| embed_failed("ONNX returned no image query embedding"))
+    }
+
     fn dim(&self) -> u32 {
         self.inner.dim
     }
@@ -311,6 +425,197 @@ impl Embedder for OnnxEmbedder {
     fn model_id(&self) -> &str {
         &self.inner.model_id
     }
+
+    fn supports_images(&self) -> bool {
+        self.inner.image.is_some()
+    }
+
+    fn image_model_id(&self) -> &str {
+        if self.inner.image.is_some() {
+            IMAGE_MODEL_ID
+        } else {
+            &self.inner.model_id
+        }
+    }
+}
+
+/// 加载多语种 CLIP 图片塔（视觉塔 + 文本塔），任一文件缺失/形状不符 → `MODEL_NOT_READY`。
+fn load_image_tower(dir: &Path) -> AppResult<ImageTower> {
+    let vision_path = dir.join(IMAGE_VISION_MODEL_FILE);
+    let text_path = dir.join(IMAGE_TEXT_MODEL_FILE);
+    let vocab_path = dir.join(IMAGE_VOCAB_FILE);
+    if !vision_path.is_file() || !text_path.is_file() || !vocab_path.is_file() {
+        return Err(AppError::new(
+            ErrorCode::ModelNotReady,
+            "image embedding model files are missing (vision_model_quantized.onnx / text_model.onnx / vocab.txt)",
+        ));
+    }
+    let tokenizer = Arc::new(BertWordPiece::from_vocab_file(&vocab_path)?);
+    let vision = open_session(&vision_path)?;
+    let text = open_session(&text_path)?;
+    let vision_inputs: Vec<&str> = vision.inputs().iter().map(|input| input.name()).collect();
+    if !vision_inputs.contains(&"pixel_values") {
+        return Err(AppError::new(
+            ErrorCode::ModelNotReady,
+            "image vision model must accept pixel_values",
+        ));
+    }
+    let text_inputs: Vec<&str> = text.inputs().iter().map(|input| input.name()).collect();
+    if !text_inputs.contains(&"input_ids") || !text_inputs.contains(&"attention_mask") {
+        return Err(AppError::new(
+            ErrorCode::ModelNotReady,
+            "image text model must accept input_ids and attention_mask",
+        ));
+    }
+    if text.outputs().len() < 2 {
+        return Err(AppError::new(
+            ErrorCode::ModelNotReady,
+            "image text model must expose sentence_embedding output",
+        ));
+    }
+    Ok(ImageTower {
+        vision: Mutex::new(vision),
+        text: Mutex::new(text),
+        tokenizer,
+        dim: IMAGE_MODEL_DIM,
+    })
+}
+
+/// 批量图片向量（CLIP 视觉塔）；在 `spawn_blocking` 内同步执行。
+fn embed_image_paths(inner: &OnnxInner, paths: &[PathBuf]) -> AppResult<Vec<Vec<f32>>> {
+    let Some(tower) = inner.image.as_ref() else {
+        return Err(AppError::new(
+            ErrorCode::ModelNotReady,
+            "image embedding model is not loaded",
+        ));
+    };
+    let dim = tower.dim as usize;
+    let mut results = Vec::with_capacity(paths.len());
+    for batch in paths.chunks(IMAGE_BATCH_SIZE) {
+        let mut pixels = Vec::with_capacity(batch.len() * 3 * (IMAGE_SIDE * IMAGE_SIDE) as usize);
+        for path in batch {
+            pixels.extend(preprocess_image(path)?);
+        }
+        let batch_len = batch.len();
+        let tensor = ort::value::Tensor::<f32>::from_array((
+            vec![
+                batch_len as i64,
+                3,
+                i64::from(IMAGE_SIDE),
+                i64::from(IMAGE_SIDE),
+            ],
+            pixels,
+        ))
+        .map_err(|_| embed_failed("cannot create CLIP pixel_values tensor"))?;
+        let mut session = tower
+            .vision
+            .lock()
+            .map_err(|_| internal_error("ONNX vision session poisoned"))?;
+        let outputs = session
+            .run(ort::inputs!["pixel_values" => tensor])
+            .map_err(|_| embed_failed("ONNX vision inference failed"))?;
+        let (_shape, data) = outputs[0]
+            .try_extract_tensor::<f32>()
+            .map_err(|_| embed_failed("cannot read CLIP image embedding output"))?;
+        if data.len() != batch_len * dim {
+            return Err(embed_failed(
+                "CLIP vision model returned an unexpected embedding shape",
+            ));
+        }
+        results.extend(data.chunks_exact(dim).map(l2_normalize));
+    }
+    Ok(results)
+}
+
+/// 批量图片查询文本向量（多语种 CLIP 文本塔，与图片向量同一 512 维空间）。
+fn embed_image_texts(inner: &OnnxInner, texts: &[String]) -> AppResult<Vec<Vec<f32>>> {
+    let Some(tower) = inner.image.as_ref() else {
+        return Err(AppError::new(
+            ErrorCode::ModelNotReady,
+            "image embedding model is not loaded",
+        ));
+    };
+    let dim = tower.dim as usize;
+    let mut results = Vec::with_capacity(texts.len());
+    for batch in texts.chunks(IMAGE_BATCH_SIZE) {
+        let encoded = tower.tokenizer.encode_batch(batch, IMAGE_TEXT_LIMIT);
+        let batch_len = encoded.len();
+        let seq_len = encoded.first().map(|seq| seq.ids.len()).unwrap_or(0);
+        if batch_len == 0 || seq_len == 0 {
+            continue;
+        }
+        let mut ids = Vec::with_capacity(batch_len * seq_len);
+        let mut mask = Vec::with_capacity(batch_len * seq_len);
+        for seq in &encoded {
+            ids.extend_from_slice(&seq.ids);
+            mask.extend_from_slice(&seq.attention_mask);
+        }
+        let shape = vec![batch_len as i64, seq_len as i64];
+        let ids_tensor = ort::value::Tensor::<i64>::from_array((shape.clone(), ids))
+            .map_err(|_| embed_failed("cannot create CLIP input_ids tensor"))?;
+        let mask_tensor = ort::value::Tensor::<i64>::from_array((shape, mask))
+            .map_err(|_| embed_failed("cannot create CLIP attention_mask tensor"))?;
+        let mut session = tower
+            .text
+            .lock()
+            .map_err(|_| internal_error("ONNX image text session poisoned"))?;
+        let outputs = session
+            .run(ort::inputs![
+                "input_ids" => ids_tensor,
+                "attention_mask" => mask_tensor
+            ])
+            .map_err(|_| embed_failed("ONNX CLIP text inference failed"))?;
+        // 输出 [token_embeddings, sentence_embedding]：CLIP 投影后的句子向量在索引 1。
+        let (_shape, data) = outputs[1]
+            .try_extract_tensor::<f32>()
+            .map_err(|_| embed_failed("cannot read CLIP text embedding output"))?;
+        if data.len() != batch_len * dim {
+            return Err(embed_failed(
+                "CLIP text model returned an unexpected embedding shape",
+            ));
+        }
+        results.extend(data.chunks_exact(dim).map(l2_normalize));
+    }
+    Ok(results)
+}
+
+/// 图片预处理：解码 → 转 RGB → 短边缩放到 224（保持比例）→ 中心裁剪 224×224 → CLIP 归一化 → CHW。
+fn preprocess_image(path: &Path) -> AppResult<Vec<f32>> {
+    let bytes = std::fs::read(path).map_err(|_| embed_failed("cannot read image file"))?;
+    let image =
+        image::load_from_memory(&bytes).map_err(|_| embed_failed("cannot decode image file"))?;
+    let rgb = image.to_rgb8();
+    let (width, height) = rgb.dimensions();
+    if width == 0 || height == 0 {
+        return Err(embed_failed("image has zero width or height"));
+    }
+    let shortest = width.min(height) as f32;
+    let scale = f32::from(IMAGE_SIDE as u16) / shortest;
+    let new_width = ((width as f32) * scale)
+        .round()
+        .max(f32::from(IMAGE_SIDE as u16)) as u32;
+    let new_height = ((height as f32) * scale)
+        .round()
+        .max(f32::from(IMAGE_SIDE as u16)) as u32;
+    let resized = image::imageops::resize(
+        &rgb,
+        new_width,
+        new_height,
+        image::imageops::FilterType::CatmullRom,
+    );
+    let left = (new_width - IMAGE_SIDE) / 2;
+    let top = (new_height - IMAGE_SIDE) / 2;
+    let mut out = Vec::with_capacity(3 * (IMAGE_SIDE * IMAGE_SIDE) as usize);
+    for channel in 0..3 {
+        for y in 0..IMAGE_SIDE {
+            for x in 0..IMAGE_SIDE {
+                let pixel = resized.get_pixel(left + x, top + y);
+                let value = f32::from(pixel[channel]) / 255.0;
+                out.push((value - CLIP_MEAN[channel]) / CLIP_STD[channel]);
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// 打开 ONNX 会话（模型文件缺失/损坏/运行时不可用 → `MODEL_NOT_READY`）。

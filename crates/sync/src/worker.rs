@@ -9,14 +9,15 @@
 //! - 进度经 `sync://progress`（节流 ≥200ms，按任务合并）；phase 取值 `scanning / indexing / done`。
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use perknow_contracts::{
-    AppError, AppResult, ChunkOptions, ChunkStrategy, Distance, ErrorCode, Event, FileError,
-    FileKind, FileNode, FileRef, IndexItem, IndexStatus, MineruMode, ParseOptions, ParseStatus,
-    PathUpdate, SyncError, SyncEvent, SyncProgressEvent, SyncScope, SyncTask, SyncTaskStatus,
-    VectorCfg,
+    AppError, AppResult, ChunkOptions, ChunkStrategy, ChunkType, Distance, DocumentChunk,
+    ErrorCode, Event, FileError, FileKind, FileNode, FileRef, ImageRef, IndexItem, IndexStatus,
+    MineruMode, ParseOptions, ParseStatus, PathUpdate, SourceLocation, SyncError, SyncEvent,
+    SyncProgressEvent, SyncScope, SyncTask, SyncTaskStatus, VectorCfg,
 };
 use perknow_core::{
     internal_error, new_file_id, now_rfc3339_ms, sha256_file, CancelToken, EventSink,
@@ -98,7 +99,7 @@ pub(crate) fn persist_task(repo: &SqliteKbRepo, task: &SyncTask, create: bool) {
     }
 }
 
-/// 手动触发的任务：按 `scope` 对账。
+/// 按 `scope` 对账的任务（`manual` 手动触发与 `watch` 周期兜底共用）。
 pub(crate) async fn run_manual_task(shared: Arc<Shared>, handle: KbHandle, mut task: SyncTask) {
     task.status = SyncTaskStatus::Running;
     task.started_at = Some(now_rfc3339_ms());
@@ -125,7 +126,7 @@ async fn ensure_index(shared: &Arc<Shared>, handle: &KbHandle) -> AppResult<()> 
     shared.index.ensure_collection(&handle.kb_id, &cfg).await
 }
 
-/// active 事件批次任务：逐条事件按路由处理。
+/// 事件批次任务（active/passive）：逐条事件按路由处理（W3 起 passive 与 active 同一执行器）。
 pub(crate) async fn run_event_task(
     shared: Arc<Shared>,
     mut task: SyncTask,
@@ -194,8 +195,9 @@ fn finalize(
         let _ = handle.repo.stats_refresh();
     }
     persist_task(handle.repo.as_ref(), &task, false);
-    progress.report("done", task.done, task.total, None, true);
+    // 先释放运行占位并更新快照，再发终态帧：订阅方收到 done 后立刻查 sync_status 不会还看到本任务 running。
     record_finish(shared, &handle.kb_id, success_at, last_error);
+    progress.report("done", task.done, task.total, None, true);
     maybe_start_next(shared, &handle.kb_id);
 }
 
@@ -205,8 +207,8 @@ fn abort_task(shared: &Arc<Shared>, mut task: SyncTask, error: &AppError) {
     record_failure(&mut task, "", error);
     task.finished_at = Some(now_rfc3339_ms());
     let mut progress = ProgressEmitter::new(shared.events.clone(), &task.kb_id, &task.task_id);
-    progress.report("done", task.done, task.total, None, true);
     record_finish(shared, &task.kb_id, None, Some(error.message.clone()));
+    progress.report("done", task.done, task.total, None, true);
     maybe_start_next(shared, &task.kb_id);
 }
 
@@ -734,17 +736,81 @@ async fn process_file(shared: &Arc<Shared>, handle: &KbHandle, rel_path: &str) -
         }
     };
 
-    let mut vectors: Vec<Vec<f32>> = Vec::new();
-    let mut model_id = settings.embedding.model_id.clone();
+    // 嵌入（W4-C1）：文本块走文本语义模型，图片块走图片塔（与 kb::ingest 同口径）。
+    // 模型不可用/失败 → 本文件失败并写错误（不静默写空向量）。
+    let mut vectors: Vec<Vec<f32>> = vec![Vec::new(); chunks.len()];
+    let mut item_model_ids: Vec<String> = vec![settings.embedding.model_id.clone(); chunks.len()];
     if let Some(embedder) = &shared.embedder {
-        if !chunks.is_empty() {
-            match embedder.embed_chunks(&chunks).await {
-                Ok(embedded) if embedded.len() == chunks.len() => {
-                    model_id = embedder.model_id().to_owned();
-                    vectors = embedded.into_iter().map(|item| item.vector).collect();
+        let text_chunks: Vec<DocumentChunk> = chunks
+            .iter()
+            .filter(|chunk| chunk.chunk_type != ChunkType::Image)
+            .cloned()
+            .collect();
+        if !text_chunks.is_empty() {
+            match embedder.embed_chunks(&text_chunks).await {
+                Ok(embedded) if embedded.len() == text_chunks.len() => {
+                    let mut embedded = embedded.into_iter();
+                    for (position, chunk) in chunks.iter().enumerate() {
+                        if chunk.chunk_type == ChunkType::Image {
+                            continue;
+                        }
+                        if let Some(item) = embedded.next() {
+                            vectors[position] = item.vector;
+                            item_model_ids[position] = embedder.model_id().to_owned();
+                        }
+                    }
                 }
                 Ok(_) => {
                     let error = internal_error("embedder returned a mismatched vector count");
+                    mark_failed(repo, &mut node, &error)?;
+                    return Err(error);
+                }
+                Err(error) => {
+                    mark_failed(repo, &mut node, &error)?;
+                    return Err(error);
+                }
+            }
+        }
+        let image_chunks: Vec<(usize, &DocumentChunk)> = chunks
+            .iter()
+            .enumerate()
+            .filter(|(_, chunk)| chunk.chunk_type == ChunkType::Image)
+            .collect();
+        if !image_chunks.is_empty() {
+            let cache_root = document.cache_path.as_deref().map(PathBuf::from);
+            let mut images = Vec::with_capacity(image_chunks.len());
+            for (_, chunk) in &image_chunks {
+                let image_file = match &chunk.source_location {
+                    SourceLocation::Image { file } => file.clone(),
+                    _ => rel_path.to_owned(),
+                };
+                // 独立图片：files/<rel_path>；抽取图：<cache_path>/assets/...（DEC-20261221-53）。
+                let image_abs = if image_file == rel_path {
+                    handle.files_root.join(rel_path)
+                } else if let Some(cache_root) = cache_root.as_ref() {
+                    cache_root.join(&image_file)
+                } else {
+                    handle.files_root.join(&image_file)
+                };
+                images.push(ImageRef {
+                    kb_id: kb_id.to_owned(),
+                    file_id: chunk.file_id.clone(),
+                    chunk_id: chunk.chunk_id.clone(),
+                    rel_path: image_file,
+                    abs_path: image_abs.to_string_lossy().to_string(),
+                    content_hash: chunk.content_hash.clone(),
+                });
+            }
+            match embedder.embed_image_chunks(&images).await {
+                Ok(embedded) if embedded.len() == images.len() => {
+                    let image_model_id = embedder.image_model_id().to_owned();
+                    for ((position, _), item) in image_chunks.iter().zip(embedded) {
+                        vectors[*position] = item.vector;
+                        item_model_ids[*position] = image_model_id.clone();
+                    }
+                }
+                Ok(_) => {
+                    let error = internal_error("image embedder returned a mismatched vector count");
                     mark_failed(repo, &mut node, &error)?;
                     return Err(error);
                 }
@@ -777,7 +843,10 @@ async fn process_file(shared: &Arc<Shared>, handle: &KbHandle, rel_path: &str) -
             chunk_type: chunk.chunk_type,
             content: chunk.content.clone(),
             content_hash: chunk.content_hash.clone(),
-            model_id: model_id.clone(),
+            model_id: item_model_ids
+                .get(index)
+                .cloned()
+                .unwrap_or_else(|| settings.embedding.model_id.clone()),
             seq: chunk.seq,
             source_location: chunk.source_location.clone(),
             vector: vectors.get(index).cloned().unwrap_or_default(),
