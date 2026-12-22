@@ -13,7 +13,7 @@
 | 分支 | `ybr`（开发分支；`master` 稳定） |
 | 当前里程碑 | W3：LLM 总结/测试模式、历史服务、自动监听与引用跳转 |
 | 本地启动 | 普通模式用 `powershell -ExecutionPolicy Bypass -File scripts/run-desktop.ps1`；约定见 [`AGENTS.md`](AGENTS.md) §11，执行要点见 §6 |
-| 更新日期 | 2026-12-21 |
+| 更新日期 | 2026-12-22 |
 
 W2（BM25+向量+RRF 混合检索、手动增量同步、文件系统命令、多标签/预览/跳转）已完成并收尾：0.1.3 落地 `FileNode.is_dir`、`sync_task` 持久化、`kb::ingest` 目录节点与空任务终态修复；混合检索实测 `degraded=false`（`bm25_candidates=1`、`vector_candidates=2`）。**2026-12-19 验收修复（0.1.4）**：知识依据页目录树、默认混合检索请求、知识库页手动更新/刷新反馈、内置文本查看器按命中行高亮（不依赖管理员或系统默认应用）；`fs_read_text` 新增。**2026-12-19 浏览器操作补齐（DEC-20261219-43）**：文件夹行图标（导入文件/文件夹、删除、打开位置、刷新该文件夹）、拖拽移动、顶部“刷新”合并对账/打开知识库位置/导入；文件预览增加删除/打开位置/手动更新；引入 Tauri dialog 插件（仅 `dialog:allow-open`）；Windows 系统应用打开/定位改为进程内 `ShellExecuteW`（`windows-sys`；`open` 仅非 Windows），普通模式需以 Medium 完整性启动（见 [`AGENTS.md`](AGENTS.md) §11）；窗口 `dragDropEnabled=false` 让目录树 HTML5 拖拽在管理员模式也可用；拖到文件=同级目录、拖到页面空白/边缘=根目录。
 
@@ -32,7 +32,7 @@ W2（BM25+向量+RRF 混合检索、手动增量同步、文件系统命令、�
 
 > 周次与人员职责见 [`任务分工建议.md`](任务分工建议.md) §四；目录与 crate 见 [`docs/project-structure.md`](docs/project-structure.md)。
 
-## 3. W3 任务看板
+## 3. 任务看板
 
 ### A — 平台与知识库
 
@@ -76,6 +76,14 @@ W2（BM25+向量+RRF 混合检索、手动增量同步、文件系统命令、�
 | W3-X2 | GitHub 分支保护勾选 `onnx` required check | 阻塞 | 需要仓库管理员在 GitHub 分支保护里勾选（代码侧 CI 作业已存在）；Agent 无仓库设置权限 |
 
 **W3 联调顺序**：B1/B2 → B3 → D1/D2；B5 独立并行（先 DEC/许可）；C1/C2 独立并行；A2 → D3；A1/A3 在 B2/B1 稳定后接入。
+
+### W4 — 前端（进行中）
+
+| ID | 任务 | 状态 | 完成判据 / 交付物 |
+|---|---|---|---|
+| W4-D1 | 历史 UI（FR-13） | 完成 | 列表/筛选（查询/模式/起止时间）/分页；展开命中快照；复现自动检索；单条删除/清空；`alive=false` 置灰禁跳 |
+| W4-D2 | 设置导入导出组件 | 完成 | 剪贴板导出 JSON / 粘贴导入（不新增 Tauri 权限）；导入后刷新 LLM 面板；密钥不迁移提示 |
+| W4-D3 | 浏览器联调 | 完成 | 前端级验证：typecheck/lint/vitest（60 通过）/build 全绿；输出桌面端手动验证清单 |
 
 ## 4. 后续里程碑任务提纲
 
