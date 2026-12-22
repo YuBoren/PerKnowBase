@@ -2,6 +2,11 @@ import { create } from "zustand";
 
 export type Theme = "light" | "dark" | "system";
 
+/** 把设置里的主题字符串规整为 `Theme`；未知值回退 `system`。 */
+export function toTheme(value: string): Theme {
+  return value === "light" || value === "dark" ? value : "system";
+}
+
 type AppState = {
   theme: Theme;
   locale: string;

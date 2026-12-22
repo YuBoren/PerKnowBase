@@ -61,8 +61,8 @@
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
 | W4-D1 | 历史 UI | 完成 | 列表/筛选（查询/模式/起止时间）/分页；展开命中快照；复现自动检索；删除/清空；`alive=false` 置灰禁跳 |
-| W4-D2 | 设置导入导出与通用/高级设置组件 | 进行中 | 设置导入导出已完成（剪贴板导出 JSON / 粘贴导入，导入后刷新 LLM 面板）；通用/高级设置组件未开始 |
-| W4-D3 | 多格式/图片结果与浏览器联调 | 进行中 | 浏览器联调已完成（前端级 typecheck/lint/vitest/build 全绿）；多格式/图片结果展示未开始 |
+| W4-D2 | 设置导入导出与通用/高级设置组件 | 完成 | 设置导入导出（剪贴板导出/粘贴导入）+ 通用（theme/locale，跨重启生效）+ 高级（preview_chars/top_k/rrf_k/interval_secs/active_sync）；`default_hybrid`/`storage_root`/`history_limit`/`top_k_options` 暂缓 |
+| W4-D3 | 多格式/图片结果与浏览器联调 | 完成 | 文本命中走内联查看器；pdf/docx/xlsx/csv/image 命中走 `fs_open` 系统应用（图片仅定位到文件）；前端级 typecheck/lint/vitest/build 全绿 |
 
 ### 跨角色
 
