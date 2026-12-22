@@ -270,8 +270,6 @@ fn fixture(name: &str) -> Fixture {
     let mut app_settings: AppSettings =
         serde_json::from_str(app_settings_text).expect("app settings example");
     app_settings.storage.storage_root = base.join("kbs").to_string_lossy().to_string();
-    // 让周期兜底对账在测试窗口内生效：默认 60s 太慢，CI 上 notify 漏发事件时 `wait_until`(20s) 等不到。
-    app_settings.watch.interval_secs = 10;
     app_repo
         .app_settings_put(&app_settings)
         .expect("put app settings");
@@ -1448,11 +1446,11 @@ async fn set_interval_restarts_watcher_and_active_sync_toggle_gates_passive_even
     let f = fixture("watch_settings");
     f.sync.start(&f.kb_id).await.expect("start watcher");
     f.sync
-        .set_interval(&f.kb_id, 10)
+        .set_interval(&f.kb_id, 30)
         .await
         .expect("set interval");
     let status = f.sync.status(&f.kb_id).await.expect("status");
-    assert_eq!(status.interval_secs, 10);
+    assert_eq!(status.interval_secs, 30);
     assert!(status.watched, "watcher is re-armed after set_interval");
     // 重排后的 watcher 仍能发现变化。
     f.write("first.md", "first rerouted needle");
@@ -1561,6 +1559,8 @@ async fn periodic_watch_tick_reconciles_files_missed_by_notify() {
 #[tokio::test]
 async fn progress_frames_have_scanning_indexing_done_and_empty_task_terminal() {
     let f = fixture("progress_frames");
+    // 让每个文件的解析 ≥200ms，确保被节流的 indexing 帧能越过进度节流（≥200ms）被发出，否则任务太快只剩 scanning+done。
+    f.parser.delay_ms.store(250, Ordering::SeqCst);
     f.write("one.md", "one progress alpha");
     f.write("two.md", "two progress beta");
     f.sync
