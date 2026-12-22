@@ -69,7 +69,7 @@
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
 | W4-X1 | `0.1.6` 契约增量 | 完成 | 0.1.6 已冻结：`Embedder` 新方法、`ImageRef` 字段、`image` 命名向量、索引快照布局、`SearchFilters` 全链路、LLM u64 TS 数值修正；DEC-20261221-52/53 已由 A 确认；CHANGELOG/`version.rs`/`version.ts` 同步；`validate-contracts` 通过 |
-| W4-X2 | GitHub 分支保护勾选 `onnx` required check | 阻塞 | 承接 W3-X2；需仓库管理员人工确认（代码侧 CI 作业已存在） |
+| W4-X2 | GitHub 分支保护勾选 `onnx` required check | 完成 | `onnx runtime` 已设为 required check 并生效；PR #2（W4-D）已通过全部 required check 合入 master |
 
 **W4 联调顺序**：A1（B1 已就绪）；A3 ↔ D2；C1 ↔ D3（图片文件端到端需 C 先输出 IMAGE 块）；D1 独立并行。
 
@@ -86,6 +86,7 @@
 
 - **索引快照的真 Qdrant 用例**：`crates/index/tests/snapshot_it.rs` 的 Qdrant 快照/覆盖恢复用例需 `PKE_QDRANT_BIN`，CI 默认 `[skip]`；W5 打包/性能阶段补实跑。
 - **W4-C 交接（待 A 确认 DEC-20261221-56 / DEC-20261221-57，均 Proposed）**：W4-C1 用 sidecar native（pypdf/python-docx/openpyxl）落地 PDF/docx/html/csv/xlsx/图片解析，依赖已按 BAN-20 登记 LICENSES §1b + `python/parsers/pyproject.toml` 精确 pin；请 A 把 `contracts/data-model.md` §5.2 解析路径列措辞改为 native（并知悉 CI `python` 作业会 pip 安装这些依赖）；manifest 原 docx `text_contains` 的“椭偏仪”实际不在 docx 样例里（是 xlsx 内容），已从 manifest 移除该 needle（字节/hash 未变）。W4-C2 根因是 Windows MAX_PATH 下缓存临时文件名超长，已修并本机复测 `sidecar_roundtrip` 通过；CI Linux 仍为必过项。新依赖/许可/定位约定详见 DEC。
+- **CI `ci.yml` 的 `push: branches: [main]` 与默认分支 `master` 不一致（A 的 CI 配置）**：直推 master 不触发 CI（目前靠 PR 流程已够用）；建议 A 顺手把 `main` 改为 `master`，或确认保留现状。
 
 ## 6. 交接约定
 
