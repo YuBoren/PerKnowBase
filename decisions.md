@@ -1,7 +1,7 @@
 # 决策日志（decisions.md）
 
 > **作用**：异步、版本化的上下文沉淀。会影响对方模块的决定，先写这里，再改契约，再改代码；聊天里的结论不算数。
-> **日志版本**：`v1.13`　|　**基线**：`contract_version = 0.1.5`　|　**最近更新**：2026-12-21
+> **日志版本**：`v1.14`　|　**基线**：`contract_version = 0.1.6`　|　**最近更新**：2026-12-22
 > **追加式**：条目只允许改 `状态` 与追加 `后续` 行，不删除、不改写既成事实。历史版本由 git 提供。
 > 阅读方式：先看 §3 索引，找与自己模块相关的 `Accepted` 条目，按“影响”执行。
 
@@ -70,8 +70,8 @@
 
 | 编号 | 标题 | 状态 | 影响 | 契约版本 |
 |---|---|---|---|---|
-| DEC-20261221-57 | W4-C2 sidecar round-trip 长路径失败根因（Windows MAX_PATH 缓存临时文件名）与 `\\?\` 修复 | Proposed | C、A、B | 0.1.6 |
-| DEC-20261221-56 | W4-C1 多格式解析：sidecar native 扩展 PDF/docx/html/csv/xlsx/图片（pypdf + python-docx + openpyxl） | Proposed | C、A、B、D | 0.1.6 |
+| DEC-20261221-57 | W4-C2 sidecar round-trip 长路径失败根因（Windows MAX_PATH 缓存临时文件名）与 `\\?\` 修复 | Accepted | C、A、B | 0.1.6 |
+| DEC-20261221-56 | W4-C1 多格式解析：sidecar native 扩展 PDF/docx/html/csv/xlsx/图片（pypdf + python-docx + openpyxl） | Accepted | C、A、B、D | 0.1.6 |
 | DEC-20261221-55 | W4-A2 `kb_rebuild` 初版编排：整库重建 + `rebuild_state` 断点 + 设置快照对齐 | Accepted | A、B、C、D | 0.1.6（实现） |
 | DEC-20261221-54 | W4-A1 导出/导入接入索引快照：`kb/index/**`、`manifest.index.tantivy`、恢复失败回退整库重建 | Accepted | A、B、C | 0.1.6（实现） |
 | DEC-20261221-53 | W4-B2 图片向量化 + `SearchFilters` 全链路：多语种 CLIP（512 维 `image` 命名向量）+ 引入 `image` 0.25；`ImageRef`/`Embedder` 增图片字段与方法（契约 0.1.6 候选） | Accepted | B、C、A、D、CI | 0.1.6（待 A 落版本号） |
@@ -139,7 +139,7 @@
 
 ### DEC-20261221-57 W4-C2 本机 sidecar round-trip 长路径失败：根因（Windows MAX_PATH 缓存临时文件名）与 `\\?\` 修复
 
-- 日期：2026-12-21　决策者：C　状态：Proposed　契约版本：0.1.6（无契约改动）
+- 日期：2026-12-21　决策者：C　状态：Accepted　契约版本：0.1.6（无契约改动）
 - 影响：C（`python/parsers/cache.py`、fixtures 回归）、A（CI 保持必过）、B（解析缓存）　通知：@A @B　确认：C 已修复并在本机验证　关联：W4-C2、STATUS §5、DEC-20261221-56、data-model.md §7
 
 **根因**：`cargo test -p perknow-pipeline --test sidecar_roundtrip` 在 Windows 本机失败 `INTERNAL: sidecar 内部异常`，并非 Rust 传参/临时路径整体不可用，而是解析缓存写入时 `cache.write` 的原子临时文件名 `parsed.json.tmp-<pid>` 超过 Windows MAX_PATH(260)：测试缓存目录 `<repo>/target/tmp/sidecar-roundtrip/<kb_uuid>/cache/<file_uuid>/native-1-<16hex>/<64hex>` 长 240 字符，`parsed.json`(251) 能写，`parsed.json.tmp-<pid>`(≈263) 抛 `FileNotFoundError`，被 server `handle()` 的兜底 except 转成 `SIDECAR_INTERNAL` → Rust `INTERNAL: sidecar 内部异常`。直接调用同一参数若目录更短（或不用原子临时名）能成功，故之前误判为“长临时路径/权限”。已用最小 Python 复现脚本验证（240 字符目录 mkdir/直写 parsed.json OK，带 .tmp-12345 失败）。
@@ -151,7 +151,7 @@
 **影响**：
 - [x] C：`python/parsers/src/perknow_parsers/cache.py`（`_long_path`/`write`/`_atomic_write`/`read_meta`/`write_assets`）、`tests/test_cache.py` 新测试
 - [x] C：STATUS §5 该阻塞项删除/更新（见 C 的 STATUS 收尾）
-- [ ] A：知悉根因与修复；本机以 `sidecar_roundtrip` 通过为准，CI 保持必过
+- [x] A：知悉根因与修复；本机以 `sidecar_roundtrip` 通过为准，CI 保持必过（2026-12-22 W4 收尾复测本机 2 项通过）
 
 **回滚**：撤回 `cache._long_path` 包装回到直接 Path 操作（Windows 上长缓存路径会再现 W4-C2 失败）。无数据格式变化。
 
@@ -159,7 +159,7 @@
 
 ### DEC-20261221-56 W4-C1 多格式解析：sidecar native 扩展 PDF/docx/html/csv/xlsx/图片（pypdf + python-docx + openpyxl）
 
-- 日期：2026-12-21　决策者：C　状态：Proposed　契约版本：0.1.6（不改字段/枚举/命令；仅实现 §5.2 的格式解析路径）
+- 日期：2026-12-21　决策者：C　状态：Accepted　契约版本：0.1.6（不改字段/枚举/命令；仅实现 §5.2 的格式解析路径）
 - 影响：C（`python/parsers`、`crates/pipeline`、fixtures 回归）、A（契约 §5.2 路径措辞/CI python 作业/许可）、B（图片嵌入以文搜图端到端）、D（多格式结果 UI/fixtures manifest）　通知：@A @B @D　确认：C 已实现并测试，待 A 确认依赖与路径措辞　关联：W4-C1、DEC-20261221-53、DEC-20261221-51、FR-12/F-12/F-11/FR-04、data-model.md §5.2/§2.4、BAN-20
 
 **决策**：
@@ -182,9 +182,9 @@
 - [x] C：`python/parsers/tests/test_integration_fixtures.py`、`test_native_formats.py`、`test_native_parser.py` 等新单测；`tests/integration/fixtures/manifest.json` parser 标签（mineru→native）+ docx 错误期望修正；`crates/pipeline/tests/multiformat_fixtures.rs`（真实 sidecar+chunker，缺 Python 依赖时 skip）；`tests/integration/fixtures/README.md`
 - [x] C：`crates/sync/src/worker.rs` 补图片块嵌入分流（`chunk_type=image` → `embed_image_chunks`，独立图/抽取图 abs_path 解析同 kb::ingest；`IndexItem.model_id` 使用 image_model_id）+ sync 集成测试
 - [x] C：`LICENSES/THIRD-PARTY.md` §1b Python sidecar 表（6 个包）与 DEC-20261221-56/57
-- [ ] A：确认依赖/许可；把 `contracts/data-model.md` §5.2 的解析路径列措辞更新为 native（或认可本 DEC 记录）；知悉 CI python 作业会 pip 安装 pyproject 依赖
-- [ ] A/D：知悉 docx 用逻辑行号定位、HTML 用源码真实行号、xlsx/csv 用 table(sheet,row)；`manifest.json` parser 标签已改 native
-- [ ] B：图片嵌入端到端（独立图片 IMAGE 块已产出；抽取图在 cache 打开时写 `cache_path/assets`）；D：W4-D3 多格式展示
+- [x] A：确认依赖/许可（LICENSES §1b 已登记、`check-licenses` 通过）；`contracts/data-model.md` §5.2 解析路径已更新为 native；知悉 CI python 作业会 pip 安装 pyproject 依赖
+- [x] A/D：知悉 docx 用逻辑行号定位、HTML 用源码真实行号、xlsx/csv 用 table(sheet,row)；`manifest.json` parser 标签已改 native
+- [x] B：图片嵌入端到端（独立图片 IMAGE 块已产出；抽取图在 cache 打开时写 `cache_path/assets`）；D：W4-D3 多格式展示
 
 **回滚**：删除 `native_parser` 的 W4 分支/资产写与 pyproject 依赖、`supports_native` 退回 5 个 kind、manifest parser 标签回 mineru、撤回 LICENSES §1b；无表/契约字段/生成物改动。
 
@@ -242,9 +242,9 @@
 **影响**：
 - [x] `crates/contracts/src/parse.rs`（`ImageRef`）、`crates/pipeline`（`onnx.rs`/`ports.rs`/`embedding.rs`/`chunker.rs`/`lib.rs`/`Cargo.toml`/`README.md`）、`crates/kb/src/ingest.rs`、`crates/index`（`qdrant.rs`/`bm25.rs`/`service.rs`/`README.md`）、`crates/search`（`service.rs`/`rebuild.rs`/`README.md`）
 - [x] `apps/desktop/src-tauri/src/{services.rs,commands/search.rs}`、`tests/e2e_local_it.rs`；`scripts/fetch-embedding-model.ps1`、`LICENSES/THIRD-PARTY.md`
-- [ ] C（W4-C1）：native 图片解析输出 `IMAGE` 块（`source_location=image`），抽取图走 `cache_path/assets`，并在 fixtures 回归通过
+- [x] C（W4-C1）：native 图片解析输出 `IMAGE` 块（`source_location=image`），抽取图走 `cache_path/assets`，并在 fixtures 回归通过（DEC-20261221-56）
 - [x] A（W4-X1）：契约 0.1.6 版本号与 CHANGELOG/TS 生成物落版；`kb_export/import` 接 W4-A1 快照
-- [ ] D（W4-D3）：图片结果 `file_type=image`/`chunk_type=image` 展示与跳转
+- [x] D（W4-D3）：图片结果 `file_type=image`/`chunk_type=image` 展示与跳转
 - [ ] W5：图片模型（约 602 MiB）随安装包分发或保留下载脚本
 
 **回滚**：把 `OnnxEmbedder` 装配退回 `semantic_model`、去掉 `image` 向量与 `embed_image_query` 调用即可回到纯文本 W3 行为；collection 重建会恢复单 `content` 向量（注意 0.1.6 字段保留需同步回退）。
