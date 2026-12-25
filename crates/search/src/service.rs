@@ -19,10 +19,10 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 use perknow_contracts::{
-    AppError, AppResult, Citation, ErrorCode, FileKind, HistoryHit, HistoryRecord, HybridSpec,
-    LlmCfg, LlmMessage, LlmRequest, LlmRole, PromptPackage, RetrievalStats, RetrieverScores,
-    SearchFilters, SearchHit, SearchMode, SearchOptions, SearchRequest, SearchResult, SearchScope,
-    SearchWarning, SummaryResponse, VectorQuery,
+    AppError, AppResult, ChunkType, Citation, ErrorCode, FileKind, HistoryHit, HistoryRecord,
+    HybridSpec, LlmCfg, LlmMessage, LlmRequest, LlmRole, PromptPackage, RetrievalStats,
+    RetrieverScores, SearchFilters, SearchHit, SearchMode, SearchOptions, SearchRequest,
+    SearchResult, SearchScope, SearchWarning, SourceLocation, SummaryResponse, VectorQuery,
 };
 use perknow_core::{from_rfc3339_ms, new_id, now_rfc3339_ms, CancelToken};
 use perknow_index::{Bm25Hit, Bm25Searcher, IndexStore, VectorHit, VectorSearcher};
@@ -167,11 +167,12 @@ impl<R: MetadataRepo> SearchServiceImpl<R> {
         result: &SearchResult,
         mode: SearchMode,
         degraded: bool,
+        summary_answer: Option<&str>,
     ) {
         let Some(recorder) = self.history.as_ref() else {
             return;
         };
-        let record = build_history_record(req, result, mode, degraded);
+        let record = build_history_record(req, result, mode, degraded, summary_answer);
         if let Err(error) = recorder.record(record).await {
             eprintln!("[search] history record failed: {}", error.code.as_str());
         }
@@ -688,15 +689,31 @@ impl<R: MetadataRepo> SearchServiceImpl<R> {
                 (None, Some(hit)) => (hit.rel_path.clone(), hit.file_type),
                 (None, None) => continue,
             };
+            // 独立图片块的 content/source_location.file 都是其 rel_path。历史版本改名时只更新了
+            // file_node/索引，导致旧库中这两个字段仍是旧名；此处按权威 rel_path 纠正（抽取图的
+            // assets/... 定位保持不变，历史快照仍不改写）。
+            let stale_standalone_image = chunk.chunk_type == ChunkType::Image
+                && matches!(&chunk.source_location,
+                    SourceLocation::Image { file } if !file.starts_with("assets/") && (file != &rel_path || chunk.content != rel_path));
+            let (preview_content, source_location) = if stale_standalone_image {
+                (
+                    rel_path.clone(),
+                    SourceLocation::Image {
+                        file: rel_path.clone(),
+                    },
+                )
+            } else {
+                (chunk.content.clone(), chunk.source_location.clone())
+            };
             let (preview, preview_truncated) =
-                build_preview(&chunk.content, &req.options, &req.query);
+                build_preview(&preview_content, &req.options, &req.query);
             let mut hit = SearchHit {
                 chunk_id: candidate.chunk_id,
                 file_id: chunk.file_id.clone(),
                 rel_path,
                 file_type,
                 // 定位符以元数据库为权威（索引里的可能是旧值）。
-                source_location: chunk.source_location,
+                source_location,
                 highlight_ranges: highlight_ranges(&preview, &req.query),
                 preview,
                 preview_truncated,
@@ -769,6 +786,7 @@ impl<R: MetadataRepo> SearchService for SearchServiceImpl<R> {
             &result,
             SearchMode::Minimal,
             result.retrieval.degraded,
+            None,
         )
         .await;
         Ok(result)
@@ -809,8 +827,14 @@ impl<R: MetadataRepo> SearchService for SearchServiceImpl<R> {
         let Some((gateway, cfg)) = self.llm.as_ref() else {
             // 契约降级：未配置 LLM 网关 → 拼接上下文 + `LLM_NOT_CONFIGURED`。
             let summary = degraded_summary(&result, elapsed());
-            self.record_history(&req, &result, SearchMode::Summary, true)
-                .await;
+            self.record_history(
+                &req,
+                &result,
+                SearchMode::Summary,
+                true,
+                Some(&summary.answer),
+            )
+            .await;
             return Ok(summary);
         };
         if cancel.is_cancelled() {
@@ -853,8 +877,14 @@ impl<R: MetadataRepo> SearchService for SearchServiceImpl<R> {
                     code: "LLM_CALL_FAILED".to_owned(),
                     message: format!("llm call failed: {}", error.code.as_str()),
                 }];
-                self.record_history(&req, &result, SearchMode::Summary, true)
-                    .await;
+                self.record_history(
+                    &req,
+                    &result,
+                    SearchMode::Summary,
+                    true,
+                    Some(&degraded.answer),
+                )
+                .await;
                 return Ok(degraded);
             }
         };
@@ -863,8 +893,14 @@ impl<R: MetadataRepo> SearchService for SearchServiceImpl<R> {
         }
         match summary_from_answer(&result, &package, cfg, response, elapsed()) {
             Some(summary) => {
-                self.record_history(&req, &result, SearchMode::Summary, summary.degraded)
-                    .await;
+                self.record_history(
+                    &req,
+                    &result,
+                    SearchMode::Summary,
+                    summary.degraded,
+                    Some(&summary.answer),
+                )
+                .await;
                 Ok(summary)
             }
             None => {
@@ -876,8 +912,14 @@ impl<R: MetadataRepo> SearchService for SearchServiceImpl<R> {
                     message: "llm answer has missing or out-of-range [n] citations; returned concatenated context"
                         .to_owned(),
                 }];
-                self.record_history(&req, &result, SearchMode::Summary, true)
-                    .await;
+                self.record_history(
+                    &req,
+                    &result,
+                    SearchMode::Summary,
+                    true,
+                    Some(&degraded.answer),
+                )
+                .await;
                 Ok(degraded)
             }
         }
@@ -907,8 +949,14 @@ impl<R: MetadataRepo> SearchService for SearchServiceImpl<R> {
             return Err(cancelled());
         }
         let package = self.prompt.build(&result, SearchMode::Test)?;
-        self.record_history(&req, &result, SearchMode::Test, result.retrieval.degraded)
-            .await;
+        self.record_history(
+            &req,
+            &result,
+            SearchMode::Test,
+            result.retrieval.degraded,
+            None,
+        )
+        .await;
         Ok(package)
     }
 
@@ -1023,15 +1071,24 @@ fn build_history_record(
     result: &SearchResult,
     mode: SearchMode,
     degraded: bool,
+    summary_answer: Option<&str>,
 ) -> HistoryRecord {
-    let mut excerpt = result
-        .hits
-        .iter()
-        .take(3)
-        .map(|hit| truncate_chars(hit.preview.trim(), 60))
+    // 总结模式保存当时答案的纯文本摘要（≤200 字，不存 LLM 全文）；极简/测试模式保存
+    // 前三条预览快照的摘要。历史复现直接展示它，不再重新调用检索或 LLM。
+    let mut excerpt = match summary_answer
+        .map(str::trim)
         .filter(|text| !text.is_empty())
-        .collect::<Vec<_>>()
-        .join(" / ");
+    {
+        Some(answer) => truncate_chars(answer, HISTORY_SUMMARY_CHARS),
+        None => result
+            .hits
+            .iter()
+            .take(3)
+            .map(|hit| truncate_chars(hit.preview.trim(), 60))
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join(" / "),
+    };
     if excerpt.is_empty() {
         excerpt = format!("{} hits", result.hits.len());
     }

@@ -5,7 +5,9 @@ import type { DragEvent as ReactDragEvent } from "react";
 import { EmptyState } from "../../components/EmptyState";
 import { PageHeader } from "../../components/PageHeader";
 import { TextPreviewModal } from "../../components/TextPreviewModal";
+import { UnsupportedPreviewModal } from "../../components/UnsupportedPreviewModal";
 import { toAppError } from "../../lib/errors";
+import { isTextPreviewable } from "../../lib/format/file-kind";
 import { useAppStore } from "../../lib/store/app-store";
 import { commands } from "../../lib/tauri-api";
 import type { AppError, FileNode, TextPreview } from "../../lib/tauri-api";
@@ -415,6 +417,7 @@ function TreeItem({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<TextPreview | null>(null);
+  const [unsupported, setUnsupported] = useState(false);
   const [dropActive, setDropActive] = useState(false);
 
   async function toggle() {
@@ -451,6 +454,25 @@ function TreeItem({
       await toggle();
       return;
     }
+    setError(null);
+    if (!isTextPreviewable(node.kind)) {
+      setUnsupported(true);
+      return;
+    }
+    try {
+      const result = await commands.fs_read_text({
+        kb_id: kbId,
+        rel_path: node.rel_path,
+        max_bytes: 512 * 1024,
+      });
+      setPreview(result);
+    } catch (failure) {
+      setError(toAppError(failure).message);
+    }
+  }
+
+  async function forcePreview() {
+    setUnsupported(false);
     setError(null);
     try {
       const result = await commands.fs_read_text({
@@ -594,6 +616,14 @@ function TreeItem({
           preview={preview}
           onClose={() => setPreview(null)}
           onChanged={actions.onChanged}
+        />
+      ) : null}
+      {unsupported ? (
+        <UnsupportedPreviewModal
+          relPath={node.rel_path}
+          kind={node.kind}
+          onForce={() => void forcePreview()}
+          onClose={() => setUnsupported(false)}
         />
       ) : null}
     </li>

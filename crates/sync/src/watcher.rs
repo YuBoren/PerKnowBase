@@ -9,7 +9,7 @@
 //! - 同路径 create+delete 合并为 delete（worker 对未知路径 no-op 幂等）；delete 后同路径/recreate 合并为 upsert；
 //! - 目录的纯 Modify 事件忽略（Windows 子项变化会附带父目录元数据变化）；目录 Create/Delete/Move 照常；
 //! - 忽略临时文件名（`.~` 开头、`~$` 开头、`~` 结尾、`.swp/.swx/.tmp/.part/.partial/.crdownload`）；
-//! - `AppSettings.watch.active_sync=false` 时丢弃 passive 事件并跳过周期 tick（watcher 仍挂，`watched` 如实为 true）。
+//! - `AppSettings.watch.active_sync` 只控制应用内 `fs_*` 主动事件；外部变化始终由 passive 事件与周期 tick 处理。
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -383,17 +383,6 @@ pub(crate) fn build_sync_events(
     events
 }
 
-/// `AppSettings.watch.active_sync`（默认 true；读失败时不因设置抖动关掉自动同步）。
-fn auto_sync_enabled(shared: &Shared) -> bool {
-    shared
-        .app
-        .app_settings_get()
-        .ok()
-        .flatten()
-        .map(|settings| settings.watch.active_sync)
-        .unwrap_or(true)
-}
-
 fn interval_secs(shared: &Shared, fallback: u32) -> u32 {
     shared
         .app
@@ -479,14 +468,12 @@ async fn watcher_loop(
                 }
                 let ops = debouncer.take();
                 let events = build_sync_events(&kb_id, &handle, ops);
-                if !events.is_empty() && auto_sync_enabled(&shared) {
+                if !events.is_empty() {
                     service::submit_passive_events(&shared, events);
                 }
             }
             _ = tokio::time::sleep_until(next_tick) => {
-                if auto_sync_enabled(&shared) {
-                    let _ = service::spawn_watch_scan(&shared, &kb_id, handle.clone());
-                }
+                let _ = service::spawn_watch_scan(&shared, &kb_id, handle.clone());
                 next_tick = tokio::time::Instant::now()
                     + Duration::from_secs(interval_secs(&shared, fallback_interval_secs).max(1) as u64);
             }

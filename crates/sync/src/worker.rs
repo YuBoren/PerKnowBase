@@ -910,10 +910,18 @@ async fn move_node(
         let mut updates: Vec<PathUpdate> = Vec::with_capacity(chunk_ids.len());
         for chunk_id in &chunk_ids {
             if let Some(chunk) = repo.chunk_get(kb_id, chunk_id)? {
+                let standalone_image = chunk.chunk_type == ChunkType::Image
+                    && matches!(&chunk.source_location, SourceLocation::Image { file } if !file.starts_with("assets/"));
+                let content = if standalone_image {
+                    repo.chunk_update_image_path(kb_id, chunk_id, new_rel)?;
+                    new_rel.to_owned()
+                } else {
+                    chunk.content
+                };
                 updates.push(PathUpdate {
                     chunk_id: chunk.chunk_id,
                     rel_path: new_rel.to_owned(),
-                    content: chunk.content,
+                    content,
                 });
             }
         }

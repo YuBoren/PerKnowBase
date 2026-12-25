@@ -11,4 +11,4 @@ max_items: number,
 /**
  * 最多占用字节。
  */
-max_bytes: bigint, };
+max_bytes: number, };

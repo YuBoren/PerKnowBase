@@ -7,8 +7,8 @@ CSV（stdlib csv）、独立图片（IMAGE 块）；以及 DOCX/PDF 内嵌 png/j
 
 - 纯函数为主：`parse_html`/`parse_csv` 收文本；`parse_binary` 收 bytes 并返回 `FormatResult`（含资产 bytes）。
   资产文件由 server 写到调用方给的 `cache_dir/assets/`（只有 cache 打开时才产出抽取图块）。
-- 定位：PDF 用 `SourceLocation.pdf(page 1-based)`；CSV/XLSX 用 `SourceLocation.table(sheet[, row])`；
-  DOCX/HTML 用 `SourceLocation.text(line)`（DOCX 为文档顺序“逻辑行号”，HTML 为源码真实行号）；
+- 定位：PDF/DOCX 用 `SourceLocation.pdf(page 1-based)`（DOCX 按显式分页符/lastRenderedPageBreak 近似）；
+  CSV/XLSX 用 `SourceLocation.table(sheet[, row])`；HTML 用 `SourceLocation.text(line)`（源码真实行号）；
   图片用 `SourceLocation.image(file)`，独立图片 file == 其 rel_path，抽取图 file == `assets/...`。
 - 错误：加密/损坏 PDF → PARSE_FAILED(encrypted_pdf/invalid_pdf)；坏 docx/xlsx → PARSE_FAILED(invalid_docx/invalid_xlsx)；
   依赖缺失 → PARSE_FAILED(parser_dependency_missing)。空内容 → 空 blocks，由 native_parser 统一补 EMPTY_TEXT。
@@ -318,13 +318,31 @@ def _docx(data: bytes, with_assets: bool) -> FormatResult:
         raise NativeParseError(f"cannot read docx: {exc.__class__.__name__}", reason="invalid_docx") from exc
 
     blocks: list[models.Block] = []
-    line = 1
+    # DOCX 不能可靠还原排版后的真实页码；按显式分页符与 Word 保存的
+    # lastRenderedPageBreak 近似分页（至少给出页级定位，不再向用户显示无意义的逻辑行号）。
+    page = 1
     table_index = 0
+
+    def page_breaks(element) -> int:
+        try:
+            from docx.oxml.ns import qn
+
+            count = 0
+            for br in element.iter(qn("w:br")):
+                if br.get(qn("w:type")) == "page":
+                    count += 1
+            count += len(list(element.iter(qn("w:lastRenderedPageBreak"))))
+            return count
+        except Exception:  # noqa: BLE001 - 分页提示尽力而为
+            return 0
+
     try:
         for item in document.iter_inner_content():
             if isinstance(item, Paragraph):
+                breaks = page_breaks(item._element)
                 text = item.text.strip()
                 if not text:
+                    page += breaks
                     continue
                 style_name = item.style.name if item.style is not None else ""
                 kind, level = _paragraph_kind(style_name or "")
@@ -333,19 +351,20 @@ def _docx(data: bytes, with_assets: bool) -> FormatResult:
                         len(blocks),
                         kind,
                         text,
-                        models.SourceLocation.text(line, line + max(0, text.count("\n"))),
+                        models.SourceLocation.pdf(page),
                         level=level,
                     )
                 )
-                line += max(1, text.count("\n") + 1)
+                page += breaks
             elif isinstance(item, Table):
+                breaks = page_breaks(item._element)
                 table_index += 1
                 raw_rows: list[tuple[str, ...]] = []
                 for row in item.rows:
                     raw_rows.append(tuple(cell.text.strip() for cell in row.cells))
                 rows = _normalize_rows(raw_rows)
                 if not rows:
-                    line += 1
+                    page += breaks
                     continue
                 sheet = f"table-{table_index}"
                 blocks.append(
@@ -353,12 +372,12 @@ def _docx(data: bytes, with_assets: bool) -> FormatResult:
                         len(blocks),
                         "TABLE",
                         None,
-                        models.SourceLocation.text(line, line + len(rows) - 1),
+                        models.SourceLocation.pdf(page),
                         table=models.TableData(sheet=sheet, rows=rows),
                         metadata={"sheet": sheet},
                     )
                 )
-                line += len(rows)
+                page += breaks
     except Exception as exc:  # noqa: BLE001
         raise NativeParseError(f"cannot read docx: {exc.__class__.__name__}", reason="invalid_docx") from exc
 
@@ -393,7 +412,7 @@ def _docx(data: bytes, with_assets: bool) -> FormatResult:
             assets = []
             blocks = [block for block in blocks if block.block_type != "IMAGE"]
 
-    return FormatResult(blocks=tuple(blocks), assets=tuple(assets))
+    return FormatResult(blocks=tuple(blocks), page_count=page, assets=tuple(assets))
 
 
 # --------------------------------------------------------------------------- PDF

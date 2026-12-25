@@ -13,14 +13,15 @@ const MODE_LABEL: Record<HistoryRecord["mode"], string> = {
   test: t("search.modeTest"),
 };
 
-/** 单条检索历史卡片：可展开命中快照；复现 / 删除；命中 `alive=false` 置灰禁跳。 */
+/**
+ * 单条检索历史卡片：可展开命中快照；「复现」只展开本页保存的当次快照，
+ * 不重新检索、不占用检索标签；命中 `alive=false` 置灰禁跳。
+ */
 export function HistoryRecordCard({
   record,
-  onReproduce,
   onDelete,
 }: {
   record: HistoryRecord;
-  onReproduce: (record: HistoryRecord) => void;
   onDelete: (record: HistoryRecord) => void;
 }) {
   const kbId = useAppStore((state) => state.kbId);
@@ -53,7 +54,15 @@ export function HistoryRecordCard({
           {record.degraded ? <span className="history-card__badge">{t("history.degraded")}</span> : null}
         </button>
         <div className="history-card__actions">
-          <button type="button" className="kb-action" onClick={() => onReproduce(record)}>
+          <button
+            type="button"
+            className="kb-action"
+            aria-pressed={expanded}
+            onClick={() => {
+              setOpenError(null);
+              setExpanded(true);
+            }}
+          >
             {t("history.reproduce")}
           </button>
           <button type="button" className="kb-action kb-action--danger" onClick={() => onDelete(record)}>

@@ -335,7 +335,7 @@
 | `mode` | `SearchMode` | |
 | `hybrid` | `HybridSpec` | 便于复现 |
 | `top_k` | u32 | |
-| `result_summary` | string | ≤200 字，纯文本摘要（不存 LLM 全文） |
+| `result_summary` | string | ≤200 字，纯文本摘要：总结模式为当时 LLM 答案截断（不存 LLM 全文），极简/测试模式为前三条预览摘要；历史复现直接展示快照，不重新检索 |
 | `hit_count` | u32 | |
 | `degraded` | bool | |
 | `hits` | `HistoryHit[]` | 轻量快照，≤20 条 |
@@ -823,7 +823,7 @@
 | .txt/.log | text | native 直读 |
 | .md/.markdown | markdown | native（保留标题层级） |
 | .pdf | pdf | native（pypdf 文本层逐页抽取；`page_range` 可选；扫描件无文本 → `EMPTY_TEXT`；MinerU 留作后续可选增强，DEC-20261221-56） |
-| .docx | docx | native（python-docx；标题/段落/列表/表格/内嵌图；逻辑行号定位，DEC-20261221-56） |
+| .docx | docx | native（python-docx；标题/段落/列表/表格/内嵌图；按显式分页符/lastRenderedPageBreak 近似 `SourceLocation.pdf(page)` 定位，不接受行号定位，DEC-20261221-56/58） |
 | .html/.htm | html | native（stdlib html.parser 抽正文；源码真实行号，DEC-20261221-56） |
 | .csv | csv | native 表格读取 → `table` 块（`sheet` 为文件名，DEC-20261221-56） |
 | .xlsx | xlsx | native（openpyxl 按 sheet 拆分 → `table` 块，`sheet` 必填）；`.xls` 尽力支持（打不开 → `PARSE_FAILED`），不计入验收（DEC-20261221-56） |

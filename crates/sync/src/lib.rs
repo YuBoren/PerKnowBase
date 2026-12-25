@@ -22,7 +22,7 @@
 //!   rename(From/To|Both) → move；目录事件 `is_dir=true`，纯目录 Modify 忽略；临时文件忽略；
 //! - passive 事件与 fs 的 active 事件进同一队列/执行器（`trigger=watch` / `active`）；
 //! - 周期兜底：每 `interval_secs` 在库空闲时起 `trigger=watch`、`scope=All` 的 All 对账任务（忙则跳过）；
-//! - `AppSettings.watch.active_sync=false` → watcher 仍挂但丢弃 passive 事件并跳过周期 tick；
+//! - `AppSettings.watch.active_sync=false` → 仅跳过应用内 `fs_*` 的主动触发；外部 watcher/passive/周期 tick 始终生效；
 //! - 进度：`sync://progress` 的 `phase` 为 `scanning`（开始）→ `indexing`（逐项，≥200ms 节流）→ `done`（终态帧）；
 //! - 单文件失败 → `file_node.error` + `partial_failed`；失败/悬空文件在下一次被动事件、周期 All 或手动
 //!   触发时自动重试（no-op 条件不满足）；`fs_refresh` 仍复用 `sync_trigger` 的任务（`op_id = task_id`）。

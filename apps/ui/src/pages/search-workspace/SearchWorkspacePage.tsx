@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { EmptyState } from "../../components/EmptyState";
 import { PageHeader } from "../../components/PageHeader";
@@ -7,10 +7,12 @@ import { SearchHitCard } from "../../components/SearchHitCard";
 import { SummaryAnswer } from "../../components/SummaryAnswer";
 import { TabBar } from "../../components/TabBar";
 import { useSearch } from "../../features/search/use-search";
+import type { SearchTypeFilter } from "../../features/search/search-request";
 import { MAX_TABS, useTabStore } from "../../features/tabs/tab-store";
 import type { SearchTab } from "../../features/tabs/tab-store";
 import { errorText } from "../../lib/errors";
-import type { SearchMode } from "../../lib/tauri-api";
+import { commands } from "../../lib/tauri-api";
+import type { AppSettings, SearchMode } from "../../lib/tauri-api";
 import { useAppStore } from "../../lib/store/app-store";
 import { t } from "../../locales/zh-CN";
 
@@ -36,10 +38,17 @@ export function SearchWorkspacePage() {
   const activateTab = useTabStore((state) => state.activateTab);
   const setQuery = useTabStore((state) => state.setQuery);
   const setMode = useTabStore((state) => state.setMode);
+  const setTopK = useTabStore((state) => state.setTopK);
+  const setTypeFilter = useTabStore((state) => state.setTypeFilter);
   const setScrollTop = useTabStore((state) => state.setScrollTop);
   const clearAutoRun = useTabStore((state) => state.clearAutoRun);
   const kbId = useAppStore((state) => state.kbId);
   const search = useSearch();
+  const [appSettings, setAppSettings] = useState<AppSettings | null>(null);
+
+  useEffect(() => {
+    void commands.settings_get_app().then(setAppSettings).catch(() => undefined);
+  }, []);
 
   const activeTab = tabs.find((tab) => tab.id === activeTabId);
   const resultsRef = useRef<HTMLDivElement>(null);
@@ -51,7 +60,10 @@ export function SearchWorkspacePage() {
       return;
     }
     clearAutoRun(tab.id);
-    void search(tab.id, tab.query, kbId, tab.mode);
+    void search(tab.id, tab.query, kbId, tab.mode, {
+      topK: tab.topK,
+      typeFilter: tab.typeFilter,
+    });
   }, [activeTab, kbId, search, clearAutoRun]);
 
   // 切换标签后在绘制前恢复其结果滚动位置（新检索时 `beginSearch` 已把 store 滚动位清 0，
@@ -80,8 +92,16 @@ export function SearchWorkspacePage() {
     if (!activeTab || !kbId) {
       return;
     }
-    void search(activeTab.id, activeTab.query, kbId, activeTab.mode);
+    void search(activeTab.id, activeTab.query, kbId, activeTab.mode, {
+      topK: activeTab.topK,
+      typeFilter: activeTab.typeFilter,
+    });
   }, [activeTab, kbId, search]);
+
+  const topKOptions = appSettings?.display.top_k_options?.length
+    ? appSettings.display.top_k_options
+    : [5, 10, 20];
+  const defaultTopK = appSettings?.search.top_k ?? 10;
 
   return (
     <section className="page">
@@ -131,6 +151,35 @@ export function SearchWorkspacePage() {
                 {mode.label}
               </button>
             ))}
+          </div>
+          <div className="search-panel__filters">
+            <label>
+              类型筛选
+              <select
+                value={activeTab.typeFilter}
+                onChange={(event) => setTypeFilter(activeTab.id, event.target.value as SearchTypeFilter)}
+              >
+                <option value="all">全部</option>
+                <option value="text">文本（可解析文档）</option>
+                <option value="image">图片</option>
+              </select>
+            </label>
+            <label>
+              返回条数
+              <select
+                value={String(activeTab.topK ?? defaultTopK)}
+                onChange={(event) => setTopK(activeTab.id, Number(event.target.value))}
+              >
+                {[...new Set([...topKOptions, defaultTopK, activeTab.topK ?? defaultTopK])]
+                  .sort((a, b) => a - b)
+                  .map((value) => (
+                    <option key={value} value={value}>{value}</option>
+                  ))}
+              </select>
+            </label>
+            {appSettings ? (
+              <span className="muted">预览 {appSettings.display.preview_chars} 字符 · 读取设置后对新检索生效</span>
+            ) : null}
           </div>
           <div className="search-panel__results" ref={resultsRef} onScroll={handleScroll}>
             <SearchPanelBody tab={activeTab} kbId={kbId} onRetry={handleSubmit} />

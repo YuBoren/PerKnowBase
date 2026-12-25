@@ -17,6 +17,8 @@
 
 W4（多格式 + 图片 + 历史/设置）已完成并收尾：A 完成索引快照导入导出、`kb_rebuild` 编排、设置导入导出与 0.1.6 契约落版；B 完成 `IndexService::snapshot/restore`（Tantivy + Qdrant 组合快照）、多语种 CLIP 图片向量化与 `SearchFilters` 全链路；C 完成 PDF/docx/html/csv/xlsx/图片 native 解析、图片块嵌入分流，并修复 sidecar 长路径缓存失败；D 完成历史 UI、设置导入导出与通用/高级设置、多格式/图片结果展示。W4 收尾确认 `DEC-20261221-56/57` 为 Accepted，`contracts/data-model.md` §5.2 已改为 native 解析路径；`onnx` 分支保护已由仓库管理员确认（W4-X2 完成）。
 
+W4 验收反馈修复（2026-12-25，见 DEC-20261225-58）：历史“复现”改为页内展示当次保存的 `result_summary`/`hits` 快照，不再重检索、不占检索标签；`active_sync=false` 只关闭应用内 `fs_*` 主动触发，外部资源管理器变化仍由 watcher/周期兜底自动同步；设置页补齐存储地址/历史上限/混合权重/RRF/档位并加悬浮说明，检索请求实时读取 `top_k`/`preview_chars`/通道与权重，导入设置后自动刷新；新增知识库高级配置（分块策略可编辑，Embedding 当前固定只读展示）、三模式类型筛选（全部/文本/图片）、返回条数下拉、非文本预览“强制显示”门禁、图片改名后块摘要/跳转定位同步、DOCX 页级定位、建库目录图形化选择。
+
 ## 2. Phase-1 里程碑
 
 | 周 | 目标 | 出口判据 |
@@ -38,7 +40,7 @@ W4（多格式 + 图片 + 历史/设置）已完成并收尾：A 完成索引快
 |---|---|---|---|
 | W5-A1 | Windows 打包与资源分发 | 未开始 | 安装包/便携包可独立运行；Qdrant、ORT 1.17.3、distiluse 文本模型与 CLIP 图片模型随包分发或受控下载；`ORT_DYLIB_PATH`/`PKE_EMBED_MODEL_DIR`/`PKE_IMAGE_MODEL_DIR` 在安装版可用；先补 DEC/许可 |
 | W5-A2 | CI / 质量门禁与许可复核 | 未开始 | CI 全绿（含 `onnx` required check）；打包产物可安装冒烟；复核 LICENSES 中模型/ORT/Qdrant/Python 依赖条目 |
-| W5-A3 | 设置面板暂缓项补齐 | 未开始 | 评估并接入 `default_hybrid`、`storage_root`、`history_limit`、`top_k_options` 等 W4-D2 暂缓组件；校验/错误提示齐全 |
+| W5-A3 | 多模型 Embedding 运行时与模型切换 | 未开始 | 在 W5-A1 分发能力基础上支持可选文本/图片模型并保证索引维度/模型元数据一致；当前构建固定 distiluse + CLIP（设置页只读说明） |
 
 ### B — 检索与 AI
 
@@ -88,6 +90,9 @@ W4（多格式 + 图片 + 历史/设置）已完成并收尾：A 完成索引快
 - 完整混合检索需确认 `<app_data>/qdrant/bin/qdrant(.exe)` 存在；缺失时自动 BM25-only 属预期降级。旧库/旧 collection 首次检索会按文本+图片模型自动重建向量索引（`rebuild_vectors`，首次可能较慢）。
 - LLM：设置页启用后使用 `AppSettings.llm` + 系统凭据库密钥（`settings_set_llm_secret`）；默认 `enabled=false` 可用开发兜底环境变量 `PKE_LLM_*`；无配置时总结模式降级为拼接上下文。
 - 导出默认含索引快照（`kb/index/**`、`manifest.index.tantivy=true`）；快照失败降级为不含索引并带 `index_warning`，导入优先 `restore`，失败/无快照则整库重建。Qdrant 快照体积/耗时与磁盘峰值为 W5 性能项（W5-B2）。
+- 历史“复现”只展开本页保存的快照（`result_summary`/命中 preview/定位），不重新检索、不新建检索标签；`alive=false` 仅禁止跳转，摘要仍按当时内容展示。历史快照不随文件改名/删除改写。
+- `watch.active_sync` 只控制应用内 `fs_*` 写操作后的主动触发；关闭后外部资源管理器中的新增/修改/删除仍由 `notify` watcher（约 500ms 去抖）和 `interval_secs` 周期兜底自动同步；手动“刷新/手动更新”始终可全量对账。
+- 设置保存后：检索默认值（`search.top_k`/`display.preview_chars`/`search.default_hybrid`/`rrf_k`）对新检索生效；固定 Embedding 模型当前只读，分块策略变更需重建索引；DOCX 定位为近似页（`P.pdf`），PDF 为真实页。
 - 新依赖按 BAN-20 先 DEC + `LICENSES/`（W4-C1 Python sidecar 依赖已登记 §1b）；模型与 ORT/Qdrant 的分发/打包归 W5。sidecar 集成测试（`sidecar_roundtrip`、`multiformat_fixtures`）需 Python 能 import `perknow_parsers` 且 W4 依赖已安装（本机已装；`cargo test -p perknow-pipeline --test sidecar_roundtrip` 已验证通过）。
 
 **新会话阅读顺序**：`AGENTS.md` §1 → 本文件 → `decisions.md` §3 索引 → 与任务相关的契约/代码。

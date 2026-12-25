@@ -10,7 +10,7 @@ use std::sync::{Mutex, MutexGuard};
 use perknow_contracts::{
     AppError, AppResult, DocumentChunk, ErrorCode, FileError, FileNode, HistoryFilter, HistoryHit,
     HistoryPage, HistoryRecord, IndexStatus, KbMetaRow, KbSettings, MergeJournalEntry, MergeOpRow,
-    ParseStatus, RebuildStateRow, SyncTask, SCHEMA_VERSION,
+    ParseStatus, RebuildStateRow, SourceLocation, SyncTask, SCHEMA_VERSION,
 };
 use perknow_core::now_ms;
 use rusqlite::types::Value as SqlValue;
@@ -1146,6 +1146,27 @@ impl MetadataRepo for SqliteKbRepo {
             ids.push(row.map_err(error::db)?);
         }
         Ok(ids)
+    }
+
+    fn chunk_update_image_path(&self, kb_id: &str, chunk_id: &str, new_rel: &str) -> AppResult<()> {
+        let guard = self.lock()?;
+        let location = wire::to_json(&SourceLocation::Image {
+            file: new_rel.to_owned(),
+        })?;
+        guard
+            .execute(
+                "UPDATE chunk SET content = ?3, content_hash = ?4, source_location = ?5 \
+                 WHERE kb_id = ?1 AND chunk_id = ?2",
+                params![
+                    kb_id,
+                    chunk_id,
+                    new_rel,
+                    perknow_core::content_hash(new_rel),
+                    location
+                ],
+            )
+            .map_err(error::db)?;
+        Ok(())
     }
 
     fn sync_task_create(&self, task: &SyncTask) -> AppResult<()> {

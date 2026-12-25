@@ -1,7 +1,7 @@
 # 决策日志（decisions.md）
 
 > **作用**：异步、版本化的上下文沉淀。会影响对方模块的决定，先写这里，再改契约，再改代码；聊天里的结论不算数。
-> **日志版本**：`v1.14`　|　**基线**：`contract_version = 0.1.6`　|　**最近更新**：2026-12-22
+> **日志版本**：`v1.15`　|　**基线**：`contract_version = 0.1.6`　|　**最近更新**：2026-12-25
 > **追加式**：条目只允许改 `状态` 与追加 `后续` 行，不删除、不改写既成事实。历史版本由 git 提供。
 > 阅读方式：先看 §3 索引，找与自己模块相关的 `Accepted` 条目，按“影响”执行。
 
@@ -70,6 +70,7 @@
 
 | 编号 | 标题 | 状态 | 影响 | 契约版本 |
 |---|---|---|---|---|
+| DEC-20261225-58 | W4 验收修复：历史页内快照复现、`active_sync` 仅控应用内主动事件、设置项/检索默认值生效、类型筛选、图片改名定位与 DOCX 页级定位 | Accepted | A、B、C、D | 0.1.6（行为/文档澄清，无 wire 字段变化） |
 | DEC-20261221-57 | W4-C2 sidecar round-trip 长路径失败根因（Windows MAX_PATH 缓存临时文件名）与 `\\?\` 修复 | Accepted | C、A、B | 0.1.6 |
 | DEC-20261221-56 | W4-C1 多格式解析：sidecar native 扩展 PDF/docx/html/csv/xlsx/图片（pypdf + python-docx + openpyxl） | Accepted | C、A、B、D | 0.1.6 |
 | DEC-20261221-55 | W4-A2 `kb_rebuild` 初版编排：整库重建 + `rebuild_state` 断点 + 设置快照对齐 | Accepted | A、B、C、D | 0.1.6（实现） |
@@ -137,6 +138,34 @@
 ## 4. 决策详情（最新在上）
 
 
+### DEC-20261225-58 W4 验收修复：历史页内快照复现、active_sync 边界、设置生效与多格式/图片体验收敛
+
+- 日期：2026-12-25　决策者：A/B/C/D（验收反馈收敛）　状态：Accepted　契约版本：0.1.6（不改 wire 字段/命令/枚举；更新说明与生成 TS 注释类型）
+- 影响：A（设置/检索接线、KB 高级配置、目录选择）、B（历史快照呈现、检索默认值、类型筛选）、C（watcher 语义、图片改名块定位、DOCX 分页定位）、D（历史/设置/搜索/浏览器 UI）　通知：@A @B @C @D　关联：W4 验收问题与建议，DEC-20261221-51/56、FR-03/FR-08/FR-12
+
+**决定**：
+1. **历史复现改为页内快照**：`HistoryRecord.result_summary` 与 `hits`（含 `preview`/`rel_path`/`source_location`）保持记录时快照不变；总结模式的 `result_summary` 保存当时 LLM 答案截断的纯文本摘要（≤200 字，不存 LLM 全文），极简/测试模式保持前三条预览摘要。历史页“复现”只展开本页保存的快照，不调用检索命令、不调用 `openReproduceTab`、不导航/不占检索标签。`alive=false` 仅禁止跳转，仍显示原摘要与预览；`history` 表/契约字段不新增。
+2. **`watch.active_sync` 边界**：该开关只决定应用内 `fs_*` 写操作发出的 `SyncSource::Active` 事件是否主动入队（false 时丢弃 active 事件）；`notify` watcher 的 passive 事件与周期兜底 tick **始终运行**，不再受 `active_sync` 控制。设置页标签与悬浮说明写明“外部文件监听始终生效”。本条覆盖 DEC-20261221-51 ⑤ 中“false 丢弃 passive/tick”的旧实现，索引/历史/API 不变。
+3. **设置页完整可见与生效**：高级组暴露 `storage.storage_root`、`storage.history_limit.{max_items,max_bytes}`、`search.default_hybrid`（通道/权重）、`search.rrf_k`、`search.top_k`、`display.preview_chars`、`display.top_k_options`、`watch.{interval_secs,active_sync}`；保存沿用 `settings_update_app`。检索请求每次读取最新 `AppSettings`：`top_k`/`preview_chars`/混合通道与权重/RRF 来自设置，支持每标签 `topK` 覆盖（候选档位来自 `top_k_options`）。历史存储字节在 UI 以 MB 编辑；`HistoryLimit.max_bytes` 的 ts-rs 输出仅标注为 `number`（u64 线上仍为整数，无契约字段改变），避免前端 BigInt 序列化问题。设置导入后同时重载 LLM 与 AppSettings 状态并重置表单，无需手动刷新。
+4. **设置项说明**：设置页为 RRF 常数添加悬浮/可见说明（`Σ 权重/(k+名次)`，k 默认 60，越大越平滑）；为 `display.top_k_options` 添加说明（检索页返回条数下拉候选档位），并新增档位编辑。
+5. **高级配置**：设置页增加“当前知识库高级配置”，读写 `settings_get_kb`/`settings_update_kb`：分块策略/`max_chars`/`overlap_chars`/`code_aware` 可编辑，`requires_rebuild=true` 时确认后调用 `kb_rebuild`；Embedding 当前运行时固定为 `distiluse-base-multilingual-cased-v2-int8`（768 维）+ CLIP 图片模型，页面展示模型/维度/图片开关为只读并说明多模型切换留待 W5 分发支持（不写入与运行时不一致的 model_id）。
+6. **检索粗粒度类型筛选**：所有模式共用请求过滤器；`all` 不加过滤，`image` 传 `file_types=["image"]`，`text` 传全部可解析文本格式（text/markdown/pdf/docx/html/csv/xlsx/json/notebook/code，不含 image/other）。每标签独立保存 `topK` 与 `typeFilter`。
+7. **无法文本预览的文件**：知识依据浏览页点击 image/pdf/docx/xlsx/other 等二进制/文档文件时，不调用 `fs_read_text`，先显示“不支持直接预览”提示；仅点击“强制显示”才读取文本，避免默认显示乱码/二进制；检索命中卡的非文本类型直接走系统应用打开。
+8. **图片改名后的快照一致性**：`move_node` 对独立图片块调用存储新增的 `chunk_update_image_path`，同步更新 `chunk.content`（搜索摘要）、`content_hash`、`source_location.file`（跳转目标），并继续更新索引路径；不再出现可打开新文件但显示旧路径/旧图片定位。历史记录仍按契约保留旧快照，不随之改写。
+9. **DOCX 页级定位**：DOCX 不再使用文档顺序逻辑行号；按显式分页符与 `w:lastRenderedPageBreak` 近似分页，`SourceLocation.pdf(page)`，`page_count` 为近似页数（至少 1）；单页 fixture `summary.docx` 期望 `page_count=1`。PDF 继续真实页级定位；HTML 保持源码行号。
+10. **目录选择图形化**：知识库管理页“从目录建库”的源目录与设置页数据存储地址增加系统目录选择对话框（`@tauri-apps/plugin-dialog`，已有依赖），仍允许手工校正输入。
+
+**理由**：验收反馈直指 W4 的交互/语义偏差：历史“复现”名不副实、监督开关误伤外部 watcher、设置只写不生效、二进制预览与图片改名定位不一致。修复在既有契约/命令内完成，不需改 schema、无需新增依赖或 bump 契约版本。
+
+**影响**：
+- [x] A：`use-app-settings`/`SettingsPage`/`KbAdvancedSettings`、`HistoryLimit.max_bytes` ts 类型标注、`SearchedRequest` 读取设置、KB 目录选择
+- [x] B：检索过滤器/默认值接线由 D 完成；历史快照字段未变；`perknow-search` 无后端字段改动
+- [x] C：`watcher.rs`/`service.rs` 主动事件门控、`worker.rs` 图片改名块更新、`python/parsers/native_formats.py` DOCX 页级定位、manifest 期望
+- [x] D：历史卡片/页面、搜索筛选/返回条数、设置可见/导入刷新/悬浮说明、知识库浏览强制预览
+- [x] 契约：`contracts/data-model.md` §5.2 DOCX 定位说明；`apps/ui/src/lib/tauri-api` 生成物仅 `HistoryLimit.ts` 数值类型标注；DEC 索引/后续
+
+**回滚**：恢复旧前端提交与 `worker.rs` 的 `chunk_update_image_path` 调用、恢复 watcher `auto_sync_enabled` 检查、恢复 DOCX 文本行号及 manifest `page_count=null` 即可；无 schema 迁移。
+
 ### DEC-20261221-57 W4-C2 本机 sidecar round-trip 长路径失败：根因（Windows MAX_PATH 缓存临时文件名）与 `\\?\` 修复
 
 - 日期：2026-12-21　决策者：C　状态：Accepted　契约版本：0.1.6（无契约改动）
@@ -175,6 +204,8 @@
 ⑩ **fixtures 回归**：新增 `python/parsers/tests/test_integration_fixtures.py`，读取 `tests/integration/fixtures/manifest.json` 对 12 个 fixture 逐个调用 native 解析并断言 `block_types`(exact 或包含)/`text_contains`/`page_count`/`warnings`/`table`(csv rows/cols/sheet、xlsx sheets)/`images`；`manifest.json` 中 pdf/docx/html/csv/xlsx 的 `parser` 标签由 `mineru` 改为 `native`（与实现一致，字节/hash 不变）。Rust 侧新增 `crates/pipeline/tests/multiformat_fixtures.rs` 可选（依赖安装时跑：真实 sidecar）不强制——本 DEC 先用 Python 回归（CI python 作业装依赖）；如 A 愿意在 rust 作业加 pip install，可再补 Rust 端到端 fixtures。旧 sidecar golden/协议测试不变（golden 的 `parse_file` 回放只在 format 属于 native kinds 时改 kind，期望样例用 text 类）。**实现时核实**：`docx/summary.docx` 字节中并不含 manifest 原列的 `椭偏仪`（那是 xlsx `Params` 的内容；生成脚本与解包核实），已从 docx 的 `expect.text_contains` 移除并更新 `manifest.updated_at=2026-12-21`，样例字节/hash 不变、`check_fixtures.py` 通过。
 
 **理由**：W4-C1 判据“PDF/docx/html/xlsx/csv/图片：sidecar/native 解析、错误映射、缓存与 fixtures 回归”；MinerU 安装体积/渠道未定且当前环境没有，轻量 pure-Python/成熟库足以覆盖 W4 验收样例与常见文档；把解析放 sidecar native 模式可直接复用既有缓存/协议/错误映射。新依赖均为宽松许可（MIT/BSD/PSF），仅 sidecar 进程使用。
+
+**后续（2026-12-25，W4 验收）**：④ 中 DOCX “逻辑行号”定位被验收反馈改为页级定位：按显式分页符与 `w:lastRenderedPageBreak` 近似分页，输出 `SourceLocation.pdf(page)` 并上报近似 `page_count`（至少为 1）；`contracts/data-model.md` §5.2 与 `tests/integration/fixtures/manifest.json`（`docx/summary.docx` 期望 `page_count=1`）已同步，HTML 仍为源码行号。其余 ⑥–⑩ 不变（DEC-20261225-58）。
 
 **影响**：
 - [x] C：`python/parsers/src/perknow_parsers/native_parser.py`（+formats）、`server.py`（binary 分支/资产写）、`cache.py`（write_assets）、`pyproject.toml` 依赖；`python/parsers/README.md`
@@ -294,6 +325,8 @@
 ⑧ **进度/终态收尾（W3-C3）**：阶段 `scanning`（开始）→ `indexing`（逐项，≥200ms 节流合并）→ `done`（强制终态帧，`done=total`；空任务 `0/0`）。调整收尾顺序：先 `persist_task` + `record_finish`（清 `running_task_id`、写 `last_success_at/last_error`）→ 发 `done` 帧 → `maybe_start_next`，保证订阅方收到终态帧后立刻查 `sync_status` 不再看到已完成任务为 running。缓存：不变量“hash 未变且已入库 → 不调 parser；hash 变化才 parse（`SidecarParser` 按 file_id+parser_version+options_hash+content_hash 自行缓存，命中不启 sidecar），改回旧内容时可命中缓存”；补测试验证。
 
 **理由**：FR-08/F-06 要求文件增删改后手动或自动更新索引（默认监听周期 1 分钟、可配置）；立项报告“被动监听：系统定时同步”，DEC-20261026-04 定 Rust `notify`。W3-C1/C2 要求在 W2 active 增量执行器之上补被动发现与四类事件；`notify` 是矩阵允许但未登记的依赖，故先 DEC + LICENSES。起停需在 open/close 生命周期触发，而 kbcrate 不依赖 sync，最小改动是外壳命令层。
+
+**后续（2026-12-25，W4 验收）**：⑤ 中“`active_sync=false` 丢弃 passive 事件并跳过周期 tick”的做法被验收反馈否定（关闭“写操作后自动同步”会误伤资源管理器中的外部文件变化）。按 DEC-20261225-58 改为：`active_sync` 只门控 `SyncSource::Active`（应用内 `fs_*` 写操作主动事件）；`notify` passive 事件与周期 tick 始终执行。`watcher.rs` 移除 `auto_sync_enabled` 检查，`service.rs::submit_event` 对 Active 事件读取设置；更新同步集成测试 `set_interval_restarts_watcher_and_external_changes_ignore_active_sync_toggle`。
 
 **影响**：
 - [x] C：`crates/sync/Cargo.toml`（+notify 8.2.0）、`src/watcher.rs`（分类/去抖/监听任务/周期 tick + 单测）、`src/service.rs`（start/stop/set_interval、passive 入队、Watch 触发、周期任务）、`src/worker.rs`（终态帧顺序/注释）、`src/lib.rs` 文档、`README.md`；`Cargo.lock`

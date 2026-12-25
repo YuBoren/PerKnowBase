@@ -1,5 +1,6 @@
 import type { FormEvent } from "react";
 import { useCallback, useEffect, useState } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
 
 import { EmptyState } from "../../components/EmptyState";
 import { PageHeader } from "../../components/PageHeader";
@@ -214,6 +215,17 @@ export function KbManagePage() {
     await runDelete(item);
   }
 
+  async function chooseSourceDir() {
+    try {
+      const selected = await open({ directory: true, multiple: false, title: "选择知识库源目录" });
+      if (typeof selected === "string" && selected) {
+        setSourceDir(selected);
+      }
+    } catch {
+      // 取消或对话框不可用时保留当前输入。
+    }
+  }
+
   const runManualSync = useCallback(async () => {
     if (!currentKbId) {
       setNotice("请先打开一个知识库，再执行手动更新。");
@@ -302,10 +314,13 @@ export function KbManagePage() {
           className="kb-form__input kb-form__input--wide"
           value={sourceDir}
           onChange={(event) => setSourceDir(event.target.value)}
-          placeholder={TEXT.sourcePlaceholder}
+          placeholder="选择或输入源目录（会完整复制，不修改源文件）"
           aria-label={TEXT.sourcePlaceholder}
           disabled={busy}
         />
+        <button type="button" className="kb-action" onClick={() => void chooseSourceDir()} disabled={busy}>
+          选择目录
+        </button>
         <button type="submit" className="kb-form__submit" disabled={busy}>
           {TEXT.create}
         </button>

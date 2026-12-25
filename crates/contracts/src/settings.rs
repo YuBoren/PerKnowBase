@@ -18,6 +18,7 @@ pub struct HistoryLimit {
     /// 最多保留条数。
     pub max_items: u32,
     /// 最多占用字节。
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub max_bytes: u64,
 }
 

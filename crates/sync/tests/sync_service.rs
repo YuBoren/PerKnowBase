@@ -1442,7 +1442,7 @@ async fn parser_cache_hit_skips_sidecar_when_content_returns_to_cached_version()
 }
 
 #[tokio::test]
-async fn set_interval_restarts_watcher_and_active_sync_toggle_gates_passive_events() {
+async fn set_interval_restarts_watcher_and_external_changes_ignore_active_sync_toggle() {
     let f = fixture("watch_settings");
     f.sync.start(&f.kb_id).await.expect("start watcher");
     f.sync
@@ -1462,7 +1462,7 @@ async fn set_interval_restarts_watcher_and_active_sync_toggle_gates_passive_even
     })
     .await;
 
-    // active_sync=false：watcher 仍挂，但 passive 事件被丢弃。
+    // active_sync=false 只关闭应用内 fs_* 主动触发；外部文件变化仍由 watcher 自动监听。
     let mut settings = f
         .app_repo
         .app_settings_get()
@@ -1472,16 +1472,17 @@ async fn set_interval_restarts_watcher_and_active_sync_toggle_gates_passive_even
     f.app_repo
         .app_settings_put(&settings)
         .expect("put settings");
-    f.write("ignored.md", "should be ignored temporarily");
-    tokio::time::sleep(Duration::from_millis(1600)).await;
-    assert!(f
-        .kb_repo
-        .file_get(&f.kb_id, "ignored.md")
-        .expect("file_get")
-        .is_none());
+    f.write("external.md", "external change with active sync disabled");
+    wait_until(|| {
+        matches!(
+            f.kb_repo.file_get(&f.kb_id, "external.md").ok().flatten(),
+            Some(node) if node.index_status == IndexStatus::Indexed
+        )
+    })
+    .await;
     assert!(f.sync.status(&f.kb_id).await.expect("status").watched);
 
-    // 重新启用 → 新的变化恢复自动同步；手动 All 能把停用期间漏掉的文件补回来。
+    // 重新启用 active_sync 后，外部变化继续自动同步。
     settings.watch.active_sync = true;
     f.app_repo
         .app_settings_put(&settings)
@@ -1494,18 +1495,8 @@ async fn set_interval_restarts_watcher_and_active_sync_toggle_gates_passive_even
         )
     })
     .await;
-    assert!(f
-        .kb_repo
-        .file_get(&f.kb_id, "ignored.md")
-        .expect("file_get")
-        .is_none());
-    f.sync
-        .trigger(&f.kb_id, SyncScope::All)
-        .await
-        .expect("manual rescan");
-    wait_idle(&f.sync, &f.kb_id).await;
     assert!(matches!(
-        f.kb_repo.file_get(&f.kb_id, "ignored.md").ok().flatten(),
+        f.kb_repo.file_get(&f.kb_id, "external.md").ok().flatten(),
         Some(node) if node.index_status == IndexStatus::Indexed
     ));
 
@@ -1803,6 +1794,54 @@ async fn image_files_route_image_chunks_to_image_embedder() {
             file: "pics/diagram.png".to_owned()
         }
     );
+
+    // 图片改名：块内容（搜索摘要）与 source_location.file（跳转目标）必须随 move 更新，
+    // 而不是只更新 file_node / 索引 payload。
+    let renamed_abs = f.files_root.join("pics/renamed-diagram.png");
+    std::fs::rename(&image_abs, &renamed_abs).expect("rename png");
+    sync.submit(SyncEvent {
+        event_id: "ev-image-move".to_owned(),
+        kb_id: f.kb_id.clone(),
+        rel_path: "pics/renamed-diagram.png".to_owned(),
+        kind: SyncEventKind::Move,
+        old_rel_path: Some("pics/diagram.png".to_owned()),
+        is_dir: false,
+        detected_at: now_rfc3339_ms(),
+        source: SyncSource::Passive,
+    });
+    wait_idle(&sync, &f.kb_id).await;
+    let renamed_node = f
+        .kb_repo
+        .file_get(&f.kb_id, "pics/renamed-diagram.png")
+        .expect("file_get renamed")
+        .expect("renamed image node");
+    assert_eq!(renamed_node.file_id, node.file_id);
+    let moved_chunk = f
+        .kb_repo
+        .chunk_get(&f.kb_id, &chunk_ids[0])
+        .expect("chunk_get renamed")
+        .expect("renamed image chunk");
+    assert_eq!(moved_chunk.content, "pics/renamed-diagram.png");
+    assert_eq!(
+        moved_chunk.source_location,
+        SourceLocation::Image {
+            file: "pics/renamed-diagram.png".to_owned()
+        }
+    );
+    assert_eq!(chunk.chunk_id, moved_chunk.chunk_id);
+    assert_eq!(
+        embedder.image_calls.load(Ordering::SeqCst),
+        1,
+        "move must not re-embed"
+    );
+    let renamed_hits = f
+        .index
+        .search_bm25_hits(&f.kb_id, "renamed", 10)
+        .expect("bm25 renamed image");
+    assert_eq!(renamed_hits.len(), 1);
+    assert_eq!(renamed_hits[0].rel_path, "pics/renamed-diagram.png");
+    // 注意：SearchService 以元数据库 chunk.source_location 为权威（见 search/service.rs），
+    // 索引原始 payload 的 source_location 不参与检索结果定位；上面已断言 DB 中定位已更新。
 
     let _ = std::fs::remove_dir_all(&f.base);
 }

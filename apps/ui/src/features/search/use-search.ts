@@ -2,9 +2,10 @@ import { useCallback } from "react";
 
 import { toAppError } from "../../lib/errors";
 import { commands } from "../../lib/tauri-api";
-import type { SearchMode } from "../../lib/tauri-api";
+import type { AppSettings, SearchMode } from "../../lib/tauri-api";
 import { useTabStore } from "../tabs/tab-store";
 import { buildSearchRequest } from "./search-request";
+import type { SearchTypeFilter } from "./search-request";
 
 /**
  * 三模式检索执行器：按 `mode` 分发到 `search_minimal` / `search_summary` / `search_test`，
@@ -19,13 +20,33 @@ export function useSearch() {
   const failSearch = useTabStore((state) => state.failSearch);
 
   return useCallback(
-    async (tabId: string, query: string, kbId: string, mode: SearchMode) => {
+    async (
+      tabId: string,
+      query: string,
+      kbId: string,
+      mode: SearchMode,
+      options?: { topK?: number | null; typeFilter?: SearchTypeFilter },
+    ) => {
       const trimmed = query.trim();
       if (!trimmed) {
         return;
       }
       beginSearch(tabId);
-      const request = buildSearchRequest({ kbId, query: trimmed, tabId, mode });
+      let settings: AppSettings | null = null;
+      try {
+        settings = await commands.settings_get_app();
+      } catch {
+        // 设置读取失败时按契约默认值检索；不让设置故障阻断检索。
+      }
+      const request = buildSearchRequest({
+        kbId,
+        query: trimmed,
+        tabId,
+        mode,
+        settings,
+        topK: options?.topK ?? null,
+        typeFilter: options?.typeFilter ?? "all",
+      });
       try {
         if (mode === "summary") {
           const result = await commands.search_summary(request);

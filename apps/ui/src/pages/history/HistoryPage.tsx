@@ -1,6 +1,5 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
-import { useNavigate } from "react-router-dom";
 
 import { EmptyState } from "../../components/EmptyState";
 import { HistoryRecordCard } from "../../components/HistoryRecordCard";
@@ -8,7 +7,6 @@ import { PageHeader } from "../../components/PageHeader";
 import { EMPTY_FILTER_FORM } from "../../features/history/history-filter";
 import type { HistoryFilterForm } from "../../features/history/history-filter";
 import { useHistory } from "../../features/history/use-history";
-import { useTabStore } from "../../features/tabs/tab-store";
 import { errorText } from "../../lib/errors";
 import { useAppStore } from "../../lib/store/app-store";
 import type { HistoryRecord, SearchMode } from "../../lib/tauri-api";
@@ -23,12 +21,10 @@ const MODE_OPTIONS: ReadonlyArray<{ value: "all" | SearchMode; label: string }> 
 
 /**
  * 检索历史页（owner：D）。列表/筛选/复现由 `history_list`/`history_delete`/`history_clear` 驱动；
- * 复现经 `openReproduceTab` 跳检索页自动执行；命中 `alive=false` 置灰禁跳。
+ * 「复现」只在历史页展开当次保存的快照（不重新检索、不新建检索标签）；命中 `alive=false` 置灰禁跳。
  */
 export function HistoryPage() {
   const kbId = useAppStore((state) => state.kbId);
-  const openReproduceTab = useTabStore((state) => state.openReproduceTab);
-  const navigate = useNavigate();
   const { records, total, hasMore, loading, error, applyFilter, loadMore, remove, clearAll } =
     useHistory(kbId);
 
@@ -47,13 +43,6 @@ export function HistoryPage() {
   function handleReset() {
     setForm(EMPTY_FILTER_FORM);
     void applyFilter(EMPTY_FILTER_FORM);
-  }
-
-  function handleReproduce(record: HistoryRecord) {
-    const id = openReproduceTab(`复现 ${record.query.slice(0, 20)}`, record.query, record.mode);
-    if (id) {
-      navigate("/search");
-    }
   }
 
   function handleDelete(record: HistoryRecord) {
@@ -151,7 +140,6 @@ export function HistoryPage() {
             <HistoryRecordCard
               key={record.history_id}
               record={record}
-              onReproduce={handleReproduce}
               onDelete={handleDelete}
             />
           ))}
