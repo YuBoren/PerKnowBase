@@ -66,7 +66,12 @@ export function SummaryAnswer({ summary }: { summary: SummaryResponse }) {
               <button type="button" className="citation-list__link" onClick={() => jump(citation.ref_no)}>
                 [{citation.ref_no}] {citation.rel_path}
               </button>
-              <span className="citation-list__loc">{formatSourceLocation(citation.source_location)}</span>
+              <span className="citation-list__loc">
+                {formatSourceLocation(
+                  citation.source_location,
+                  citation.rel_path.toLowerCase().endsWith(".docx") ? "docx" : undefined,
+                )}
+              </span>
               {citation.quote ? <span className="citation-list__quote">{citation.quote}</span> : null}
             </li>
           ))}

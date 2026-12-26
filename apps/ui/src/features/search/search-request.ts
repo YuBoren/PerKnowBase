@@ -1,32 +1,80 @@
 import { uuidv7 } from "../../lib/id/uuid";
-import type { SearchMode, SearchRequest } from "../../lib/tauri-api";
+import type { AppSettings, FileKind, HybridSpec, SearchFilters, SearchMode, SearchRequest } from "../../lib/tauri-api";
 
 export const DEFAULT_TOP_K = 10;
 export const DEFAULT_PREVIEW_CHARS = 240;
 
+/** 粗粒度检索类型筛选：文本（可解析为文本块的所有格式）/ 图片。 */
+export type SearchTypeFilter = "all" | "text" | "image";
+
+/** 所有可解析为文本类内容的 FileKind；`other` 不可解析，不算文本。 */
+export const TEXT_FILE_TYPES: FileKind[] = [
+  "text",
+  "markdown",
+  "pdf",
+  "docx",
+  "html",
+  "csv",
+  "xlsx",
+  "json",
+  "notebook",
+  "code",
+];
+
+/** 由应用设置得到默认检索通道；无设置时用契约默认 hybrid{0.5,0.5,k=60}。 */
+export function defaultHybridFromSettings(settings: AppSettings | null | undefined): HybridSpec {
+  if (settings?.search.default_hybrid) {
+    return settings.search.default_hybrid;
+  }
+  return {
+    kind: "hybrid",
+    weights: { bm25: 0.5, vector: 0.5 },
+    rrf_k: settings?.search.rrf_k ?? 60,
+  };
+}
+
+export function buildSearchFilters(typeFilter: SearchTypeFilter = "all"): SearchFilters | null {
+  if (typeFilter === "all") {
+    return null;
+  }
+  return {
+    file_types: typeFilter === "image" ? ["image"] : [...TEXT_FILE_TYPES],
+    rel_path_prefix: null,
+    chunk_types: [],
+    mtime_after: null,
+  };
+}
+
 /**
  * 组装检索请求（`search_minimal` / `search_summary` / `search_test` 三命令共用）。
  *
- * 命令与 `mode` 必须一致（`contracts/interface-contracts.md` §4）：极简 → `minimal`、
- * 总结 → `summary`、测试 → `test`。W2 默认走混合检索（BM25+向量+RRF）；Qdrant/嵌入
- * 不可用时由后端降级为 BM25-only 并在 `SearchResult.retrieval.degraded` / `warnings` 说明。
+ * 默认返回条数、预览字符上限、混合权重、RRF 常数均来自 `AppSettings`；调用方可用
+ * `topK` 覆盖本次返回条数。`typeFilter` 对所有模式生效：图片→`file_types=[image]`，
+ * 文本→全部可解析文本格式（排除 image/other）。
  */
 export function buildSearchRequest(args: {
   kbId: string;
   query: string;
   tabId: string | null;
   mode: SearchMode;
+  settings?: AppSettings | null;
+  topK?: number | null;
+  typeFilter?: SearchTypeFilter;
 }): SearchRequest {
+  const settings = args.settings ?? null;
+  const topK = args.topK ?? settings?.search.top_k ?? DEFAULT_TOP_K;
+  const previewChars = settings?.display.preview_chars ?? DEFAULT_PREVIEW_CHARS;
+  const hybrid = defaultHybridFromSettings(settings);
   return {
     request_id: uuidv7(),
     kb_id: args.kbId,
     query: args.query,
     mode: args.mode,
-    top_k: DEFAULT_TOP_K,
-    hybrid: { kind: "hybrid", weights: { bm25: 0.5, vector: 0.5 }, rrf_k: 60 },
-    filters: null,
+    top_k: topK,
+    hybrid,
+    filters: buildSearchFilters(args.typeFilter ?? "all"),
     scope: "local",
     tab_id: args.tabId,
-    options: { include_preview: true, preview_chars: DEFAULT_PREVIEW_CHARS },
+    options: { include_preview: true, preview_chars: previewChars },
   };
 }

@@ -1,6 +1,6 @@
 # 数据模型契约（data-model）
 
-> 版本：`contract_version = 0.1.6`　|　owner：A（存储/表结构）、B（Qdrant payload、Tantivy schema）、C（解析缓存、ParsedDocument）
+> 版本：`contract_version = 0.1.7`　|　owner：A（存储/表结构）、B（Qdrant payload、Tantivy schema）、C（解析缓存、ParsedDocument）
 > 规定：磁盘布局、核心领域对象字段、枚举与状态机、SQLite 表结构、向量/全文索引结构、导出包、版本与迁移。
 > **字段命名、类型、必填性是硬约束**；实现偏离即视为契约违规。
 
@@ -335,11 +335,13 @@
 | `mode` | `SearchMode` | |
 | `hybrid` | `HybridSpec` | 便于复现 |
 | `top_k` | u32 | |
-| `result_summary` | string | ≤200 字，纯文本摘要（不存 LLM 全文） |
+| `result_summary` | string | ≤200 字，纯文本摘要：总结模式为当时 LLM 答案截断（不存 LLM 全文），极简/测试模式为前三条预览摘要；历史复现直接展示快照，不重新检索 |
 | `hit_count` | u32 | |
 | `degraded` | bool | |
 | `hits` | `HistoryHit[]` | 轻量快照，≤20 条 |
 | `created_at` | time | |
+| `summary` | `SummaryResponse \| null` | 0.1.7 新增；`mode=summary` 的新记录保存当时完整回答快照（含引用/降级/模型/用量），旧记录或其他模式为 `null`；`history_list` 为轻量返回 `null`，`history_get` 返回完整快照 |
+| `prompt` | `PromptPackage \| null` | 0.1.7 新增；`mode=test` 的新记录保存当时完整提示词包快照，旧记录或其他模式为 `null`；`history_list` 返回 `null`，`history_get` 返回完整快照 |
 
 `HistoryHit`：`chunk_id`、`file_id`、`rel_path`、`file_type`、`source_location`、`preview`(≤240 字)、`score`、`rank`、`alive`(bool：文件当前是否仍存在且 hash 未变)。
 
@@ -352,7 +354,7 @@
 | 分组 | 字段 | 说明 |
 |---|---|---|
 | `storage` | `storage_root`(abs)、`history_limit`(`{max_items, max_bytes}`) | 修改 `storage_root` 需迁移提示，本期只允许“新建库生效” |
-| `watch` | `interval_secs`(10..=3600, 默认 60)、`active_sync`(bool) | 默认监听周期 1 分钟（FR-08） |
+| `watch` | `interval_secs`(10..=3600, 默认 60)、`active_sync`(bool，兼容字段固定 true) | 默认周期兜底 1 分钟（FR-08）；外部变化由 notify watcher 即时触发，周期只是漏事件兜底；应用内写操作始终自动触发，不再提供 active_sync 开关（DEC-20261225-58 续修） |
 | `search` | `default_hybrid`(`HybridSpec`)、`top_k`(默认 10)、`rrf_k`(默认 60) | 混合检索权重 |
 | `display` | `top_k_options[]`、`preview_chars`(80..=2000, 默认 240) | 显示项数/预览大小 |
 | `llm` | `LlmCfg` + `enabled`(bool) | 密钥不入 JSON，只存 `has_key` |
@@ -720,8 +722,12 @@
 | `hit_count` | INTEGER | NOT NULL |
 | `degraded` | INTEGER | NOT NULL DEFAULT 0 |
 | `created_at` | INTEGER | NOT NULL |
+| `summary_json` | TEXT | NULL（migration 0003；`SummaryResponse` JSON 快照） |
+| `prompt_json` | TEXT | NULL（migration 0003；`PromptPackage` JSON 快照） |
 
 索引：`INDEX(kb_id, created_at DESC)`；`INDEX(kb_id, mode)`。
+
+> `0003_history_snapshots.sql`（`SCHEMA_VERSION` 2→3，contract 0.1.7）：新增 `summary_json`/`prompt_json` 可空列，旧记录保持 NULL；同时把旧版 DOCX `file_node` 标记为 `parse_status=pending`、`index_status=stale`，由 `native-2` 重解析后以页级定位替换旧逻辑行号（无需重建其他格式）。
 
 **`history_hit`**（软引用轻量快照）
 
@@ -823,7 +829,7 @@
 | .txt/.log | text | native 直读 |
 | .md/.markdown | markdown | native（保留标题层级） |
 | .pdf | pdf | native（pypdf 文本层逐页抽取；`page_range` 可选；扫描件无文本 → `EMPTY_TEXT`；MinerU 留作后续可选增强，DEC-20261221-56） |
-| .docx | docx | native（python-docx；标题/段落/列表/表格/内嵌图；逻辑行号定位，DEC-20261221-56） |
+| .docx | docx | native（python-docx；标题/段落/列表/表格/内嵌图；按显式分页符/lastRenderedPageBreak 近似 `SourceLocation.pdf(page)` 定位，不接受行号定位，DEC-20261221-56/58） |
 | .html/.htm | html | native（stdlib html.parser 抽正文；源码真实行号，DEC-20261221-56） |
 | .csv | csv | native 表格读取 → `table` 块（`sheet` 为文件名，DEC-20261221-56） |
 | .xlsx | xlsx | native（openpyxl 按 sheet 拆分 → `table` 块，`sheet` 必填）；`.xls` 尽力支持（打不开 → `PARSE_FAILED`），不计入验收（DEC-20261221-56） |

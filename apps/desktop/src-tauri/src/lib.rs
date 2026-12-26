@@ -84,8 +84,51 @@ fn resolve_default_app_data<R: tauri::Runtime>(
     }
 }
 
+/// 打包产物自检（W5-A1/A2）：`PerKnowBase.exe --self-check [--self-check-out <file>]`。
+/// 不启动 Tauri 窗口；检查随包资源（ORT/模型/Qdrant）并尝试真正构建嵌入器。
+/// 退出码：0 = 通过；2 = 资源/模型缺失或不可用。报告默认写到 `<app_data>/self-check.json`。
+fn run_self_check() -> ! {
+    use std::io::Write as _;
+    use std::path::PathBuf;
+    let args: Vec<String> = std::env::args().collect();
+    let out_arg = args
+        .iter()
+        .position(|arg| arg == "--self-check-out")
+        .and_then(|index| args.get(index + 1))
+        .map(PathBuf::from);
+    let app_data = std::env::var_os("PERKNOW_APP_DATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            if let Some(base) = std::env::var_os("APPDATA") {
+                return PathBuf::from(base).join("com.perknowbase.desktop");
+            }
+            if let Some(base) = std::env::var_os("HOME") {
+                return PathBuf::from(base)
+                    .join(".local")
+                    .join("share")
+                    .join("com.perknowbase.desktop");
+            }
+            std::env::temp_dir().join("perknowbase-self-check")
+        });
+    let out = out_arg.unwrap_or_else(|| app_data.join("self-check.json"));
+    let (ok, report) = services::self_check(app_data);
+    if let Some(parent) = out.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let text = serde_json::to_string_pretty(&report).unwrap_or_else(|_| report.to_string());
+    let _ = std::fs::write(&out, &text);
+    // GUI 子系统下 stdout 可能不可见；退出码与报告文件才是权威。
+    let _ = writeln!(std::io::stdout(), "{text}");
+    std::process::exit(if ok { 0 } else { 2 });
+}
+
 /// 启动 Tauri 应用（被 `main.rs` 调用）。
 pub fn run() {
+    // W5-A1/A2：打包产物自检模式（不启动窗口）。
+    if std::env::args().any(|arg| arg == "--self-check") {
+        run_self_check();
+    }
+
     // WebView2 在 Tauri Builder 构造时就会读取该环境变量，必须在 setup 之前设置。
     // dev 态统一放到工作区 `.tmp`，避免受限环境写 AppData 失败。
     #[cfg(debug_assertions)]

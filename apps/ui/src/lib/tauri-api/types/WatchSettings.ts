@@ -9,6 +9,6 @@ export type WatchSettings = {
  */
 interval_secs: number, 
 /**
- * `fs_*` 写操作后是否主动触发同步。
+ * 旧版兼容字段：固定为 `true`（W4 验收续修起不再作为开关；应用内 `fs_*` 写操作始终主动触发同步）。
  */
 active_sync: boolean, };

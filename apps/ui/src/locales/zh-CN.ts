@@ -26,7 +26,7 @@ const DICT = {
   "search.noKb": "请先在“知识库”页打开一个知识库。",
   "search.openFailed": "无法打开该位置。",
   "search.openFailedPathChanged": "原文件已变更或删除，无法跳转。",
-  "search.openExternalHint": "该格式不支持内联预览，点击用系统应用打开。",
+  "search.openExternalHint": "该格式不支持内联文本预览，点击查看可用操作（系统应用打开/定位/手动更新/删除/强制显示）。",
   "search.modeMinimal": "极简",
   "search.modeSummary": "总结",
   "search.modeTest": "测试",

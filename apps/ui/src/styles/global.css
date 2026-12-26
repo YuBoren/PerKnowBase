@@ -343,6 +343,29 @@ body {
   flex: 1;
 }
 
+.search-panel__filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.search-panel__filters label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.search-panel__filters select {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text);
+  padding: 4px 6px;
+}
+
 .search-panel__submit {
   border: 1px solid var(--accent);
   border-radius: 6px;
@@ -1037,5 +1060,4 @@ body {
   width: 100%;
   box-sizing: border-box;
 }
-
 

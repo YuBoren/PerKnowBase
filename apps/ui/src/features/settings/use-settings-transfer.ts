@@ -2,13 +2,13 @@ import { useCallback, useState } from "react";
 
 import { toAppError } from "../../lib/errors";
 import { commands } from "../../lib/tauri-api";
-import type { AppError } from "../../lib/tauri-api";
+import type { AppError, AppSettings } from "../../lib/tauri-api";
 
 /**
  * 设置导入/导出（W4-D2）：`settings_export` / `settings_import` + 剪贴板复制。
  * 导出返回 JSON 文本由调用方展示；导入成功后经 `onImported` 通知刷新（如 LLM 面板）。
  */
-export function useSettingsTransfer(onImported?: () => void) {
+export function useSettingsTransfer(onImported?: (settings: AppSettings) => void | Promise<void>) {
   const [exported, setExported] = useState<string | null>(null);
   const [importText, setImportText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -43,9 +43,9 @@ export function useSettingsTransfer(onImported?: () => void) {
     setBusy(true);
     setError(null);
     try {
-      await commands.settings_import({ json: importText });
+      const imported = await commands.settings_import({ json: importText });
       setImportText("");
-      onImported?.();
+      await onImported?.(imported);
       return true;
     } catch (failure) {
       setError(toAppError(failure));

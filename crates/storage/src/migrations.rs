@@ -42,6 +42,11 @@ pub const KB_MIGRATIONS: &[Migration] = &[
         name: "0002_file_is_dir",
         sql: include_str!("../migrations/kb/0002_file_is_dir.sql"),
     },
+    Migration {
+        version: 3,
+        name: "0003_history_snapshots",
+        sql: include_str!("../migrations/kb/0003_history_snapshots.sql"),
+    },
 ];
 
 /// 应用级库的账本表名。
@@ -157,7 +162,7 @@ mod tests {
     #[test]
     fn kb_chain_creates_core_tables() {
         let mut conn = memory();
-        assert_eq!(run_kb(&mut conn).expect("migrate"), 2);
+        assert_eq!(run_kb(&mut conn).expect("migrate"), 3);
         for table in ["kb_meta", "file_node", "file_hash", "chunk", "settings"] {
             let found: i64 = conn
                 .query_row(
@@ -170,7 +175,7 @@ mod tests {
         }
         assert_eq!(
             applied_version(&conn, KB_LEDGER).expect("applied version"),
-            2
+            3
         );
         let has_is_dir: i64 = conn
             .query_row(
@@ -180,6 +185,16 @@ mod tests {
             )
             .expect("is_dir column");
         assert_eq!(has_is_dir, 1);
+        for column in ["summary_json", "prompt_json"] {
+            let found: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM pragma_table_info('history') WHERE name = ?1",
+                    params![column],
+                    |row| row.get(0),
+                )
+                .expect("history column");
+            assert_eq!(found, 1, "missing history column {column}");
+        }
     }
 
     #[test]
@@ -190,5 +205,60 @@ mod tests {
             .expect("tamper ledger");
         let error = run_kb(&mut conn).expect_err("checksum mismatch must fail");
         assert_eq!(error.code, perknow_contracts::ErrorCode::KbCorrupted);
+    }
+
+    #[test]
+    fn migration_0003_marks_legacy_docx_with_valid_enum_values() {
+        let conn = memory();
+        conn.execute_batch(
+            "CREATE TABLE history (history_id TEXT PRIMARY KEY);
+             CREATE TABLE file_node (file_id TEXT PRIMARY KEY, kind TEXT NOT NULL, \
+                 parse_status TEXT NOT NULL, index_status TEXT NOT NULL);
+             INSERT INTO file_node VALUES ('old-docx', 'docx', 'parsed', 'indexed');
+             INSERT INTO file_node VALUES ('md', 'markdown', 'parsed', 'indexed');
+             INSERT INTO file_node VALUES ('failed-docx', 'docx', 'failed', 'indexed');",
+        )
+        .expect("old schema");
+        let sql = KB_MIGRATIONS
+            .iter()
+            .find(|migration| migration.version == 3)
+            .expect("migration 3")
+            .sql;
+        conn.execute_batch(sql).expect("apply 0003");
+
+        let status: (String, String) = conn
+            .query_row(
+                "SELECT parse_status, index_status FROM file_node WHERE file_id = 'old-docx'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("docx status");
+        assert_eq!(status, ("pending".to_owned(), "stale".to_owned()));
+        let untouched: (String, String) = conn
+            .query_row(
+                "SELECT parse_status, index_status FROM file_node WHERE file_id = 'md'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("md status");
+        assert_eq!(untouched, ("parsed".to_owned(), "indexed".to_owned()));
+        let failed: String = conn
+            .query_row(
+                "SELECT parse_status FROM file_node WHERE file_id = 'failed-docx'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("failed status");
+        assert_eq!(failed, "failed");
+        for column in ["summary_json", "prompt_json"] {
+            let found: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM pragma_table_info('history') WHERE name = ?1",
+                    params![column],
+                    |row| row.get(0),
+                )
+                .expect("history column");
+            assert_eq!(found, 1);
+        }
     }
 }

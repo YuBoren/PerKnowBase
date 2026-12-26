@@ -1,4 +1,4 @@
-import type { SourceLocation } from "../tauri-api";
+import type { FileKind, SourceLocation } from "../tauri-api";
 
 /** 展示层格式化（BAN-22：后端只给原始值）。 */
 
@@ -46,8 +46,15 @@ export function formatTimestamp(value: string): string {
   );
 }
 
-/** 把跳转定位渲染成人读的短标签（如 `L42–48`、`P7`、`Sheet1`、`cell 5`）。 */
-export function formatSourceLocation(loc: SourceLocation): string {
+/**
+ * 把跳转定位渲染成人读的短标签（如 `L42–48`、`P7`、`Sheet1`、`cell 5`）。
+ * 旧版 DOCX 记录可能是逻辑行号（`text`）；页级定位上线后统一按近似页 `P1` 兼容显示，
+ * 等待迁移后的后台重解析替换为真实近似页。
+ */
+export function formatSourceLocation(loc: SourceLocation, fileType?: FileKind): string {
+  if (fileType === "docx" && loc.kind === "text") {
+    return "P1";
+  }
   switch (loc.kind) {
     case "text":
       return loc.line_start === loc.line_end ? `L${loc.line_start}` : `L${loc.line_start}–${loc.line_end}`;

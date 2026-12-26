@@ -316,7 +316,7 @@
         "F-12"
       ],
       "expect": {
-        "page_count": null,
+        "page_count": 1,
         "block_types_exact": false,
         "text_contains": [
           "薄膜测量摘要",
@@ -329,7 +329,7 @@
             "二氧化硅"
           ]
         },
-        "notes": "docx 无页码概念，定位退回文件级或行号（由 pipeline 决定并在 PR 说明）。"
+        "notes": "DOCX 采用近似页级定位（显式分页符/lastRenderedPageBreak）；单页样例 page_count=1，不再显示逻辑行号。"
       }
     },
     {

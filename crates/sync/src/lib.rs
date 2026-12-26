@@ -22,10 +22,21 @@
 //!   rename(From/To|Both) → move；目录事件 `is_dir=true`，纯目录 Modify 忽略；临时文件忽略；
 //! - passive 事件与 fs 的 active 事件进同一队列/执行器（`trigger=watch` / `active`）；
 //! - 周期兜底：每 `interval_secs` 在库空闲时起 `trigger=watch`、`scope=All` 的 All 对账任务（忙则跳过）；
-//! - `AppSettings.watch.active_sync=false` → watcher 仍挂但丢弃 passive 事件并跳过周期 tick；
+//! - 应用内 `fs_*` 主动事件始终入队（`active_sync` 仅为旧版兼容字段，固定 true）；外部 watcher/passive/周期 tick 始终生效；
 //! - 进度：`sync://progress` 的 `phase` 为 `scanning`（开始）→ `indexing`（逐项，≥200ms 节流）→ `done`（终态帧）；
 //! - 单文件失败 → `file_node.error` + `partial_failed`；失败/悬空文件在下一次被动事件、周期 All 或手动
 //!   触发时自动重试（no-op 条件不满足）；`fs_refresh` 仍复用 `sync_trigger` 的任务（`op_id = task_id`）。
+//!
+//! # W5-C 质量收敛（DEC-20261226-60）
+//!
+//! - 任务取消：`SyncServiceImpl::cancel_task(task_id) -> bool`（§3.6 trait 外固有方法；外壳 `kb_cancel_op`
+//!   对 fs_refresh 的 `op_id = task_id` 及任何 sync task_id 转发）。取消是协作式安全点：parser.parse 收到
+//!   该 token，条目/事件/文件检查点在开始、parse/chunk 后、embed 后与改索引前；进入“删旧点→upsert→
+//!   chunk_replace→node indexed”后不响应取消。取消后任务 `cancelled` + `sync://progress done`，
+//!   `last_error` 不写；未进索引写的文件回退 `pending/pending,error=null`，旧块/旧索引保留；事件批次
+//!   当前+后续事件原序重入队且不自动重启，等下一次触发/周期兜底恢复。
+//! - 索引写重试覆盖 process_file upsert/delete、delete_node、move update_path、unsupported 清理；
+//!   持续失败 `parse_status=parsed,index_status=stale`，下次对账（no-op 不满足）重试恢复。
 
 #![deny(unsafe_code)]
 #![warn(rust_2018_idioms)]

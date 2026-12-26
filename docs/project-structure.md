@@ -295,6 +295,8 @@ tests/
 | `gen-types.ps1` / `.sh` | Rust→TS 类型与 command client 生成 | D（A 评审） | 改契约后 |
 | `dev.*` | 一键起 Tauri + Vite + sidecar（开发态） | D | 本地 |
 | `run-desktop.ps1` | 构建 UI/桌面，复制 exe 到普通目录并以 Medium 完整性启动（普通模式验收） | A | 本地普通模式 |
+| `fetch-embedding-model.ps1` | 下载并校验文本（distiluse）+ 图片（CLIP）ONNX 模型到 `<app_data>/models`（不入库） | A | 首次运行/换机 |
+| `package-windows.ps1` | W5-A1：打 Windows x64 便携包（exe + `onnxruntime.dll` + `qdrant.exe` + 模型/瘦包 + `resources/manifest.json`），`-Smoke` 解压自检 | A | 发布/打包 |
 
 **Phase-0 现状**：前五个脚本已可跑（用法与降级行为见 `scripts/README.md`）；`gen-types` 与 `dev` 由 D 在 Phase-1 提供。
 

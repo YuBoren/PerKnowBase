@@ -1,6 +1,6 @@
 # perknow-sync（L3）
 
-> owner：C　|　状态：W3 已实现（手动/自动同步：`notify` 被动监听 + 去抖 + 周期兜底 + 四类事件）　|　契约：见下
+> owner：C　|　状态：W5 质量收敛（手动/自动同步 + 幂等/失败恢复补测 + 任务取消；W3 的 `notify` 监听/去抖/周期兜底保持）　|　契约：见下
 
 ## 职责
 
@@ -14,10 +14,10 @@
 |---|---|
 | `src/ports.rs` | `SyncService` trait（§3.6 签名逐字对齐） |
 | `src/router.rs` | `route_event` 纯路由（无副作用）；单测 5 条 |
-| `src/service.rs` | `SyncServiceImpl`：每库运行期状态（running/pending/watched/watcher/last_*）、`trigger`、`submit` 入队、`maybe_start_next`（按事件 source 定 `trigger=watch|active`）、`start/stop/set_interval`、`spawn_watch_scan`（周期 All 对账） |
+| `src/service.rs` | `SyncServiceImpl`：每库运行期状态（running/pending/watched/watcher/last_*）、`trigger`、`submit` 入队、`maybe_start_next`（按事件 source 定 `trigger=watch|active`）、`start/stop/set_interval`、`spawn_watch_scan`（周期 All 对账）、**任务取消令牌登记/`cancel_task(task_id)`（W5-C1 固有方法，不改 trait）** |
 | `src/watcher.rs` | `notify` 监听（W3-C1）：`WatchRoot` 路径归一化、`ChangeHint` 分类、`Debouncer` 500ms 去抖合并、`build_sync_events`、`spawn_watcher`/`watcher_loop`（事件通道 + 去抖截止 + 周期 tick）；单测 6 条 |
-| `src/worker.rs` | 任务执行：scope → 工作清单（no-op 判定/删除）；事件 → `route_event` 分支；parse（缓存复用）→ chunk → embed → index → metadata；move 只改路径；`index_write_with_retry`（retryable 的 `INDEX_UNAVAILABLE` 最多 3 次 ×50ms） |
-| `tests/sync_service.rs` | 真实 SQLite + 真实 Tantivy(BM25) + 真实 RecursiveChunker + 真实 `notify` watcher（临时目录）；parser 为可计数/可模拟缓存的替身（不启 sidecar）；12 条集成测试 |
+| `src/worker.rs` | 任务执行：scope → 工作清单（no-op 判定/删除）；事件 → `route_event` 分支；parse（缓存复用）→ chunk → embed → index → metadata；move 只改路径；`index_write_with_retry`（retryable 的 `INDEX_UNAVAILABLE` 最多 3 次 ×50ms，覆盖 process_file upsert/delete、delete_node、move update_path、unsupported 清理）；**取消检查点/`mark_cancelled`/`requeue_events`/`mark_index_stale` 修正 parse_status=parsed（W5-C1）** |
+| `tests/sync_service.rs` | 真实 SQLite + 真实 Tantivy(BM25) + 真实 RecursiveChunker + 真实 `notify` watcher（临时目录）；parser 为可计数/可模拟缓存的替身（不启 sidecar；取消测试里模拟 cancel→CANCELLED），另 1 条大 CSV+图片用真实 SidecarParser（缺 Python 依赖 skip）；**17 条集成测试** |
 
 ## 行为口径
 
@@ -33,8 +33,7 @@
   abort 并在新间隔下重挂（“重排 watcher”）。
 - **`start`/`stop`（真实 watcher）**：`start` 幂等挂 `notify::recommended_watcher`（递归 watch `<root>/files`，**不触发扫描**）；
   `stop` 幂等 abort watcher（已入队/运行中任务继续到完成，不取消）。`status.watched` 反映 watcher 任务是否在跑。
-- **`AppSettings.watch.active_sync`**：false 时 watcher 仍挂，但丢弃 passive 事件并跳过周期 tick（不自动同步）；改回 true 后新的
-  变化恢复自动同步，停用期间漏掉的文件由下一次周期 All/手动 All 补回（DEC-20261221-51）。
+- **`AppSettings.watch.active_sync`**：W4 起固定 true 并移除设置开关（DEC-20261226-59）；外部 watcher/passive 与周期 tick、应用内 fs_* 主动事件一律同步。旧字段仅为契约兼容保留（不再有门控分支）。
 
 ### 被动监听（W3-C1/C2，`notify` 8.2.2，CC0-1.0，DEC-20261221-51）
 - `notify::recommended_watcher` 回调 → tokio unbounded channel → `watcher_loop` 的 `Debouncer`（纯状态机）：
@@ -62,6 +61,14 @@
 - move 不解析不嵌入：只改 `rel_path`/`name`/`parent_id`/`file_hash.rel_path` + `index.update_path`；delete：先 `index.delete` 再 `file_delete`。
 - **失败恢复**：单文件失败写 `file_node.error`（`index_status=failed|stale`），记 `task.errors`（≤100）并继续 → `partial_failed`；
   `status.last_error` 只放摘要。失败/悬空文件在后续被动事件、周期 All/手动 All 时因 no-op 条件不满足而被重试（不设单独死信队列）。
+  **W5-C1 修正**：`mark_index_stale` 在索引写失败时置 `parse_status=parsed` + `index_status=stale`（解析/分块/嵌入已成功，不留在 parsing）；`index_write_with_retry` 瞬时失败重试成功不重解析；持续失败时 DB 旧块保留，下次 All 重试成功后替换；**delete/update_path/unsupported 清理同样走重试**（此前仅 process_file delete/upsert；并发下 delete 瞬时失败会清元数据但留索引残影）；`sync_service.rs::transient_index_failures_retry_then_stale_file_recovers_on_rescan` 覆盖 upsert 与 delete 两条重试路径。
+
+### 任务取消与恢复（W5-C1，DEC-20261226-60）
+- 入口：`SyncServiceImpl::cancel_task(task_id) -> bool` 固有方法（§3.6 trait 不变）；外壳 `kb_cancel_op(op_id)` 在 `kb.cancel` 后可传 **SyncTask.task_id**（`sync_trigger` 返回值；`fs_refresh` 的 `OperationHandle.op_id` 就是 task_id）。未知/已完成 id → `false`（命令仍 Ok 幂等）。
+- 令牌：每个任务（手动/事件批次/周期）在领取时登记独立 `CancelToken`（`Shared.cancels`），终态移除；`parser.parse` 收到该 token（`SidecarParser` 会发 cancel/杀子进程并返回 CANCELLED）。
+- 检查点：`execute_scope`/`apply_event`/`event_delete` 每个条目/事件前；`process_file` 开始、parse 后（chunk 后）、embed 后、**删旧索引点前**。一旦进入“删旧点→upsert 新点→chunk_replace_file→node indexed”不再响应取消（无半截索引/半截块）。
+- 取消时未进入索引写的文件：`parse_status=pending,index_status=pending,error=null`（`mark_cancelled`，不算失败）；旧块/旧索引保留。取消后任务 `status=cancelled`、发 `sync://progress done` 终态帧、释放 `running_task_id`、**不写 `status.last_error`**。
+- 事件批次取消：当前事件（可能部分处理，重放幂等）+ 后续事件按原顺序 `requeue_events` 回队首；**不自动重启**（`finalize` 对 cancelled 不调 `maybe_start_next`），`pending_events` 保留，等下一次触发/周期兜底/事件再消费。手动/All/fs_refresh 取消后剩余文件同样由下一次对账恢复（pending 或 parsed+stale 都不是 no-op → 重试）。`stop` 仍不取消运行中任务（仅停 watcher）。
 
 ### 事件与进度
 - 进度 `sync://progress`：`phase = scanning`（开始）→ `indexing`（逐项，≥200ms 节流合并）→ `done`（终态帧，`done=total`；空任务 `0/0`）。
@@ -81,13 +88,13 @@
 
 - `contracts/interface-contracts.md` §3.6（服务签名）、§4（`sync_*` 命令）、§5（`sync://progress`）、§7.2（去抖 500ms / 增量时序）
 - `contracts/data-model.md` §2.10（同步对象）、§4.2（`sync_task`/`file_node`/`chunk`/`file_hash` DDL）、§4.3（单文件重解析事务）、§5.4（路由表/枚举）
-- DEC-20261221-51（notify + 去抖/周期/起停接线）、DEC-20261026-04（监听用 notify）
+- DEC-20261221-51（notify + 去抖/周期/起停接线）、DEC-20261026-04（监听用 notify）、DEC-20261226-59（active_sync 固定）、**DEC-20261226-60（W5-C1 取消/恢复/重试，W5-C2 大文件性能）**
 
 ## 测试
 
 `cargo test -p perknow-sync`：
 - 单测 11 条：router 5 条；watcher 6 条（分类、忽略、rename 模式、去抖合并、重命名链/孤立 From、canonical 根别名）。
-- 集成 12 条：manual 增量（no-op 不重解析、单文件 modify 替换旧点、mtime-only 不重解析、新增/删除、目录删除对账）；parser 失败 → partial_failed 且其它文件继续；
+- 集成 17 条：**W5** 主动/被动 create+modify+delete+move 重放幂等（只解析一次/no-op/不报错、删后重建新 file_id、一个块）；手动 All 取消→终态帧/`last_error` 空/pending→恢复全索引；事件批次取消→当前+后续事件重入队（pending=3）、不自动重启、All 恢复；flaky index 前两次瞬时失败→第 3 次成功、持续失败→stale+旧块保留→下次 All 恢复且新内容命中；真实 sidecar 5001 行 CSV + 约 1MB 图片→索引 ≤30s（本机 ~2.4s）、二次对账 no-op（~75ms、chunk id 不变）；原 manual 增量（no-op 不重解析、单文件 modify 替换旧点、mtime-only 不重解析、新增/删除、目录删除对账）；parser 失败 → partial_failed 且其它文件继续；
   单任务并发（`SYNC_IN_PROGRESS`）+ active 排队消费 + interval 校验与落设置 + start/stop 幂等 + 未注册 KB → `KB_NOT_FOUND`；
   `fs_*` active 事件驱动 create/move/modify/delete；**真实 notify watcher** 发现外部 create/modify/rename(文件+目录)/delete(文件+目录单测/整目录)；
   重复 passive 事件幂等；失败文件在下一条 passive Modify 与 All 重扫后恢复；解析缓存命中不启 sidecar（A→B→A）；`set_interval` 重挂 watcher 与

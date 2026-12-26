@@ -69,6 +69,8 @@ pub trait MetadataRepo: Send + Sync {
     fn chunk_get(&self, kb_id: &str, chunk_id: &str) -> AppResult<Option<DocumentChunk>>;
     /// 文件全部块 id，按 `seq` 升序。
     fn chunk_ids_by_file(&self, kb_id: &str, file_id: &str) -> AppResult<Vec<String>>;
+    /// 文件改名后同步独立的图片块：更新内容、哈希与 `source_location.file`（W4 验收修复）。
+    fn chunk_update_image_path(&self, kb_id: &str, chunk_id: &str, new_rel: &str) -> AppResult<()>;
     /// 插入同步任务（W2）。
     fn sync_task_create(&self, task: &SyncTask) -> AppResult<()>;
     /// 更新同步任务（W2）。

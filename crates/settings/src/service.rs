@@ -68,10 +68,13 @@ impl SettingsServiceImpl {
     }
 
     fn load_app(&self) -> AppResult<AppSettings> {
-        match self.app.app_settings_get()? {
+        let mut settings = match self.app.app_settings_get()? {
             Some(settings) => Ok(settings),
             None => Ok(default_app_settings(&self.storage_root)),
-        }
+        }?;
+        // W4 验收续修：active_sync 固定为 true（保留字段兼容旧 JSON，不再作为开关）。
+        settings.watch.active_sync = true;
+        Ok(settings)
     }
 
     fn open_kb_repo(&self, kb_id: &str) -> AppResult<SqliteKbRepo> {
@@ -90,7 +93,8 @@ impl SettingsService for SettingsServiceImpl {
 
     async fn update_app(&self, patch: AppSettingsPatch) -> AppResult<AppSettings> {
         let current = self.load_app()?;
-        let next = apply_app_patch(current, patch)?;
+        let mut next = apply_app_patch(current, patch)?;
+        next.watch.active_sync = true;
         self.app.app_settings_put(&next)?;
         Ok(next)
     }
@@ -158,6 +162,7 @@ impl SettingsService for SettingsServiceImpl {
         check_app_settings_keys(&value)?;
         let mut imported: AppSettings = serde_json::from_value(value)
             .map_err(|_| invalid("settings json does not match AppSettings"))?;
+        imported.watch.active_sync = true;
 
         // 密钥不导出也不导入：保留已存状态，避免“导入把密钥清空”。
         let existing = self.load_app()?;

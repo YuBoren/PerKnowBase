@@ -104,3 +104,23 @@ class WriteTest(unittest.TestCase):
             self.assertEqual(parsed["rel_path"], "optics/basics.md")
             leftovers = [item.name for item in fs_target.iterdir() if ".tmp-" in item.name]
             self.assertEqual(leftovers, [])
+
+    def test_write_assets_supports_long_paths_and_replaces_atomically(self):
+        """W5-C2：抽取图资产写入也走长路径保护（与 parsed.json 同一 cache_dir）。"""
+        with temp_dir() as tmp:
+            target = (
+                Path(tmp)
+                / ("a" * 70)
+                / ("b" * 70)
+                / ("c" * 70)
+            )
+            self.assertGreater(len(str(target)) + len("/assets/docx-1.png.tmp-12345"), 260)
+            cache.write_assets(target, [("assets/docx-1.png", b"PNGDATA"), ("assets/pdf-1-1.jpg", b"JPGDATA")])
+            fs_target = cache._long_path(target)
+            self.assertEqual((fs_target / "assets" / "docx-1.png").read_bytes(), b"PNGDATA")
+            self.assertEqual((fs_target / "assets" / "pdf-1-1.jpg").read_bytes(), b"JPGDATA")
+            leftovers = [item.name for item in (fs_target / "assets").iterdir() if ".tmp-" in item.name]
+            self.assertEqual(leftovers, [])
+            # 覆盖写（同一路径再次写入）保持原子替换。
+            cache.write_assets(target, [("assets/docx-1.png", b"NEWDATA")])
+            self.assertEqual((fs_target / "assets" / "docx-1.png").read_bytes(), b"NEWDATA")

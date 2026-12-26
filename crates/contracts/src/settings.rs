@@ -18,6 +18,7 @@ pub struct HistoryLimit {
     /// 最多保留条数。
     pub max_items: u32,
     /// 最多占用字节。
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub max_bytes: u64,
 }
 
@@ -40,7 +41,7 @@ pub struct WatchSettings {
     /// 监听周期秒，10..=3600。
     #[serde(default = "default_interval_secs")]
     pub interval_secs: u32,
-    /// `fs_*` 写操作后是否主动触发同步。
+    /// 旧版兼容字段：固定为 `true`（W4 验收续修起不再作为开关；应用内 `fs_*` 写操作始终主动触发同步）。
     pub active_sync: bool,
 }
 

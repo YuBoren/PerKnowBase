@@ -68,8 +68,18 @@ pub fn default_kb_settings(app: &AppSettings) -> KbSettings {
         },
         embedding: EmbeddingCfg {
             // W3-B5：真实多语种语义模型（DEC-20261219-48）；与 perknow_pipeline::SEMANTIC_MODEL_ID 一致。
-            model_id: "distiluse-base-multilingual-cased-v2-int8".to_owned(),
-            dim: 768,
+            // W5-A3：可选模型由外壳用 PKE_EMBED_MODEL_ID / PKE_EMBED_DIM 声明（缺省=distiluse 768），
+            // 新库的 settings_snapshot / vector_model 与活动嵌入器保持一致（见 DEC-20261226-62）。
+            model_id: std::env::var("PKE_EMBED_MODEL_ID")
+                .ok()
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| "distiluse-base-multilingual-cased-v2-int8".to_owned()),
+            dim: std::env::var("PKE_EMBED_DIM")
+                .ok()
+                .and_then(|value| value.trim().parse::<u32>().ok())
+                .filter(|value| *value > 0)
+                .unwrap_or(768),
             batch_size: 16,
             image_enabled: true,
         },

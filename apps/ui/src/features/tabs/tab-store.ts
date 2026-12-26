@@ -1,5 +1,6 @@
 import { create } from "zustand";
 
+import type { SearchTypeFilter } from "../search/search-request";
 import type {
   AppError,
   PromptPackage,
@@ -34,6 +35,10 @@ export type SearchTab = {
   scrollTop: number;
   /** 历史「复现」标记：为 true 时检索页挂载后自动执行一次，随后清除。 */
   autoRun: boolean;
+  /** 本次检索的返回条数覆盖；null 表示使用应用设置 `search.top_k`。 */
+  topK: number | null;
+  /** 本次检索的粗粒度类型筛选（所有模式生效）。 */
+  typeFilter: SearchTypeFilter;
 };
 
 type TabState = {
@@ -50,6 +55,8 @@ type TabState = {
   setQuery: (id: string, query: string) => void;
   /** 切换检索模式：作废当前结果，回到待检索态（查询串保留）。 */
   setMode: (id: string, mode: SearchMode) => void;
+  setTopK: (id: string, topK: number | null) => void;
+  setTypeFilter: (id: string, typeFilter: SearchTypeFilter) => void;
   beginSearch: (id: string) => void;
   finishSearch: (id: string, result: SearchResult) => void;
   finishSummary: (id: string, summary: SummaryResponse) => void;
@@ -84,6 +91,8 @@ function freshTab(id: string, title: string): SearchTab {
     error: null,
     scrollTop: 0,
     autoRun: false,
+    topK: null,
+    typeFilter: "all",
   };
 }
 
@@ -150,6 +159,12 @@ export const useTabStore = create<TabState>((set, get) => ({
           : tab,
       ),
     }));
+  },
+  setTopK: (id, topK) => {
+    set((state) => ({ tabs: patchTab(state.tabs, id, { topK }) }));
+  },
+  setTypeFilter: (id, typeFilter) => {
+    set((state) => ({ tabs: patchTab(state.tabs, id, { typeFilter }) }));
   },
   beginSearch: (id) => {
     // 新一轮检索：清错误、清三种模式的结果并把结果区滚回顶部。

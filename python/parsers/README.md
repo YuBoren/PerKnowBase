@@ -1,6 +1,6 @@
 # python/parsers — 解析 sidecar（owner：C）
 
-> W4 状态：**native 模式解析除 `other` 外的全部 FileKind**——txt/md/json/code/ipynb（W1）+ PDF/docx/HTML/CSV/XLSX/图片（W4-C1，DEC-20261221-56）；
+> W5 状态：**native 模式解析除 `other` 外的全部 FileKind**——txt/md/json/code/ipynb（W1）+ PDF/docx/HTML/CSV/XLSX/图片（W4-C1，DEC-20261221-56）+ 大文件质量/性能收敛（W5-C2，DEC-20261226-60）；
 > 解析缓存写入按 data-model §7（含 Windows 长路径保护，DEC-20261221-57）；抽取图写 `<cache_dir>/assets/`。
 > 协议：NDJSON JSON-RPC（契约 §6）；产物：`ParsedDocument`（data-model §2.4）。
 > 契约指针：`contracts/interface-contracts.md` §6、`contracts/data-model.md` §2.4/§5.2/§7、`contracts/schemas/sidecar.schema.json`。
@@ -33,10 +33,10 @@
 | kind | 解析 | 输出/定位 |
 |---|---|---|
 | text / markdown / json / code / notebook | W1 规则（段落/标题/围栏/列表/JSON 校验/ipynb cell） | `SourceLocation.text` / `notebook` |
-| PDF | pypdf 逐页 `extract_text()`；`options.page_range` 1-based 闭区间 | 每页一个有文本的 TEXT 块，`SourceLocation.pdf(page=1-based)`；`page_count`=总页数；加密→`PARSE_FAILED(encrypted_pdf)`，坏文件→`invalid_pdf`；无文本→`EMPTY_TEXT` |
+| PDF | pypdf 逐页 `extract_text()`；`options.page_range` 1-based 闭区间 | 每页一个有文本的 TEXT 块，`SourceLocation.pdf(page=1-based)`；`page_count`=总页数；**W5：单页抽取异常 → 该页 `PARTIAL` 警告（带 page 定位）并继续其余页**；加密→`PARSE_FAILED(encrypted_pdf)`，坏文件→`invalid_pdf`；无文本→`EMPTY_TEXT` |
 | DOCX | python-docx `iter_inner_content()`（正文顺序）：Heading 1..6/Title→TITLE(level)，List Bullet/Number/Paragraph→LIST，其余→TEXT；表格→TABLE(`sheet="table-N"`)；空段落跳过 | **逻辑行号** `SourceLocation.text`（每段落/表格行占连续逻辑行；docx 无页码）；内嵌 `word/media/*.{png,jpg,jpeg}`→IMAGE(`assets/docx-N.ext`，仅 cache 打开时) |
 | XLSX | openpyxl `read_only=True, data_only=True` | 每 sheet 一个 TABLE 块（`TableData.sheet=sheet 名`、rows 字符串化：None→""、整数不带 .0、日期 isoformat）；`SourceLocation.table(sheet)`（row/col=None）；空 sheet 也给空 TABLE 块（chunker 不产块）；坏文件/旧 `.xls`→`PARSE_FAILED(invalid_xlsx)` |
-| CSV | stdlib csv | 一个 TABLE 块，`sheet=rel_path 文件名`，rows=全部记录（行宽不足补 ""、末尾全空行丢弃）；`SourceLocation.table(sheet,row=0)`；空→EMPTY_TEXT |
+| CSV | stdlib csv | 一个 TABLE 块，`sheet=rel_path 文件名`，rows=全部记录（行宽不足补 ""、末尾全空行丢弃）；`SourceLocation.table(sheet,row=0)`；空→EMPTY_TEXT；**W5：解析期间字段上限临时 ≥16 MiB（解析后恢复），大单元格不再报 invalid_csv** |
 | HTML | stdlib html.parser：h1-6→TITLE(level)、p/blockquote→TEXT、li→LIST、pre→CODE、tr→TEXT（单元格 " | "）；script/style/noscript/template 丢弃 | 源码真实行号 `SourceLocation.text`；`<title>` 只在正文无块时兜底（避免与 `<h1>` 重复）；`<table>` 行按 TEXT |
 | image（jpg/jpeg/png） | 不读像素、不 OCR | 单个 IMAGE 块：`text=None`、`image.rel_path=rel_path`、`SourceLocation.image(rel_path)`、无警告 |
 | other | 不支持 | `PARSE_UNSUPPORTED`（reason=format_not_supported） |
@@ -69,7 +69,9 @@ python -m unittest discover -s python/parsers/tests -t python/parsers -v
 python tests/integration/fixtures/check_fixtures.py
 ```
 
-- **102+ 单测**：协议/模型/缓存/分发/黄金报文 + native 文本 + W4 格式（`test_native_formats.py`：CSV 行宽/sheet、HTML script 丢弃与 title 兜底、PDF page_range/加密、DOCX 抽取图/with_assets、server 写 assets、cache 长路径/资产路径守卫）+ **fixtures 回归**（`test_integration_fixtures.py` 按 manifest 断言 12 个样例的 block_types/text_contains/page_count/warnings/table/images）。
+- **112 单测**：协议/模型/缓存/分发/黄金报文 + native 文本 + W4 格式（`test_native_formats.py`：CSV 行宽/sheet、HTML script 丢弃与 title 兜底、PDF page_range/加密、DOCX 抽取图/with_assets、server 写 assets、cache 长路径/资产路径守卫）+ **fixtures 回归**（`test_integration_fixtures.py` 按 manifest 断言 12 个样例的 block_types/text_contains/page_count/warnings/table/images）。
+- **W5-C2 大文件测试**（`test_w5_quality.py`，9 条）：CSV 20001×8 行（~1.4MB 文本）/30 万字符单元格；XLSX 多 sheet 3000+500 行；PDF 80 页（80 个 pdf 定位块）；DOCX 600 段+120×4 表；HTML 4000 块；2 MiB 伪 PNG 仅元数据 IMAGE 块（不解码像素）；坏的大 xlsx/pdf/docx 在同一 server 依次 `PARSE_FAILED` 后好文件仍可解析。预算宽松（CSV <12s、XLSX <20s、PDF <20s、DOCX <15s、HTML <8s、image <1s）；本机实测 CSV ~92ms、XLSX ~605ms、PDF ~102ms、DOCX ~1756ms、HTML ~128ms、image ~0.1ms（仅指示性，耗时打印 stderr `[perf]`）。缓存长路径：`test_cache.py::test_write_assets_supports_long_paths_and_replaces_atomically`。
+- **Rust 端到端**：`crates/sync/tests/sync_service.rs::large_csv_and_image_sync_through_real_sidecar_within_budget`（真实 sidecar，5001 行 CSV+约 1MB 图片：本机全量同步 ~2.36s，≤30s NFR-01；二次 no-op ~75ms）。
 - 缓存：`parsed.json` + `meta.json` 原子写；**W4-C2** 修复 Windows 下 `<cache>/.../<hash>/parsed.json.tmp-<pid>` 超过 MAX_PATH(260) 导致的本机 sidecar round-trip INTERNAL：`cache._long_path` 对长路径加 `\\?\` 前缀（mkdir/write/replace/read_meta/write_assets），返回的 cache_path 仍为原路径。
 - 模式：`--mode native`（默认，真实解析全部格式）；`--mode echo`（空块+FALLBACK）；`--mode golden`（回放 `tests/mocks/sidecar/`）。
 - `initialize.supported_formats` 现为 11 个 FileKind（除 other）；`mineru_version` 在 native 模式下仍报 `unavailable`。

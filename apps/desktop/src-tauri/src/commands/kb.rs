@@ -4,7 +4,7 @@
 
 use perknow_contracts::{
     AppError, CreateKbRequest, ExportRequest, ImportKbRequest, KbSummary, KnowledgeBase,
-    MergeRequest, OperationHandle,
+    MergeRequest, OperationHandle, SyncScope,
 };
 use perknow_kb::KnowledgeBaseService;
 use perknow_sync::SyncService;
@@ -41,6 +41,14 @@ pub async fn kb_open(
             "sync watcher did not start after kb_open"
         );
     }
+    // 打开库即做一次增量对账：拾取应用关闭期间的外部变化，并让迁移/解析器升级标记的
+    // stale 文件（如旧 DOCX 逻辑行号 → 页级定位）在后台重解析；忙时由 watcher/周期兜底接管。
+    if let Err(error) = services.sync.trigger(&kb.kb_id, SyncScope::All).await {
+        tracing::debug!(
+            code = error.code.as_str(),
+            "initial sync reconcile was not scheduled after kb_open"
+        );
+    }
     Ok(kb)
 }
 
@@ -68,6 +76,12 @@ pub async fn kb_switch(
         tracing::warn!(
             code = error.code.as_str(),
             "sync watcher did not start after kb_switch"
+        );
+    }
+    if let Err(error) = services.sync.trigger(&kb.kb_id, SyncScope::All).await {
+        tracing::debug!(
+            code = error.code.as_str(),
+            "initial sync reconcile was not scheduled after kb_switch"
         );
     }
     Ok(kb)
@@ -109,13 +123,16 @@ pub async fn kb_rebuild(
     services.kb.rebuild_for_kb(&payload.kb_id).await
 }
 
-/// 取消长任务（幂等；未知/已完成返回 Ok）。
+/// 取消长任务（幂等；未知/已完成返回 Ok）。也接受 sync 任务 id（`fs_refresh` 的 op_id 即 task_id）。
 #[tauri::command]
 pub async fn kb_cancel_op(
     payload: KbOpIdPayload,
     services: State<'_, Services>,
 ) -> Result<(), AppError> {
-    services.kb.cancel(&payload.op_id).await
+    services.kb.cancel(&payload.op_id).await?;
+    // W5-C1：同步任务取消（事件批次/手动/周期/fs_refresh 统一按 task_id）；未知 id 返回 false，幂等。
+    let _ = services.sync.cancel_task(&payload.op_id);
+    Ok(())
 }
 
 /// 删除知识库（先停该库 watcher；删除失败且库仍打开时恢复 watcher）。
