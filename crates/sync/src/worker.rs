@@ -27,7 +27,7 @@ use perknow_fs::KbHandle;
 use perknow_storage::{HashRecord, MetadataRepo, SqliteKbRepo};
 
 use crate::router::route_event;
-use crate::service::{locate_kb, maybe_start_next, record_finish, Shared};
+use crate::service::{forget_task, locate_kb, lock_state, maybe_start_next, record_finish, Shared};
 
 /// 任务里实际要处理的条目。
 enum WorkItem {
@@ -100,7 +100,12 @@ pub(crate) fn persist_task(repo: &SqliteKbRepo, task: &SyncTask, create: bool) {
 }
 
 /// 按 `scope` 对账的任务（`manual` 手动触发与 `watch` 周期兜底共用）。
-pub(crate) async fn run_manual_task(shared: Arc<Shared>, handle: KbHandle, mut task: SyncTask) {
+pub(crate) async fn run_manual_task(
+    shared: Arc<Shared>,
+    handle: KbHandle,
+    mut task: SyncTask,
+    cancel: CancelToken,
+) {
     task.status = SyncTaskStatus::Running;
     task.started_at = Some(now_rfc3339_ms());
     persist_task(handle.repo.as_ref(), &task, false);
@@ -108,7 +113,13 @@ pub(crate) async fn run_manual_task(shared: Arc<Shared>, handle: KbHandle, mut t
     progress.report("scanning", 0, 0, None, true);
     let scope = task.scope.clone();
     let outcome = match ensure_index(&shared, &handle).await {
-        Ok(()) => execute_scope(&shared, &handle, &scope, &mut task, &mut progress).await,
+        Ok(()) => {
+            if cancel.is_cancelled() {
+                Err(AppError::cancelled())
+            } else {
+                execute_scope(&shared, &handle, &scope, &mut task, &mut progress, &cancel).await
+            }
+        }
         Err(error) => Err(error),
     };
     finalize(&shared, &handle, task, outcome, &mut progress);
@@ -131,6 +142,7 @@ pub(crate) async fn run_event_task(
     shared: Arc<Shared>,
     mut task: SyncTask,
     events: Vec<SyncEvent>,
+    cancel: CancelToken,
 ) {
     let handle = match locate_kb(&shared, &task.kb_id) {
         Ok(handle) => handle,
@@ -148,12 +160,38 @@ pub(crate) async fn run_event_task(
         finalize(&shared, &handle, task, Err(error), &mut progress);
         return;
     }
-    for event in &events {
-        if let Err(error) = apply_event(&shared, &handle, &mut task, event, &mut progress).await {
-            record_failure(&mut task, &event.rel_path, &error);
+    let mut outcome: AppResult<()> = Ok(());
+    for (index, event) in events.iter().enumerate() {
+        if cancel.is_cancelled() {
+            requeue_events(&shared, &task.kb_id, &events[index..]);
+            outcome = Err(AppError::cancelled());
+            break;
+        }
+        match apply_event(&shared, &handle, &mut task, event, &mut progress, &cancel).await {
+            Ok(_) => {}
+            Err(error) if error.code == ErrorCode::Cancelled => {
+                // 取消事件批次：当前事件（可能部分完成，重放幂等）与后续事件放回队首；
+                // 不自动重启（finalize 对 cancelled 不调用 maybe_start_next），等下一次触发/周期兜底。
+                requeue_events(&shared, &task.kb_id, &events[index..]);
+                outcome = Err(error);
+                break;
+            }
+            Err(error) => record_failure(&mut task, &event.rel_path, &error),
         }
     }
-    finalize(&shared, &handle, task, Ok(()), &mut progress);
+    finalize(&shared, &handle, task, outcome, &mut progress);
+}
+
+/// 取消事件批次时，把尚未处理（含当前）的事件放回队首（保持原顺序）。
+fn requeue_events(shared: &Shared, kb_id: &str, events: &[SyncEvent]) {
+    if events.is_empty() {
+        return;
+    }
+    let mut state = lock_state(shared);
+    let runtime = state.entry(kb_id.to_owned()).or_default();
+    for event in events.iter().rev() {
+        runtime.queue.push_front(event.clone());
+    }
 }
 
 /// 手动任务收尾：决定终态、落盘（尽力）、发最终进度、释放占位并消费排队事件。
@@ -178,8 +216,9 @@ fn finalize(
             }
         }
         Err(error) if error.code == ErrorCode::Cancelled => {
+            // 取消不是错误：终态以 task.status=cancelled 表达；last_error 不记（避免 UI 误报失败）。
             task.status = SyncTaskStatus::Cancelled;
-            last_error = Some(error.message.clone());
+            let _ = error;
         }
         Err(error) => {
             task.status = SyncTaskStatus::Failed;
@@ -194,11 +233,15 @@ fn finalize(
     ) {
         let _ = handle.repo.stats_refresh();
     }
+    let cancelled = task.status == SyncTaskStatus::Cancelled;
     persist_task(handle.repo.as_ref(), &task, false);
+    forget_task(shared, &task.task_id);
     // 先释放运行占位并更新快照，再发终态帧：订阅方收到 done 后立刻查 sync_status 不会还看到本任务 running。
     record_finish(shared, &handle.kb_id, success_at, last_error);
     progress.report("done", task.done, task.total, None, true);
-    maybe_start_next(shared, &handle.kb_id);
+    if !cancelled {
+        maybe_start_next(shared, &handle.kb_id);
+    }
 }
 
 /// 定位失败的 active 任务：无 repo 可写，只更新内存与事件。
@@ -207,6 +250,7 @@ fn abort_task(shared: &Arc<Shared>, mut task: SyncTask, error: &AppError) {
     record_failure(&mut task, "", error);
     task.finished_at = Some(now_rfc3339_ms());
     let mut progress = ProgressEmitter::new(shared.events.clone(), &task.kb_id, &task.task_id);
+    forget_task(shared, &task.task_id);
     record_finish(shared, &task.kb_id, None, Some(error.message.clone()));
     progress.report("done", task.done, task.total, None, true);
     maybe_start_next(shared, &task.kb_id);
@@ -240,6 +284,7 @@ async fn execute_scope(
     scope: &SyncScope,
     task: &mut SyncTask,
     progress: &mut ProgressEmitter,
+    cancel: &CancelToken,
 ) -> AppResult<()> {
     let items = match scope {
         SyncScope::All => reconcile_all(handle)?,
@@ -248,9 +293,10 @@ async fn execute_scope(
     task.total = task.total.saturating_add(items.len() as u32);
     let mut changed_any = false;
     for item in items {
+        cancel.check()?;
         let (rel, changed) = match item {
             WorkItem::Process(rel) => {
-                let result = process_file(shared, handle, &rel).await;
+                let result = process_file(shared, handle, &rel, cancel).await;
                 let changed = finish_item(task, &rel, result);
                 (rel, changed)
             }
@@ -403,7 +449,9 @@ async fn apply_event(
     task: &mut SyncTask,
     event: &SyncEvent,
     progress: &mut ProgressEmitter,
+    cancel: &CancelToken,
 ) -> AppResult<bool> {
+    cancel.check()?;
     let actions = route_event(event)?;
     let deletes = actions
         .iter()
@@ -412,7 +460,7 @@ async fn apply_event(
         .iter()
         .any(|action| action.kind == perknow_contracts::SyncActionKind::IndexPathUpdate);
     if deletes {
-        return event_delete(shared, handle, task, event, progress).await;
+        return event_delete(shared, handle, task, event, progress, cancel).await;
     }
     if path_update {
         let old_rel = event
@@ -420,7 +468,15 @@ async fn apply_event(
             .clone()
             .ok_or_else(|| internal_error("MOVE SyncEvent requires old_rel_path"))?;
         task.total = task.total.saturating_add(1);
-        let result = move_node(shared, handle, &old_rel, &event.rel_path, event.is_dir).await;
+        let result = move_node(
+            shared,
+            handle,
+            &old_rel,
+            &event.rel_path,
+            event.is_dir,
+            cancel,
+        )
+        .await;
         let changed = finish_item(task, &event.rel_path, result);
         task.done = task.done.saturating_add(1);
         progress.report(
@@ -441,7 +497,8 @@ async fn apply_event(
     task.total = task.total.saturating_add(files.len() as u32);
     let mut changed_any = false;
     for rel in files {
-        let result = process_file(shared, handle, &rel).await;
+        cancel.check()?;
+        let result = process_file(shared, handle, &rel, cancel).await;
         let changed = finish_item(task, &rel, result);
         changed_any = changed_any || changed;
         task.done = task.done.saturating_add(1);
@@ -460,6 +517,7 @@ async fn event_delete(
     task: &mut SyncTask,
     event: &SyncEvent,
     progress: &mut ProgressEmitter,
+    cancel: &CancelToken,
 ) -> AppResult<bool> {
     let repo = handle.repo.as_ref();
     let mut targets: Vec<String> = if event.is_dir {
@@ -474,6 +532,7 @@ async fn event_delete(
     task.total = task.total.saturating_add(targets.len() as u32);
     let mut changed_any = false;
     for rel in targets {
+        cancel.check()?;
         let result = delete_node(shared, handle, &rel).await;
         let changed = finish_item(task, &rel, result);
         changed_any = changed_any || changed;
@@ -497,7 +556,10 @@ async fn delete_node(shared: &Arc<Shared>, handle: &KbHandle, rel_path: &str) ->
     if !chunk_ids.is_empty() {
         // 索引是派生物：删除索引失败不能阻止磁盘/元数据删除，否则用户看到的是“删了还在”。
         // 残留向量点在检索时会被 `chunk_get` 过滤；失败仍上报为 partial_failed。
-        if let Err(error) = shared.index.delete(&handle.kb_id, &chunk_ids).await {
+        // W5-C1：删除索引点同样走有限重试（与 process_file 的写入同一口径；并发下 Tantivy 锁抖动）。
+        if let Err(error) =
+            index_write_with_retry(|| shared.index.delete(&handle.kb_id, &chunk_ids)).await
+        {
             index_error = Some(error);
         }
     }
@@ -552,7 +614,20 @@ fn mark_failed(repo: &SqliteKbRepo, node: &mut FileNode, error: &AppError) -> Ap
     Ok(())
 }
 
+/// 取消时的文件状态：不算失败（不写 error），回退为 pending 让下一次对账重试；
+/// 旧索引点/旧块尚未被替换（索引写开始后不再响应取消），不会留下半截索引。
+fn mark_cancelled(repo: &SqliteKbRepo, node: &mut FileNode) -> AppResult<()> {
+    node.parse_status = ParseStatus::Pending;
+    node.index_status = IndexStatus::Pending;
+    node.error = None;
+    node.updated_at = now_rfc3339_ms();
+    repo.file_upsert(std::slice::from_ref(node))?;
+    Ok(())
+}
+
 fn mark_index_stale(repo: &SqliteKbRepo, node: &mut FileNode, error: &AppError) -> AppResult<()> {
+    // 解析/分块/嵌入已完成，只是索引写失败：parse_status 应为 parsed，index_status=stale（§3.7/§5.2）。
+    node.parse_status = ParseStatus::Parsed;
     node.index_status = IndexStatus::Stale;
     node.error = Some(FileError {
         code: error.code.as_str().to_owned(),
@@ -592,7 +667,12 @@ where
 
 /// 处理一个磁盘文件：no-op（hash 未变且已入库）→ 直接返回 `false`；
 /// 否则 parse（缓存命中不启 sidecar）→ chunk → embed → 先删旧点再 upsert → 写块/节点/哈希。
-async fn process_file(shared: &Arc<Shared>, handle: &KbHandle, rel_path: &str) -> AppResult<bool> {
+async fn process_file(
+    shared: &Arc<Shared>,
+    handle: &KbHandle,
+    rel_path: &str,
+    cancel: &CancelToken,
+) -> AppResult<bool> {
     let repo = handle.repo.as_ref();
     let kb_id = handle.kb_id.as_str();
     let abs_path = handle.files_root.join(rel_path);
@@ -603,6 +683,7 @@ async fn process_file(shared: &Arc<Shared>, handle: &KbHandle, rel_path: &str) -
     if !metadata.is_file() {
         return Ok(false);
     }
+    cancel.check()?;
     let settings = repo.settings_get()?;
     let ext = tree::extension_of(rel_path);
     let kind = ext
@@ -687,7 +768,7 @@ async fn process_file(shared: &Arc<Shared>, handle: &KbHandle, rel_path: &str) -
         // 不支持的类型：若之前有块（类型变化）先清掉，再标 unsupported。
         let mut changed = false;
         if !old_chunk_ids.is_empty() {
-            shared.index.delete(kb_id, &old_chunk_ids).await?;
+            index_write_with_retry(|| shared.index.delete(kb_id, &old_chunk_ids)).await?;
             repo.chunk_replace_file(kb_id, &file_id, &[])?;
             changed = true;
         }
@@ -716,12 +797,16 @@ async fn process_file(shared: &Arc<Shared>, handle: &KbHandle, rel_path: &str) -
     };
     let document = match shared
         .parser
-        .parse(file_ref, parse_options(&settings), CancelToken::new())
+        .parse(file_ref, parse_options(&settings), cancel.clone())
         .await
     {
         Ok(document) => document,
         Err(error) => {
-            mark_failed(repo, &mut node, &error)?;
+            if error.code == ErrorCode::Cancelled {
+                mark_cancelled(repo, &mut node)?;
+            } else {
+                mark_failed(repo, &mut node, &error)?;
+            }
             return Err(error);
         }
     };
@@ -740,6 +825,10 @@ async fn process_file(shared: &Arc<Shared>, handle: &KbHandle, rel_path: &str) -
     // 模型不可用/失败 → 本文件失败并写错误（不静默写空向量）。
     let mut vectors: Vec<Vec<f32>> = vec![Vec::new(); chunks.len()];
     let mut item_model_ids: Vec<String> = vec![settings.embedding.model_id.clone(); chunks.len()];
+    if let Err(error) = cancel.check() {
+        mark_cancelled(repo, &mut node)?;
+        return Err(error);
+    }
     if let Some(embedder) = &shared.embedder {
         let text_chunks: Vec<DocumentChunk> = chunks
             .iter()
@@ -822,6 +911,12 @@ async fn process_file(shared: &Arc<Shared>, handle: &KbHandle, rel_path: &str) -
         }
     }
 
+    // 取消检查点：嵌入完成后、开始改索引前的最后一次检查。一旦进入"删旧点 → upsert 新点 →
+    // chunk_replace_file → 节点 indexed"，不再受取消影响（避免留下半截索引）。
+    if let Err(error) = cancel.check() {
+        mark_cancelled(repo, &mut node)?;
+        return Err(error);
+    }
     // modify：先删旧 point（chunk_id 每次重解析都会变），再 upsert 新 point（Tantivy 同 id 覆盖写）。
     if !old_chunk_ids.is_empty() {
         if let Err(error) =
@@ -883,7 +978,9 @@ async fn move_node(
     old_rel: &str,
     new_rel: &str,
     is_dir_hint: bool,
+    cancel: &CancelToken,
 ) -> AppResult<bool> {
+    cancel.check()?;
     let repo = handle.repo.as_ref();
     let kb_id = handle.kb_id.as_str();
     if old_rel == new_rel {
@@ -891,7 +988,7 @@ async fn move_node(
     }
     let Some(root_node) = repo.file_get(kb_id, old_rel)? else {
         // 元数据里没有旧节点（从未入库）：按新路径处理（会走 create 流程）。
-        return process_file(shared, handle, new_rel).await;
+        return process_file(shared, handle, new_rel, cancel).await;
     };
     let is_dir = is_dir_hint || tree::is_dir_node(&root_node);
     let now = now_rfc3339_ms();
@@ -936,7 +1033,9 @@ async fn move_node(
             let _ = repo.file_hash_put(&hash);
         }
         if !updates.is_empty() {
-            if let Err(error) = shared.index.update_path(kb_id, &updates).await {
+            if let Err(error) =
+                index_write_with_retry(|| shared.index.update_path(kb_id, &updates)).await
+            {
                 mark_index_stale(repo, &mut node, &error)?;
                 return Err(error);
             }

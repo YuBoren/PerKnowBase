@@ -123,13 +123,16 @@ pub async fn kb_rebuild(
     services.kb.rebuild_for_kb(&payload.kb_id).await
 }
 
-/// 取消长任务（幂等；未知/已完成返回 Ok）。
+/// 取消长任务（幂等；未知/已完成返回 Ok）。也接受 sync 任务 id（`fs_refresh` 的 op_id 即 task_id）。
 #[tauri::command]
 pub async fn kb_cancel_op(
     payload: KbOpIdPayload,
     services: State<'_, Services>,
 ) -> Result<(), AppError> {
-    services.kb.cancel(&payload.op_id).await
+    services.kb.cancel(&payload.op_id).await?;
+    // W5-C1：同步任务取消（事件批次/手动/周期/fs_refresh 统一按 task_id）；未知 id 返回 false，幂等。
+    let _ = services.sync.cancel_task(&payload.op_id);
+    Ok(())
 }
 
 /// 删除知识库（先停该库 watcher；删除失败且库仍打开时恢复 watcher）。

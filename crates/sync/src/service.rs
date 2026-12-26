@@ -17,7 +17,7 @@ use perknow_contracts::{
     AppError, AppResult, ErrorCode, SyncAction, SyncEvent, SyncScope, SyncSource, SyncStatus,
     SyncTask, SyncTaskStatus, SyncTrigger,
 };
-use perknow_core::{new_id, now_rfc3339_ms, EventSink};
+use perknow_core::{new_id, now_rfc3339_ms, CancelToken, EventSink};
 use perknow_fs::{KbHandle, KbLocator, SyncEventSink};
 use perknow_index::IndexService;
 use perknow_pipeline::{Chunker, DocumentParser, Embedder};
@@ -38,6 +38,8 @@ pub(crate) struct Shared {
     pub(crate) index: Arc<dyn IndexService>,
     pub(crate) events: Arc<dyn EventSink>,
     pub(crate) state: Mutex<HashMap<String, KbRuntime>>,
+    /// 运行中任务的取消令牌（`task_id` → token；完成/取消后移除）。
+    pub(crate) cancels: Mutex<HashMap<String, CancelToken>>,
 }
 
 /// 每个知识库的运行期状态（内存态；任务历史落 `sync_task` 表由 storage 负责）。
@@ -92,9 +94,48 @@ impl SyncServiceImpl {
                 index,
                 events,
                 state: Mutex::new(HashMap::new()),
+                cancels: Mutex::new(HashMap::new()),
             }),
         }
     }
+
+    /// 请求取消指定任务（`SyncTask.task_id`；`fs_refresh` 的 `OperationHandle.op_id` 与它相同）。
+    ///
+    /// 幂等：未知/已完成任务返回 `false`；`true` 表示已发出取消信号（任务在下一次安全检查点以
+    /// `cancelled` 终态结束）。取消不是失败：当前文件不做半截索引（已写完的保留），其余文件与事件
+    /// 留待下一次对账/事件恢复。外壳 `kb_cancel_op` 会转发到此（见 W5 DEC）。
+    pub fn cancel_task(&self, task_id: &str) -> bool {
+        let guard = match self.shared.cancels.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some(token) = guard.get(task_id) {
+            token.cancel();
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// 为即将启动的任务登记取消令牌。
+fn register_token(shared: &Shared, task_id: &str) -> CancelToken {
+    let token = CancelToken::new();
+    let mut guard = match shared.cancels.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    guard.insert(task_id.to_owned(), token.clone());
+    token
+}
+
+/// 任务结束（成功/失败/取消）后移除令牌。
+pub(crate) fn forget_task(shared: &Shared, task_id: &str) {
+    let mut guard = match shared.cancels.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    guard.remove(task_id);
 }
 
 /// 定位当前打开的知识库，并确认 `files/` 还在；否则 `KB_NOT_FOUND`。
@@ -160,9 +201,10 @@ pub(crate) async fn trigger_manual(
     };
     worker::persist_task(handle.repo.as_ref(), &task, true);
     let task_for_return = task.clone();
+    let cancel = register_token(shared, &task.task_id);
     let shared_clone = Arc::clone(shared);
     tokio::spawn(async move {
-        worker::run_manual_task(shared_clone, handle, task).await;
+        worker::run_manual_task(shared_clone, handle, task, cancel).await;
     });
     Ok(task_for_return)
 }
@@ -242,9 +284,10 @@ pub(crate) fn maybe_start_next(shared: &Arc<Shared>, kb_id: &str) {
         finished_at: None,
         trigger,
     };
+    let cancel = register_token(shared, &task.task_id);
     let shared_clone = Arc::clone(shared);
     tokio::spawn(async move {
-        worker::run_event_task(shared_clone, task, events).await;
+        worker::run_event_task(shared_clone, task, events, cancel).await;
     });
 }
 
@@ -278,9 +321,10 @@ pub(crate) fn spawn_watch_scan(shared: &Arc<Shared>, kb_id: &str, handle: KbHand
         trigger: SyncTrigger::Watch,
     };
     worker::persist_task(handle.repo.as_ref(), &task, true);
+    let cancel = register_token(shared, &task.task_id);
     let shared_clone = Arc::clone(shared);
     tokio::spawn(async move {
-        worker::run_manual_task(shared_clone, handle, task).await;
+        worker::run_manual_task(shared_clone, handle, task, cancel).await;
     });
     true
 }

@@ -70,6 +70,7 @@
 
 | 编号 | 标题 | 状态 | 影响 | 契约版本 |
 |---|---|---|---|---|
+| DEC-20261226-60 | W5-C 同步质量收敛：任务取消/恢复与幂等补测；大文件解析性能与失败隔离（CSV 上限/PDF 单页 PARTIAL） | Proposed | C、A、B、D | 0.1.7 |
 | DEC-20261226-59 | W4 验收续修：历史保存总结/测试完整快照（0.1.7/schema 3）、预览统一、active_sync 固定、旧 DOCX 重解析 | Accepted | A、B、C、D | 0.1.7（schema 2→3） |
 | DEC-20261225-58 | W4 验收修复：历史页内快照复现、`active_sync` 仅控应用内主动事件、设置项/检索默认值生效、类型筛选、图片改名定位与 DOCX 页级定位 | Accepted | A、B、C、D | 0.1.6（行为/文档澄清，无 wire 字段变化） |
 | DEC-20261221-57 | W4-C2 sidecar round-trip 长路径失败根因（Windows MAX_PATH 缓存临时文件名）与 `\\?\` 修复 | Accepted | C、A、B | 0.1.6 |
@@ -136,8 +137,31 @@
 
 ---
 
-## 4. 决策详情（最新在上）
+### DEC-20261226-60 W5-C 同步质量收敛：任务取消/恢复与幂等补测；大文件解析性能与失败隔离（CSV 上限/PDF 单页 PARTIAL）
 
+- 日期：2026-12-26　决策者：C　状态：Proposed　契约版本：0.1.7（不改契约字段/命令/表；`kb_cancel_op` 行为扩展由 A 知悉）
+- 影响：C（`crates/sync`、`python/parsers`）、A（`apps/desktop/src-tauri/src/commands/kb.rs` 的 `kb_cancel_op` 转发）、B/D（取消终态语义与 status）　通知：@A @B @D　确认：C 已实现并测试，待 A 确认外壳小改　关联：W5-C1、W5-C2、NFR-01/F-06/P-03、DEC-20261221-51、DEC-20261221-56/57、interface-contracts §1.2/§3.0（取消）
+
+**决策**：
+① **同步任务取消（W5-C1）**：`SyncServiceImpl` 新增固有方法 `cancel_task(task_id: &str) -> bool`（**不改 §3.6 trait 签名/命令表/DTO**）。每个任务（手动 trigger、事件批次 watch/active、周期 watch）在领取时登记独立 `CancelToken`（`Shared.cancels: Mutex<HashMap<task_id, CancelToken>>`，终态移除）。`apps/desktop/src-tauri/src/commands/kb.rs::kb_cancel_op` 在 `kb.cancel(op_id)?` 后追加 `services.sync.cancel_task(&op_id)`（未知/已完成返回 false，命令仍 Ok 幂等）。`fs_refresh` 的 `OperationHandle.op_id` 就是 `SyncTask.task_id`，既有“取消长任务”即可取消刷新/对账；`sync_trigger` 返回的 task_id 也可经 `kb_cancel_op` 取消。取消是协作式的安全点：parser.parse 传入该 token（`SidecarParser` 发 cancel/杀进程后返回 CANCELLED）；`execute_scope`/`apply_event`/`event_delete` 每个条目/事件前检查；`process_file` 在开始时、parse 后、chunk 后、embed 后、**开始改索引前**检查。一旦进入“index.delete(旧) → index.upsert(新) → chunk_replace_file → node indexed”，不再响应取消（避免半截索引/半截块）。取消期间尚未进入索引写：节点回退为 `parse_status=pending,index_status=pending,error=null`（`mark_cancelled`，不算失败），旧 chunks/旧索引点保持；取消发生在 index 替换后则该文件正常完成后再以任务取消停止。
+② **取消终态与恢复**：任务状态 `cancelled` 落 `sync_task`（`finished_at` 写入），发 `sync://progress phase=done` 终态帧（同一 task_id，done/total 为已计数项）；`status.last_error` **不写**（取消不是错误，UI 不弹失败）；`running_task_id` 释放。取消后**不自动调用 maybe_start_next**：事件批次中被取消的“当前事件（可能部分完成，重放幂等）+ 后续未处理事件”按原顺序放回队首（`requeue_events`），`pending_events` 保留，等下一次外部触发/周期 tick/手动 `sync_trigger` 消费；手动/All/fs_refresh 取消后剩余文件/目录同样由下一次对账（周期/手动刷新/事件）恢复（no-op 条件不满足 → 重新解析）。取消幂等：完成后再 cancel 返回 false。
+③ **失败重试与幂等补测（W5-C1）**：保留 `index_write_with_retry`（retryable `INDEX_UNAVAILABLE` 最多 3 次 ×50ms），并**推广到所有同步索引写入口**：`delete_node` 的 `index.delete`、`move_node` 的 `index.update_path`、不支持类型的清理 `index.delete`（此前只有 `process_file` 的 delete/upsert 有重试）。实测线索：全 workspace 测试并发运行时 `fs_active_events_drive_create_move_modify_delete` 曾出现 delete 索引点瞬时失败 → `delete_node` 吞错后已删元数据、旧索引点残留（raw BM25 仍命中）；加统一重试后通过，并在 FlakyIndex 用例中验证 delete 前两次失败→第 3 次成功、元数据与索引点都清空。修正 `mark_index_stale`：解析/分块/嵌入已成功但索引写失败时置 `parse_status=parsed` + `index_status=stale` + `error.code=INDEX_UNAVAILABLE`（此前 parse_status 停在 parsing，与 §5.2 “indexed/stale 基于 parse 成功”不符）。再次对账因 no-op 要求 parsed+indexed 不满足而重试；重试前旧 chunks 仍在 DB（不写半截新块）。补测：主动/被动 create/modify 重放（parser 只调一次、chunk id 不变）、delete 重放（第二次 no-op 不报错）、move 重放（不重解析）、删除后重建（新 file_id、一个块、旧索引不命中）；临时索引抖动 2 次 → 第 3 次成功且不重解析；持续 5 次失败 → partial_failed + stale + 旧块保留，下一次 All 恢复 indexed 且新内容可检索；失败文件不阻塞其它文件（既有）。
+④ **W5-C2 大文件解析鲁棒性（python native sidecar）**：`parse_csv` 解析期间把 `csv.field_size_limit` 临时提高到 ≥16 MiB（解析后恢复），大单元格不再被标准库默认 128 KiB 误判 invalid_csv；`_pdf` 单页 `extract_text()` 抛异常时该页记 **PARTIAL** 警告（含 `source_location.pdf(page)`）并继续其余页（整份坏/加密仍是 `PARSE_FAILED`）；XLSX/CSV 大表不引入截断上限（仍全量输出，W5 预算内）。新增大文件测试（`python/parsers/tests/test_w5_quality.py`）：CSV 20001×8 行/300KB 单元格、XLSX 多 sheet 3000+500 行、PDF 80 页文本层（80 个 pdf 定位块）、DOCX 600 段+120×4 表、HTML 4000 块、2 MiB 伪 PNG（仅元数据 IMAGE 块，不解码像素）；本地实测指示性耗时：CSV ~92ms、XLSX ~605ms、PDF ~102ms、DOCX ~1756ms、HTML ~128ms、image ~0.1ms（预算宽松防数量级回归，CI 机器差异容忍）；坏的大 xlsx/pdf/docx 在同一 server 依次返回 `PARSE_FAILED` 且不影响随后好文件解析（无 inflight/缓存污染）。
+⑤ **Rust 端到端性能/NFR-01（W5-C2）**：新增 `sync_service.rs::large_csv_and_image_sync_through_real_sidecar_within_budget`：真实 Python sidecar → ParsedDocument → RecursiveChunker → BM25，5001 行 CSV（~300KB）+ 约 1MB 伪 PNG；本机单次全量同步 ~2.36s（≤30s NFR-01 预算），第二次对账 hash 未变 → no-op ~75ms 且 chunk id 不变（不重解析/不重写块）；依赖缺失时按既有 sidecar 测试规则 skip（CI rust 作业有 python3；CSV/图片路径仅用标准库，无 W4 依赖也可跑）。
+⑥ **长路径/缓存回归保持（W5-C2）**：新增 `test_cache.py::test_write_assets_supports_long_paths_and_replaces_atomically`（`cache.write_assets` 走 `_long_path`、长路径可写/覆盖/无 tmp 残留）；`sidecar_roundtrip` 2 条本机已通过；`multiformat_fixtures` 12 样例回归保持；`python -m unittest discover ...` 现 112 条全绿。**无新增第三方依赖**（标准库 csv/PDF 既有 pypdf 行为调整），无需 LICENSES 变更。
+
+**理由**：W5-C1 要求“被动/主动事件重复、失败文件重试、长任务取消/恢复路径补测；进度/终态稳定”；§1.2 规定 `sync_*` 必须支持取消，但 §3.6 trait 无 cancel 方法/命令（`sync_cancel` 不在 §4 命令表），最小不破契约的做法是固有 `cancel_task` + 复用既有 `kb_cancel_op`（fs_refresh 的 op_id 即 task_id）。W5-C2 要求大文件解析耗时/失败恢复与缓存/长路径回归；原 CSV 字段上限、PDF 单页异常会拖垮整份文档是真实质量风险，按上述最小改动收敛。
+
+**影响**：
+- [x] C：`crates/sync/src/{service.rs,worker.rs,lib.rs}`（cancels 注册/回调/检查点/requeue/mark_cancelled/mark_index_stale parse_status/取消不写 last_error）、`crates/sync/tests/sync_service.rs`（+5 集成：幂等重放、手动取消+恢复+终态帧、事件批次取消重入队、flaky index upsert/delete 重试→stale→恢复、大 CSV+图片真实 sidecar 性能/缓存 no-op；共 17 集成）
+- [x] C：`apps/desktop/src-tauri/src/commands/kb.rs`（`kb_cancel_op` 转发 `sync.cancel_task`；幂等）
+- [x] C：`python/parsers/src/perknow_parsers/native_formats.py`（CSV field_size_limit、PDF 单页 PARTIAL）、`tests/test_w5_quality.py`（新 9 条）、`tests/test_cache.py`（长路径 assets）；`crates/sync/README.md`、`python/parsers/README.md`
+- [ ] A：确认 `kb_cancel_op` 追加 `sync.cancel_task` 的接线（A 的文件，一行小改；不改 DTO/契约/命令表）与 DEC；知悉 `status.last_error` 对取消不写、`parse_status=parsed+stale` 修正（B/D 如依赖旧“取消报错/stale 仍 parsing”的现象请知悉）
+- [ ] D：如需在 UI 提供“取消同步/刷新”，把 `sync_trigger`/fs_refresh 返回的任务 id（或 OperationHandle.op_id）传给现有 `kb_cancel_op` 即可（无需新命令/类型）；取消后状态栏按 `sync://progress phase=done` 结束
+
+**回滚**：去掉 `Shared.cancels`/`cancel_task`、取消参数与检查点（恢复旧签名）、恢复 `kb_cancel_op` 仅调用 `kb.cancel`、撤回 `mark_index_stale` 的 parse_status 与 `mark_cancelled`；Python 撤回 CSV 字段上限临时提高与 PDF 单页 PARTIAL（回到整份失败）。无 schema/契约字段/生成物依赖。
+
+---
 
 ### DEC-20261226-59 W4 验收续修：历史完整回答快照、统一预览保护/操作、自动同步常开与旧 DOCX 重解析
 

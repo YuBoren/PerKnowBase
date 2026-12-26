@@ -70,10 +70,15 @@ def _block(
 def parse_csv(text: str, rel_path: str) -> FormatResult:
     """CSV → 单个 TABLE 块（sheet 为 rel_path 的文件名；行宽不足补 ""）。"""
     name = os.path.basename((rel_path or "").replace("\\", "/")) or "data.csv"
+    previous_limit = csv_module.field_size_limit()
     try:
+        # 大单元格（长文本/JSON 字段）超过默认 128 KiB 限制时不被误判为坏 CSV；解析后恢复全局上限。
+        csv_module.field_size_limit(max(previous_limit, 16 * 1024 * 1024))
         rows = [tuple(str(cell) for cell in row) for row in csv_module.reader(io.StringIO(text))]
-    except csv_module.Error as exc:  # pragma: no cover - 标准库 csv 很宽容
+    except csv_module.Error as exc:
         raise NativeParseError(f"cannot read csv: {exc.__class__.__name__}", reason="invalid_csv") from exc
+    finally:
+        csv_module.field_size_limit(previous_limit)
     while rows and all(cell.strip() == "" for cell in rows[-1]):
         rows.pop()
     if not rows:
@@ -458,21 +463,30 @@ def _pdf(
         end = max(start - 1, min(page_range[1], page_count))
 
     blocks: list[models.Block] = []
+    warnings: list[models.ParseWarning] = []
     assets: list[tuple[str, bytes]] = []
     for page_number in range(start, end + 1):
+        page = None
+        text = ""
         try:
             page = reader.pages[page_number - 1]
             text = page.extract_text() or ""
         except Exception as exc:  # noqa: BLE001
-            raise NativeParseError(
-                f"cannot extract pdf text: {exc.__class__.__name__}", reason="invalid_pdf"
-            ) from exc
-        text = text.replace("\r\n", "\n").replace("\r", "\n").strip("\n")
-        if text.strip():
-            blocks.append(
-                _block(len(blocks), "TEXT", text, models.SourceLocation.pdf(page_number))
+            # 单页抽取失败不拖垮整份大 PDF：该页给 PARTIAL 警告，其余页照常输出（W5-C2）。
+            warnings.append(
+                models.ParseWarning(
+                    code="PARTIAL",
+                    message=f"page {page_number}: text extraction failed ({exc.__class__.__name__})",
+                    source_location=models.SourceLocation.pdf(page_number),
+                )
             )
-        if with_assets:
+        if page is not None:
+            text = text.replace("\r\n", "\n").replace("\r", "\n").strip("\n")
+            if text.strip():
+                blocks.append(
+                    _block(len(blocks), "TEXT", text, models.SourceLocation.pdf(page_number))
+                )
+        if with_assets and page is not None:
             try:
                 images = list(page.images)
             except Exception:  # noqa: BLE001
@@ -496,7 +510,12 @@ def _pdf(
                         image=models.ImageRefData(rel_path=rel),
                     )
                 )
-    return FormatResult(blocks=tuple(blocks), assets=tuple(assets), page_count=page_count)
+    return FormatResult(
+        blocks=tuple(blocks),
+        warnings=tuple(warnings),
+        assets=tuple(assets),
+        page_count=page_count,
+    )
 
 
 # --------------------------------------------------------------------------- images

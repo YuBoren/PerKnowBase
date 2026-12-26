@@ -55,8 +55,8 @@ W4 验收续修（2026-12-26，见 DEC-20261226-59，契约 0.1.7/schema 3）：
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W5-C1 | 同步幂等与解析失败恢复 | 未开始 | 被动/主动事件重复、失败文件重试、长任务取消/恢复路径补测；进度/终态稳定 |
-| W5-C2 | 多格式解析质量与性能收敛 | 未开始 | 大 PDF/图片/表格解析耗时与失败恢复；Python sidecar 依赖/缓存回归保持全绿（含长路径） |
+| W5-C1 | 同步幂等与解析失败恢复 | 完成 | 同步任务取消（`SyncServiceImpl::cancel_task` + `kb_cancel_op` 转发，parser/分块/嵌入/索引写前检查点；取消→`cancelled`+done 终态帧、`last_error` 不写、节点回退 pending、旧索引保留；事件批次当前+后续事件原序重入队、不自动重启、下次触发/周期对账恢复）；`mark_index_stale` 置 `parse_status=parsed`；集成补测 5 条：主动/被动 create+modify+delete+move 重放幂等（不重复解析/无重复块/不报错、删后重建新 file_id）、手动 All 取消+终态+恢复、事件批次取消重入队+恢复、flaky index 瞬时重试成功/持续失败 stale+旧块保留+下次恢复、真实 sidecar 大文件性能；sync 17 集成+11 单测全绿（DEC-20261226-60 Proposed） |
+| W5-C2 | 多格式解析质量与性能收敛 | 完成 | Python native 大文件收敛：CSV 字段上限临时 16 MiB（大单元格）、PDF 单页异常→该页 PARTIAL 警告继续其余页（整份坏/加密仍 PARSE_FAILED）；`test_w5_quality.py` 9 条（CSV 20k×8、XLSX 3000+500 行、PDF 80 页、DOCX 600 段+120×4 表、HTML 4000 块、2MiB 图片仅元数据、坏大 xlsx/pdf/docx 隔离后 server 继续可用；本机 CSV ~92ms/XLSX ~605ms/PDF ~102ms/DOCX ~1756ms/HTML ~128ms）；长路径 assets 写入/原子覆盖回归 `test_write_assets_supports_long_paths_and_replaces_atomically`；真实 sidecar 5001 行 CSV+1MB 图片全量同步 ~2.36s、二次 no-op ~75ms；Python 112 单测 + `multiformat_fixtures` + `sidecar_roundtrip` 全绿（DEC-20261226-60） |
 
 ### D — 前端
 
@@ -83,6 +83,8 @@ W4 验收续修（2026-12-26，见 DEC-20261226-59，契约 0.1.7/schema 3）：
 
 当前无未解决阻塞：W4 的索引快照真 Qdrant 测试、sidecar round-trip 本机失败均已修复并在 2026-12-22 收尾验证通过；`onnx` 分支保护已由管理员确认。W5 计划工作项与风险点见 §3（打包/模型分发、快照性能、维度变化重建、E2E）。
 
+- **W5-C 交接（待 A 确认 DEC-20261226-60，Proposed）**：C 已实现同步任务取消（trait 外固有 `SyncServiceImpl::cancel_task(task_id)`，不改契约字段/命令表）；A 的 `apps/desktop/src-tauri/src/commands/kb.rs::kb_cancel_op` 追加一行 `services.sync.cancel_task(&op_id)`（未知/已完成 id 幂等，`fs_refresh` 的 op_id 即 SyncTask.task_id）。取消语义：任务 `cancelled`+`sync://progress done`，`status.last_error` 不写；节点未进索引写时回退 pending/pending、旧块/旧索引保留；事件批次当前+后续事件重入队且不自动重启，等下一次触发/周期兜底恢复。另修 `mark_index_stale` 为 `parse_status=parsed,index_status=stale`。D 如需 UI 取消，把 sync/fs_refresh 的任务 id 传既有 `kb_cancel_op` 即可。
+
 ## 6. 交接约定
 
 **接手执行要点**（完整约定见 [`AGENTS.md`](AGENTS.md) §11）：
@@ -96,6 +98,7 @@ W4 验收续修（2026-12-26，见 DEC-20261226-59，契约 0.1.7/schema 3）：
 - 自动同步常开：应用内 `fs_*` 写操作始终主动触发（`active_sync` 兼容字段固定 true，无设置开关）；外部变化由 `notify` watcher（约 500ms 去抖）即时同步，`interval_secs` 只是漏事件/离线时周期兜底，不是正常同步等待周期；打开/切换库时立即触发一次增量对账；手动“刷新/手动更新”始终可全量对账。
 - 设置保存后：检索默认值（`search.top_k`/`display.preview_chars`/`search.default_hybrid`/`rrf_k`）对新检索生效；固定 Embedding 模型当前只读，分块策略变更需重建索引；DOCX 定位为近似页（`P.pdf`），PDF 为真实页。
 - 新依赖按 BAN-20 先 DEC + `LICENSES/`（W4-C1 Python sidecar 依赖已登记 §1b）；模型与 ORT/Qdrant 的分发/打包归 W5。sidecar 集成测试（`sidecar_roundtrip`、`multiformat_fixtures`）需 Python 能 import `perknow_parsers` 且 W4 依赖已安装（本机已装；`cargo test -p perknow-pipeline --test sidecar_roundtrip` 已验证通过）。
+- W5 回归：`cargo test -p perknow-sync --offline`（17 集成含取消/幂等/失败恢复/大 CSV+图片真实 sidecar）、`python -m unittest discover -s python/parsers/tests -t python/parsers`（112，含 `test_w5_quality.py` 大文件与坏文件隔离）；取消同步任务：`kb_cancel_op(op_id=sync_task_id 或 fs_refresh 的 op_id)`，取消后下一次周期/手动刷新/事件恢复。
 
 **新会话阅读顺序**：`AGENTS.md` §1 → 本文件 → `decisions.md` §3 索引 → 与任务相关的契约/代码。
 
