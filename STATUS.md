@@ -13,7 +13,7 @@
 | 分支 | `ybr`（开发分支；`master` 稳定） |
 | 当前里程碑 | W5：CI/打包、Qdrant/ORT/模型分发、E2E、检索与同步质量收敛、性能指标 |
 | 本地启动 | 普通模式用 `powershell -ExecutionPolicy Bypass -File scripts/run-desktop.ps1`；约定见 [`AGENTS.md`](AGENTS.md) §11，执行要点见 §6 |
-| 更新日期 | 2026-12-26（W5-A 完成：便携包/自检、许可复核、模型 profile） |
+| 更新日期 | 2026-12-26（W5-A 完成：便携包/自检、许可复核、模型 profile；W5-D 完成：前端 E2E 22 用例 + 兼容冒烟/性能采集） |
 
 W4（多格式 + 图片 + 历史/设置）已完成并收尾：A 完成索引快照导入导出、`kb_rebuild` 编排、设置导入导出与 0.1.6 契约落版；B 完成 `IndexService::snapshot/restore`（Tantivy + Qdrant 组合快照）、多语种 CLIP 图片向量化与 `SearchFilters` 全链路；C 完成 PDF/docx/html/csv/xlsx/图片 native 解析、图片块嵌入分流，并修复 sidecar 长路径缓存失败；D 完成历史 UI、设置导入导出与通用/高级设置、多格式/图片结果展示。W4 收尾确认 `DEC-20261221-56/57` 为 Accepted，`contracts/data-model.md` §5.2 已改为 native 解析路径；`onnx` 分支保护已由仓库管理员确认（W4-X2 完成）。
 
@@ -62,8 +62,8 @@ W4 验收续修（2026-12-26，见 DEC-20261226-59，契约 0.1.7/schema 3）：
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W5-D1 | E2E 实跑 | 未开始 | 安装 Chromium/Playwright，跑通建库、三模式检索、引用跳转、历史、设置、多格式/图片、导出导入；修复失败 |
-| W5-D2 | 兼容冒烟与性能指标 | 未开始 | Windows 普通/管理员完整性、WebView2、模型/ORT/Qdrant 有/缺失边界；采集关键交互性能指标 |
+| W5-D1 | E2E 实跑 | 完成 | 安装 Chromium；`tests/e2e/` 注入 mock Tauri IPC 层（`mocks/tauriMock.ts`+`fixtures.ts`）+ 6 组 spec（壳/建库/三模式检索+引用跳转/历史/设置/多格式图片）共 22 用例全绿（vite preview + Chromium）；修复 `playwright.config.ts` webServer 路径与 host 两处 Phase-0 缺陷 |
+| W5-D2 | 兼容冒烟与性能指标 | 完成 | `tests/e2e/compat-smoke.ps1` 复用 `--self-check`：文本/图片模型与 Qdrant 有/缺失边界逐字段断言通过、冷启动自检 ~1.7s；`compat-checklist.md` 记录管理员/WebView2/断网手动项（管理员部分待用户提权回填）；`perf.spec.ts` 采集前端交互耗时入 `artifacts/perf-report.json` |
 
 ### 跨角色
 
