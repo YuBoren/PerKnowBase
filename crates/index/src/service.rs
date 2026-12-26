@@ -190,6 +190,9 @@ impl IndexStore {
         };
         let port = process.ensure_started()?;
         let collection = qdrant::collection_name(kb_id);
+        // W5-B 快照体积收敛：旧库按 CPU 核数分段会为每个段预分配 32MiB 零页向量/payload 文件；
+        // 快照前先 PATCH 优化器目标段数为 1 并等合并完成（超时不阻断，只是快照可能偏大）。
+        let _ = qdrant::compact_collection_for_snapshot(port, &collection);
         let Some(info) = qdrant::create_collection_snapshot(port, &collection)? else {
             // collection 尚不存在（无向量数据）：沿用 BM25-only 语义，仅导出 Tantivy。
             return Ok(());

@@ -31,7 +31,7 @@ Qdrant/Tantivy 适配、Qdrant 进程生命周期与端口回退、快照、BM25
 - **快照目录**：`out/tantivy/**` + 可选 `out/qdrant.snapshot`（对齐 `data-model.md` §6）；`out` 非空 → `PATH_CONFLICT`；Qdrant 快照流式读写并按服务端 sha256 校验、校验后删除服务端临时快照；恢复失败语义：缺目录 `PATH_NOT_FOUND`，缺/损坏/旧 schema `INDEX_VERSION_MISMATCH`，传输/通道问题 `INDEX_UNAVAILABLE`。
 - **过滤**：`file_types`/`rel_path_prefix` 推给 Tantivy，`file_types`/`chunk_types` 推给 Qdrant；`chunk_types`（Tantivy 无字段）与 `mtime_after` 由检索层结合元数据库补过滤（候选过采样）。
 - **W5-B1 collection 校验缓存**：`IndexStore` 进程内记录已校验的 `(kb_id, VectorCfg)`；`ensure_collection` 命中即返回（热路径不再打 Qdrant HTTP）；`collection_verified(kb_id, cfg)` 供装配层快判；`recreate_collection`（维度变化重建）与 `restore` 会失效对应缓存。
-- **W5-B2 快照流式哈希**：`download_collection_snapshot` 边写盘边算 SHA-256（`perknow_core::Sha256Context`），返回 `(size, sha256)`，调用方不再二次读取 856MB 快照；快照目录/文件名仍为 `tantivy/` + `qdrant.snapshot`（契约 §6）。
+- **W5-B2 快照流式哈希与体积收敛**：`download_collection_snapshot` 边写盘边算 SHA-256（`perknow_core::Sha256Context`），返回 `(size, sha256)`；collection 创建时收敛为单段（`optimizers_config.default_segment_number=1`）+ WAL 4MiB，旧库在 `ensure_collection` 时自动 PATCH 优化器配置、快照前再等合并完成，小库 `qdrant.snapshot` 从约 856MiB 降到约 107MiB（旧库约 163MiB）；快照目录/文件名仍为 `tantivy/` + `qdrant.snapshot`（契约 §6/格式不变）。
 
 **行为边界（都是刻意的，不要当 bug 改回去）**：
 

@@ -68,6 +68,62 @@ fn install_qdrant(binary: &Path, app_data: &Path) {
     std::fs::copy(binary, app_data.join("qdrant").join("bin").join(name)).expect("copy qdrant");
 }
 
+/// 测试用极简 HTTP JSON 请求（只连回环；支持 Content-Length / chunked 响应）。
+fn http_json(
+    port: u16,
+    method: &str,
+    path: &str,
+    body: Option<&serde_json::Value>,
+) -> (u16, String) {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    let payload = body
+        .map(|value| serde_json::to_vec(value).expect("encode"))
+        .unwrap_or_default();
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect qdrant");
+    let mut head = format!(
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nAccept: application/json\r\n"
+    );
+    if !payload.is_empty() {
+        head.push_str(&format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+            payload.len()
+        ));
+    }
+    head.push_str("\r\n");
+    stream.write_all(head.as_bytes()).expect("send head");
+    stream.write_all(&payload).expect("send body");
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).expect("read response");
+    let text = String::from_utf8_lossy(&raw).to_string();
+    let (headers, rest) = text.split_once("\r\n\r\n").expect("response head");
+    let status = headers
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse::<u16>().ok())
+        .expect("status");
+    if headers
+        .to_ascii_lowercase()
+        .contains("transfer-encoding: chunked")
+    {
+        let mut body = String::new();
+        let mut rest = rest;
+        while let Some((size_line, tail)) = rest.split_once("\r\n") {
+            let Ok(size) = usize::from_str_radix(size_line.trim(), 16) else {
+                break;
+            };
+            if size == 0 || tail.len() < size {
+                break;
+            }
+            body.push_str(&tail[..size]);
+            rest = tail[size..].strip_prefix("\r\n").unwrap_or(&tail[size..]);
+        }
+        return (status, body);
+    }
+    (status, rest.to_string())
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn bm25_snapshot_restore_roundtrip_and_rekey() {
     let root = temp_dir("bm25");
@@ -210,10 +266,14 @@ async fn qdrant_snapshot_restore_overwrites_target_and_rekeys_payload() {
     assert!(snapshot.join("tantivy").join("meta.json").is_file());
     let qdrant_snapshot = snapshot.join("qdrant.snapshot");
     assert!(qdrant_snapshot.is_file());
-    assert!(std::fs::metadata(&qdrant_snapshot).expect("meta").len() > 0);
-    println!(
-        "[snapshot] qdrant snapshot bytes={}",
-        std::fs::metadata(&qdrant_snapshot).expect("meta").len()
+    let snapshot_bytes = std::fs::metadata(&qdrant_snapshot).expect("meta").len();
+    assert!(snapshot_bytes > 0);
+    println!("[snapshot] qdrant snapshot bytes={snapshot_bytes}");
+    // W5-B：默认按 CPU 核数分段时，每个段都会预分配 32MiB 零页向量/payload 文件（小库约 600–856MiB）；
+    // 收敛为 1 段后应为约 107MiB（2 命名向量各 32MiB + payload 32MiB + 4MiB×2 WAL）。
+    assert!(
+        snapshot_bytes < 180 * 1024 * 1024,
+        "qdrant snapshot should stay compact (<180MiB), got {snapshot_bytes} bytes"
     );
 
     // 目标库先有一套旧数据，验证恢复会整体覆盖（不残留旧点）。
@@ -297,6 +357,81 @@ async fn qdrant_snapshot_restore_overwrites_target_and_rekeys_payload() {
         ),
         "unexpected error code: {:?}",
         error.code
+    );
+
+    drop(store);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// W5-B：旧 collection（无 optimizers/wal 配置、默认按 CPU 核数分段）在 `ensure_collection`
+/// 时被 PATCH 为 1 段，快照体积随之收敛。
+#[tokio::test(flavor = "current_thread")]
+async fn legacy_collection_is_compacted_on_ensure() {
+    let Some(binary) = qdrant_binary() else {
+        eprintln!("[skip] PKE_QDRANT_BIN not set");
+        return;
+    };
+    let root = temp_dir("compact");
+    let app_data = root.join("app-data");
+    install_qdrant(&binary, &app_data);
+    let store = IndexStore::with_qdrant(&app_data);
+    let port = store
+        .ensure_qdrant()
+        .expect("start qdrant")
+        .expect("qdrant port");
+    let kb_id = "kb-legacy";
+    let collection = perknow_index::collection_name(kb_id);
+    let path = format!("/collections/{collection}");
+    let legacy_body = serde_json::json!({
+        "vectors": {
+            "content": { "size": 4, "distance": "Cosine", "on_disk": true },
+            "image": { "size": 512, "distance": "Cosine", "on_disk": true }
+        },
+        "hnsw_config": { "m": 16, "ef_construct": 100 }
+    });
+    let (status, response) = http_json(port, "PUT", &path, Some(&legacy_body));
+    assert!(
+        (200..300).contains(&status),
+        "create legacy collection failed: {status} {response}"
+    );
+    let (_, before) = http_json(port, "GET", &path, None);
+    assert!(
+        !before.contains("\"default_segment_number\":1"),
+        "legacy collection should not be compact before ensure: {before}"
+    );
+
+    store
+        .ensure_collection(kb_id, &cfg(kb_id))
+        .await
+        .expect("ensure legacy collection");
+    let (_, after) = http_json(port, "GET", &path, None);
+    assert!(
+        after.contains("\"default_segment_number\":1"),
+        "ensure_collection must compact the legacy collection config: {after}"
+    );
+
+    store
+        .upsert(
+            kb_id,
+            &[item(
+                kb_id,
+                &cid(1),
+                "notes/optics.md",
+                "硅的折射率约为 3.5。",
+                vec![1.0, 0.0, 0.0, 0.0],
+            )],
+        )
+        .await
+        .expect("upsert legacy");
+    let snapshot = root.join("snapshot");
+    store.snapshot(kb_id, &snapshot).await.expect("snapshot");
+    let bytes = std::fs::metadata(snapshot.join("qdrant.snapshot"))
+        .expect("meta")
+        .len();
+    println!("[snapshot] legacy compacted snapshot bytes={bytes}");
+    assert!(
+        bytes < 180 * 1024 * 1024,
+        "legacy collection snapshot should compact to <180MiB, got {bytes}"
     );
 
     drop(store);

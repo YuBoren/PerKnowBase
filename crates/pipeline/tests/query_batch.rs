@@ -79,6 +79,32 @@ async fn concurrent_embed_query_matches_sequential_and_cache_is_exact() {
         );
     }
 
+    // 同一查询 5 并发（冷缓存）：同批去重只推理一次，5 个任务拿到同一向量。
+    let dedupe = Arc::new(OnnxEmbedder::semantic_model(&dir).expect("semantic model dedupe"));
+    let mut handles = Vec::new();
+    for _ in 0..5 {
+        let embedder = Arc::clone(&dedupe);
+        let text = texts[0].to_owned();
+        handles.push(tokio::spawn(async move {
+            embedder.embed_query(&text).await.expect("dedupe query")
+        }));
+    }
+    let mut same_vectors = Vec::new();
+    for handle in handles {
+        same_vectors.push(handle.await.expect("join"));
+    }
+    for vector in &same_vectors {
+        assert_eq!(
+            vector, &same_vectors[0],
+            "same query batch must share one vector"
+        );
+        let similarity = cosine(&sequential[0], vector);
+        assert!(
+            similarity > 0.99,
+            "dedupe vector drifted: cosine={similarity}"
+        );
+    }
+
     // 图片查询：新实例（空缓存）+ 并发合批，与顺序结果一致。
     let Some(image_model_dir) = image_dir() else {
         eprintln!("[skip] PKE_IMAGE_MODEL_DIR not set; image batch check skipped");
