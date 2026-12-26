@@ -10,7 +10,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Cursor, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use perknow_contracts::{
     AppError, AppResult, ChunkType, ErrorCode, FileKind, IndexItem, PathUpdate, ScoredChunk,
@@ -32,6 +32,14 @@ pub const IMAGE_VECTOR_NAME: &str = "image";
 pub const IMAGE_VECTOR_DIM: u32 = 512;
 /// 快照上传/下载可能传输数百 MB 字节，放宽读写超时（本地回环仍应远小于此值）。
 const SNAPSHOT_IO_TIMEOUT: Duration = Duration::from_secs(300);
+/// 小库 collection 的段数目标（W5-B 性能修复）：Qdrant 默认 `0` 会按 CPU 核数自动选段，
+/// 每个段都会为 `on_disk` 向量与 payload 预分配 32MiB 稀疏页文件；tar 快照不保留稀疏性，
+/// 小库也会产出数百 MiB 零页。固定 1 段可把快照从约 856MiB 降到约 107MiB（默认 2 命名向量）。
+pub(crate) const COMPACT_DEFAULT_SEGMENT_NUMBER: u64 = 1;
+/// 新建 collection 的 WAL 段大小（Qdrant 默认 32MiB × 2 个打开段 = 64MiB）；4MiB 不影响持久性。
+const COMPACT_WAL_CAPACITY_MB: u64 = 4;
+/// 导出前等待旧 collection 合并到目标段数的上限（超时不阻断导出，只是快照可能偏大）。
+const COMPACT_WAIT: Duration = Duration::from_secs(15);
 
 /// `kb_id` → Qdrant collection 名：`kb_<去掉连字符>`（契约 §3.1）。
 pub fn collection_name(kb_id: &str) -> String {
@@ -151,6 +159,81 @@ fn vectors_spec(dim: u32) -> Value {
     })
 }
 
+/// collection 是否已收敛到紧凑段配置（`default_segment_number == 1`）。
+fn collection_is_compact(value: &Value) -> bool {
+    value
+        .pointer("/result/config/optimizer_config/default_segment_number")
+        .and_then(Value::as_u64)
+        == Some(COMPACT_DEFAULT_SEGMENT_NUMBER)
+}
+
+/// collection 当前段数（缺失按 0）。
+fn collection_segments(value: &Value) -> u64 {
+    value
+        .pointer("/result/segments_count")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+}
+
+/// 把已有 collection 的优化器目标段数改为 1（不需要重建；优化器随后自动合并段）。
+fn patch_compact_collection(port: u16, collection: &str) -> AppResult<()> {
+    let path = format!("/collections/{collection}");
+    let body = json!({
+        "optimizers_config": { "default_segment_number": COMPACT_DEFAULT_SEGMENT_NUMBER }
+    });
+    let (status, response) = request(port, "PATCH", &path, Some(&body))?;
+    if status == 404 || (200..300).contains(&status) {
+        Ok(())
+    } else {
+        Err(AppError::new(
+            ErrorCode::IndexUnavailable,
+            error_text(status, &response),
+        ))
+    }
+}
+
+/// 快照前确保 collection 已收敛到 1 段（旧库先 PATCH 优化器配置，再等合并完成，最多 [`COMPACT_WAIT`]）。
+///
+/// 超时不报错（导出仍可继续，只是快照体积可能偏大）；collection 不存在同样视为已完成。
+pub(crate) fn compact_collection_for_snapshot(port: u16, collection: &str) -> AppResult<()> {
+    let path = format!("/collections/{collection}");
+    let deadline = Instant::now() + COMPACT_WAIT;
+    let mut patched = false;
+    loop {
+        let (status, body) = request(port, "GET", &path, None)?;
+        if status == 404 {
+            return Ok(());
+        }
+        if !(200..300).contains(&status) {
+            return Err(AppError::new(
+                ErrorCode::IndexUnavailable,
+                error_text(status, &body),
+            ));
+        }
+        let value = json_body(&body);
+        if !collection_is_compact(&value) {
+            if patched {
+                return Ok(());
+            }
+            patch_compact_collection(port, collection)?;
+            patched = true;
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        }
+        let optimizer_idle = value
+            .pointer("/result/optimizer_status")
+            .map(|status| status.as_str() == Some("ok"))
+            .unwrap_or(true);
+        if collection_segments(&value) <= COMPACT_DEFAULT_SEGMENT_NUMBER && optimizer_idle {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+}
+
 /// 建 collection（幂等）并校验维度；不一致 → `INDEX_VERSION_MISMATCH`。
 pub fn ensure_collection(port: u16, cfg: &VectorCfg) -> AppResult<()> {
     let path = format!("/collections/{}", cfg.collection);
@@ -158,6 +241,11 @@ pub fn ensure_collection(port: u16, cfg: &VectorCfg) -> AppResult<()> {
     match status {
         200 => {
             let value = json_body(&body);
+            if !collection_is_compact(&value) {
+                // 旧版本创建的 collection（默认按核数分段）：就地收敛为 1 段，后台优化器会合并段；
+                // 尽力而为，失败不阻断检索（快照前还会再尝试一次）。
+                let _ = patch_compact_collection(port, &cfg.collection);
+            }
             let vectors = value.pointer("/result/config/params/vectors");
             let content_size = vectors
                 .and_then(|vectors| {
@@ -189,6 +277,8 @@ pub fn ensure_collection(port: u16, cfg: &VectorCfg) -> AppResult<()> {
             let request_body = json!({
                 "vectors": vectors_spec(cfg.dim),
                 "hnsw_config": { "m": 16, "ef_construct": 100 },
+                "optimizers_config": { "default_segment_number": COMPACT_DEFAULT_SEGMENT_NUMBER },
+                "wal_config": { "wal_capacity_mb": COMPACT_WAL_CAPACITY_MB },
             });
             let (created, created_body) = request(port, "PUT", &path, Some(&request_body))?;
             if (200..300).contains(&created) {
@@ -612,7 +702,7 @@ pub fn download_collection_snapshot(
     collection: &str,
     snapshot_name: &str,
     dest: &Path,
-) -> AppResult<u64> {
+) -> AppResult<(u64, String)> {
     let path = format!("/collections/{collection}/snapshots/{snapshot_name}");
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let mut stream = TcpStream::connect_timeout(&addr, SNAPSHOT_IO_TIMEOUT)
@@ -653,6 +743,7 @@ pub fn download_collection_snapshot(
     let mut file = File::create(dest)
         .map_err(|error| perknow_core::io_error("create snapshot file", &error))?;
     let mut written: u64 = 0;
+    let mut hasher = perknow_core::Sha256Context::new();
     let mut reader = BufReader::new(Cursor::new(prefix).chain(stream));
     if is_chunked(&headers) {
         loop {
@@ -684,6 +775,7 @@ pub fn download_collection_snapshot(
                     .map_err(|error| perknow_core::io_error("read qdrant snapshot", &error))?;
                 file.write_all(&buffer[..want])
                     .map_err(|error| perknow_core::io_error("write snapshot file", &error))?;
+                hasher.update(&buffer[..want]);
                 written += want as u64;
                 remaining -= want;
             }
@@ -709,6 +801,7 @@ pub fn download_collection_snapshot(
                 .map_err(|error| perknow_core::io_error("read qdrant snapshot", &error))?;
             file.write_all(&buffer[..want])
                 .map_err(|error| perknow_core::io_error("write snapshot file", &error))?;
+            hasher.update(&buffer[..want]);
             written += want as u64;
             remaining -= want as u64;
         }
@@ -716,7 +809,8 @@ pub fn download_collection_snapshot(
     }
     file.flush()
         .map_err(|error| perknow_core::io_error("flush snapshot file", &error))?;
-    Ok(written)
+    // W5-B1：流式下载时同步算 SHA-256，调用方无需再读一遍 800+MB 快照文件。
+    Ok((written, hasher.finish()))
 }
 
 /// 上传快照恢复到指定 collection（流式 multipart，不把快照读进内存）。

@@ -16,8 +16,10 @@
 //! 线程模型：`Session::run` 需要 `&mut Session`，内部用 `Mutex` 串行；推理在
 //! `spawn_blocking` 里执行，不阻塞 async 运行时。`Session` 本身是 `Send + Sync`（ort 保证）。
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use perknow_contracts::{
@@ -109,6 +111,217 @@ pub struct OnnxEmbedder {
     inner: Arc<OnnxInner>,
 }
 
+/// 查询向量 LRU 缓存（W5-B1）：重复查询（多标签同查/历史重放）不再重复推理。
+struct QueryCache {
+    text: Mutex<VecDeque<(String, Vec<f32>)>>,
+    image: Mutex<VecDeque<(String, Vec<f32>)>>,
+}
+
+/// 每个缓存槽位上限（64 × 768 × 4B ≈ 200KB，内存可忽略）。
+const QUERY_CACHE_CAP: usize = 64;
+
+impl QueryCache {
+    fn new() -> Self {
+        Self {
+            text: Mutex::new(VecDeque::new()),
+            image: Mutex::new(VecDeque::new()),
+        }
+    }
+
+    fn lookup(cache: &Mutex<VecDeque<(String, Vec<f32>)>>, key: &str) -> Option<Vec<f32>> {
+        let guard = cache.lock().ok()?;
+        guard
+            .iter()
+            .find(|(text, _)| text == key)
+            .map(|(_, vector)| vector.clone())
+    }
+
+    fn insert(cache: &Mutex<VecDeque<(String, Vec<f32>)>>, key: &str, vector: &[f32]) {
+        let Ok(mut guard) = cache.lock() else {
+            return;
+        };
+        if let Some(position) = guard.iter().position(|(text, _)| text == key) {
+            guard.remove(position);
+        }
+        guard.push_front((key.to_owned(), vector.to_vec()));
+        while guard.len() > QUERY_CACHE_CAP {
+            guard.pop_back();
+        }
+    }
+}
+
+/// 动态合批：并发到达的查询在 1ms 窗口内合并成一次 ONNX 推理（W5-B1 / P-04）。
+///
+/// 解决同进程内 `Session` 需 `&mut` 串行推理导致 5 标签并发延迟线性叠加的问题；
+/// 顺序查询只多 ~1ms 合并窗口，重复查询先走 `QueryCache` 不进入队列。
+struct PendingQuery {
+    text: String,
+    reply: tokio::sync::oneshot::Sender<AppResult<Vec<f32>>>,
+}
+
+#[derive(Default)]
+struct BatcherState {
+    pending: Mutex<Vec<PendingQuery>>,
+    ready: Condvar,
+}
+
+impl BatcherState {
+    fn enqueue(&self, text: String) -> tokio::sync::oneshot::Receiver<AppResult<Vec<f32>>> {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        if let Ok(mut pending) = self.pending.lock() {
+            pending.push(PendingQuery {
+                text,
+                reply: sender,
+            });
+            self.ready.notify_one();
+        }
+        receiver
+    }
+}
+
+#[derive(Clone, Copy)]
+enum BatchKind {
+    Text,
+    Image,
+}
+
+struct QueryBatcher {
+    state: Arc<BatcherState>,
+}
+
+/// 合批等待窗口：并发查询通常在同一毫秒内到达；顺序查询只增加这么久延迟。
+///
+/// W5-B 调优：窗口从 1ms 放宽到 8ms，并在凑齐 [`QUERY_BATCH_TARGET`]（最多 5 个标签页并发）
+/// 时立即发车；这样 5 并发稳定落入同一批（消除窗口边缘分裂导致的尾延迟），而单条查询
+/// 只多等 7ms（P-01 预算 500ms 下可忽略；实测混合检索约 17–19ms）。
+const QUERY_COALESCE_WINDOW: Duration = Duration::from_millis(8);
+/// 目标批大小（FR-12 最多 5 个标签页并发）：队列达到该数量立即触发推理，不等满窗口。
+const QUERY_BATCH_TARGET: usize = 5;
+/// 合批窗口内的轮询步长：Windows 上 `Condvar::wait_timeout` 受系统时钟粒度（约 15.6ms）影响，
+/// 不能用它做毫秒级合批定时；`std::thread::sleep` 走高精度定时器，0.25ms 粒度足够。
+const QUERY_COALESCE_POLL: Duration = Duration::from_micros(250);
+
+impl QueryBatcher {
+    /// 启动后台合批线程；线程创建失败返回 `None`（调用方退回直接推理）。
+    fn try_new(inner: &Arc<OnnxInner>, kind: BatchKind) -> Option<Self> {
+        let state = Arc::new(BatcherState::default());
+        let worker_state = Arc::clone(&state);
+        let weak = Arc::downgrade(inner);
+        let name = match kind {
+            BatchKind::Text => "pke-query-batch-text",
+            BatchKind::Image => "pke-query-batch-image",
+        };
+        std::thread::Builder::new()
+            .name(name.to_owned())
+            .spawn(move || batch_worker(weak, worker_state, kind))
+            .ok()?;
+        Some(Self { state })
+    }
+
+    fn enqueue(&self, text: String) -> tokio::sync::oneshot::Receiver<AppResult<Vec<f32>>> {
+        self.state.enqueue(text)
+    }
+}
+
+fn batch_worker(weak: Weak<OnnxInner>, state: Arc<BatcherState>, kind: BatchKind) {
+    loop {
+        let mut pending = match state.pending.lock() {
+            Ok(guard) => guard,
+            Err(_) => return,
+        };
+        while pending.is_empty() {
+            if weak.upgrade().is_none() {
+                return;
+            }
+            match state
+                .ready
+                .wait_timeout(pending, Duration::from_millis(100))
+            {
+                Ok((guard, _)) => pending = guard,
+                Err(_) => return,
+            }
+        }
+        drop(pending);
+        // 给同时到达的并发查询一个合批窗口：凑齐目标批大小立即发车，否则最多等满窗口。
+        // 这里用短睡轮询而不是 `Condvar::wait_timeout`：后者在 Windows 上按系统时钟粒度
+        // （约 15.6ms）取整，会把毫秒级窗口放大成 15ms，直接拖慢单条查询。
+        let deadline = Instant::now() + QUERY_COALESCE_WINDOW;
+        loop {
+            if weak.upgrade().is_none() {
+                return;
+            }
+            let count = match state.pending.lock() {
+                Ok(guard) => guard.len(),
+                Err(_) => return,
+            };
+            if count >= QUERY_BATCH_TARGET {
+                break;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            std::thread::sleep(QUERY_COALESCE_POLL.min(deadline - now));
+        }
+        let Some(inner) = weak.upgrade() else {
+            return;
+        };
+        let requests: Vec<PendingQuery> = {
+            let Ok(mut pending) = state.pending.lock() else {
+                return;
+            };
+            std::mem::take(&mut *pending)
+        };
+        if requests.is_empty() {
+            continue;
+        }
+        // 同批内相同查询去重（同查多标签同时冷启动时只推理一次，其余复用向量）。
+        let mut unique_texts: Vec<String> = Vec::with_capacity(requests.len());
+        let mut slots: Vec<usize> = Vec::with_capacity(requests.len());
+        for request in &requests {
+            let slot = match unique_texts.iter().position(|text| text == &request.text) {
+                Some(position) => position,
+                None => {
+                    unique_texts.push(request.text.clone());
+                    unique_texts.len() - 1
+                }
+            };
+            slots.push(slot);
+        }
+        let result: AppResult<Vec<Vec<f32>>> = match kind {
+            BatchKind::Text => OnnxEmbedder {
+                inner: Arc::clone(&inner),
+            }
+            .embed_batch(&unique_texts),
+            BatchKind::Image => embed_image_texts(&inner, &unique_texts),
+        };
+        match result {
+            Ok(vectors) if vectors.len() == unique_texts.len() => {
+                let cache = match kind {
+                    BatchKind::Text => &inner.cache.text,
+                    BatchKind::Image => &inner.cache.image,
+                };
+                for (request, slot) in requests.into_iter().zip(slots) {
+                    let vector = vectors[slot].clone();
+                    QueryCache::insert(cache, &request.text, &vector);
+                    let _ = request.reply.send(Ok(vector));
+                }
+            }
+            Ok(_) => {
+                let error = embed_failed("ONNX returned a different number of query embeddings");
+                for request in requests {
+                    let _ = request.reply.send(Err(error.clone()));
+                }
+            }
+            Err(error) => {
+                for request in requests {
+                    let _ = request.reply.send(Err(error.clone()));
+                }
+            }
+        }
+    }
+}
+
 struct OnnxInner {
     /// 保持环境存活（`Session` 内部也持有一份，这里显式保存便于诊断与后续多 session 复用）。
     _environment: ort::environment::Environment,
@@ -118,6 +331,11 @@ struct OnnxInner {
     input: InputKind,
     /// W4-B2：多语种 CLIP 图片塔（仅 `semantic_model_with_vision` 装配）。
     image: Option<ImageTower>,
+    /// W5-B1：查询向量缓存（文本 / 图片查询文本）。
+    cache: QueryCache,
+    /// W5-B1：并发查询动态合批器（首次查询时惰性启动后台线程）。
+    text_batcher: OnceLock<Option<QueryBatcher>>,
+    image_batcher: OnceLock<Option<QueryBatcher>>,
 }
 
 impl OnnxEmbedder {
@@ -137,6 +355,9 @@ impl OnnxEmbedder {
                 dim,
                 input: InputKind::LexicalFeatures,
                 image: None,
+                cache: QueryCache::new(),
+                text_batcher: OnceLock::new(),
+                image_batcher: OnceLock::new(),
             }),
         })
     }
@@ -171,7 +392,7 @@ impl OnnxEmbedder {
             ));
         }
         let tokenizer = BertWordPiece::from_vocab_file(&vocab_path)?;
-        let session = open_session(&model_path)?;
+        let session = open_query_session(&model_path)?;
         let names: Vec<&str> = session.inputs().iter().map(|input| input.name()).collect();
         if !names.contains(&"input_ids") || !names.contains(&"attention_mask") {
             return Err(AppError::new(
@@ -192,6 +413,9 @@ impl OnnxEmbedder {
                 dim: SEMANTIC_MODEL_DIM,
                 input: InputKind::WordPiece(Arc::new(tokenizer)),
                 image,
+                cache: QueryCache::new(),
+                text_batcher: OnceLock::new(),
+                image_batcher: OnceLock::new(),
             }),
         })
     }
@@ -394,10 +618,24 @@ impl Embedder for OnnxEmbedder {
     }
 
     async fn embed_query(&self, text: &str) -> AppResult<Vec<f32>> {
+        if let Some(cached) = QueryCache::lookup(&self.inner.cache.text, text) {
+            return Ok(cached);
+        }
+        let inner = Arc::clone(&self.inner);
+        let batcher = inner
+            .text_batcher
+            .get_or_init(|| QueryBatcher::try_new(&inner, BatchKind::Text));
+        if let Some(batcher) = batcher.as_ref() {
+            if let Ok(result) = batcher.enqueue(text.to_owned()).await {
+                return result;
+            }
+        }
         let mut vectors = self.vectors_for(vec![text.to_owned()]).await?;
-        vectors
+        let vector = vectors
             .pop()
-            .ok_or_else(|| embed_failed("ONNX returned no embedding"))
+            .ok_or_else(|| embed_failed("ONNX returned no embedding"))?;
+        QueryCache::insert(&self.inner.cache.text, text, &vector);
+        Ok(vector)
     }
 
     async fn embed_image_query(&self, text: &str) -> AppResult<Vec<f32>> {
@@ -407,15 +645,28 @@ impl Embedder for OnnxEmbedder {
                 "image embedding model is not loaded",
             ));
         }
+        if let Some(cached) = QueryCache::lookup(&self.inner.cache.image, text) {
+            return Ok(cached);
+        }
         let inner = Arc::clone(&self.inner);
-        let text = text.to_owned();
-        let vectors = tokio::task::spawn_blocking(move || embed_image_texts(&inner, &[text]))
+        let batcher = inner
+            .image_batcher
+            .get_or_init(|| QueryBatcher::try_new(&inner, BatchKind::Image));
+        if let Some(batcher) = batcher.as_ref() {
+            if let Ok(result) = batcher.enqueue(text.to_owned()).await {
+                return result;
+            }
+        }
+        let text_owned = text.to_owned();
+        let vectors = tokio::task::spawn_blocking(move || embed_image_texts(&inner, &[text_owned]))
             .await
             .map_err(|_| internal_error("ONNX image query embedding task join failed"))??;
-        vectors
+        let vector = vectors
             .into_iter()
             .next()
-            .ok_or_else(|| embed_failed("ONNX returned no image query embedding"))
+            .ok_or_else(|| embed_failed("ONNX returned no image query embedding"))?;
+        QueryCache::insert(&self.inner.cache.image, text, &vector);
+        Ok(vector)
     }
 
     fn dim(&self) -> u32 {
@@ -452,7 +703,7 @@ fn load_image_tower(dir: &Path) -> AppResult<ImageTower> {
     }
     let tokenizer = Arc::new(BertWordPiece::from_vocab_file(&vocab_path)?);
     let vision = open_session(&vision_path)?;
-    let text = open_session(&text_path)?;
+    let text = open_query_session(&text_path)?;
     let vision_inputs: Vec<&str> = vision.inputs().iter().map(|input| input.name()).collect();
     if !vision_inputs.contains(&"pixel_values") {
         return Err(AppError::new(
@@ -618,6 +869,67 @@ fn preprocess_image(path: &Path) -> AppResult<Vec<f32>> {
     Ok(out)
 }
 
+/// 查询塔的 intra-op 线程数（W5-B 实测：20 逻辑核机器上 8 线程对单条与 5 并发合批都最优；
+/// 默认按物理核/自动选线程会在合批时过度同步，单条 4.5ms / 5 批 14ms → 8 线程 3.8ms / 9.9ms）。
+fn query_intra_threads() -> usize {
+    let logical = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+    (logical / 2).clamp(2, 8)
+}
+
+/// 打开查询塔会话：固定 intra-op 线程并关闭 memory pattern（输入 batch/seq 动态变化）。
+fn open_query_session(path: &Path) -> AppResult<ort::session::Session> {
+    if !path.is_file() {
+        return Err(AppError::new(
+            ErrorCode::ModelNotReady,
+            "embedding model file is missing",
+        ));
+    }
+    let environment = environment()?;
+    let builder = ort::session::Session::builder(&environment).map_err(|_| {
+        AppError::new(
+            ErrorCode::ModelNotReady,
+            "cannot create the ONNX Runtime session builder",
+        )
+    })?;
+    let mut builder = builder
+        .with_intra_threads(query_intra_threads())
+        .map_err(|_| {
+            AppError::new(
+                ErrorCode::ModelNotReady,
+                "cannot configure ONNX Runtime query threads",
+            )
+        })?
+        .with_config_entry("session.intra_op.allow_spinning", "0")
+        .map_err(|_| {
+            AppError::new(
+                ErrorCode::ModelNotReady,
+                "cannot configure ONNX Runtime thread spinning",
+            )
+        })?
+        .with_config_entry("session.inter_op.allow_spinning", "0")
+        .map_err(|_| {
+            AppError::new(
+                ErrorCode::ModelNotReady,
+                "cannot configure ONNX Runtime thread spinning",
+            )
+        })?
+        .with_memory_pattern(false)
+        .map_err(|_| {
+            AppError::new(
+                ErrorCode::ModelNotReady,
+                "cannot configure ONNX Runtime memory pattern",
+            )
+        })?;
+    builder.commit_from_file(path).map_err(|_| {
+        AppError::new(
+            ErrorCode::ModelNotReady,
+            "cannot load the ONNX embedding model",
+        )
+    })
+}
+
 /// 打开 ONNX 会话（模型文件缺失/损坏/运行时不可用 → `MODEL_NOT_READY`）。
 fn open_session(path: &Path) -> AppResult<ort::session::Session> {
     if !path.is_file() {
@@ -627,12 +939,30 @@ fn open_session(path: &Path) -> AppResult<ort::session::Session> {
         ));
     }
     let environment = environment()?;
-    let mut builder = ort::session::Session::builder(&environment).map_err(|_| {
+    let builder = ort::session::Session::builder(&environment).map_err(|_| {
         AppError::new(
             ErrorCode::ModelNotReady,
             "cannot create the ONNX Runtime session builder",
         )
     })?;
+    // 多会话桌面进程（文本塔 + CLIP 文本塔 + 视觉塔）里空闲会话的线程池默认会自旋，
+    // 与正在推理的会话争抢 CPU；按 ORT 线程指南关闭自旋，避免空闲塔持续占用算力。
+    let builder = builder
+        .with_config_entry("session.intra_op.allow_spinning", "0")
+        .map_err(|_| {
+            AppError::new(
+                ErrorCode::ModelNotReady,
+                "cannot configure ONNX Runtime thread spinning",
+            )
+        })?
+        .with_config_entry("session.inter_op.allow_spinning", "0")
+        .map_err(|_| {
+            AppError::new(
+                ErrorCode::ModelNotReady,
+                "cannot configure ONNX Runtime thread spinning",
+            )
+        })?;
+    let mut builder = builder;
     builder.commit_from_file(path).map_err(|_| {
         AppError::new(
             ErrorCode::ModelNotReady,

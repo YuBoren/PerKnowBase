@@ -19,10 +19,11 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 use perknow_contracts::{
-    AppError, AppResult, ChunkType, Citation, ErrorCode, FileKind, HistoryHit, HistoryRecord,
-    HybridSpec, LlmCfg, LlmMessage, LlmRequest, LlmRole, PromptPackage, RetrievalStats,
-    RetrieverScores, SearchFilters, SearchHit, SearchMode, SearchOptions, SearchRequest,
-    SearchResult, SearchScope, SearchWarning, SourceLocation, SummaryResponse, VectorQuery,
+    AppError, AppResult, ChunkType, Citation, DocumentChunk, ErrorCode, FileKind, HistoryHit,
+    HistoryRecord, HybridSpec, LlmCfg, LlmMessage, LlmRequest, LlmRole, PromptPackage,
+    RetrievalStats, RetrieverScores, SearchFilters, SearchHit, SearchMode, SearchOptions,
+    SearchRequest, SearchResult, SearchScope, SearchWarning, SourceLocation, SummaryResponse,
+    VectorQuery,
 };
 use perknow_core::{from_rfc3339_ms, new_id, now_rfc3339_ms, CancelToken};
 use perknow_index::{Bm25Hit, Bm25Searcher, IndexStore, VectorHit, VectorSearcher};
@@ -272,9 +273,11 @@ impl<R: MetadataRepo> SearchServiceImpl<R> {
                 "embedding model returned an empty query vector",
             ));
         }
-        // 图片通道：装配了视觉塔时用多语种 CLIP 文本塔生成查询向量（512 维），
-        // 与文本向量各自检索同名向量后按秩融合；未装配时只走文本通道。
-        let image_vector = if embedder.supports_images() {
+        // 图片通道：装配了视觉塔且库内确实有图片块时，才用多语种 CLIP 文本塔生成查询向量
+        // （512 维），与文本向量各自检索同名向量后按秩融合（W5-B1：纯文本库跳过 CLIP 查询
+        // 推理，显著降低 P-01/P-04 热路径延迟；无图片块时该通道不可能有命中）。
+        let want_image_channel = embedder.supports_images() && self.repo.has_image_chunks(kb_id)?;
+        let image_vector = if want_image_channel {
             let vector = embedder.embed_image_query(query).await?;
             if vector.is_empty() {
                 return Err(AppError::new(
@@ -415,17 +418,8 @@ impl<R: MetadataRepo> Retriever for SearchServiceImpl<R> {
             ),
         };
 
-        // 2) 两路候选
-        let bm25_result: Option<AppResult<Vec<Bm25Hit>>> = if want_bm25 {
-            Some(self.bm25_hits(
-                &req.kb_id,
-                req.query.trim(),
-                bm25_limit.max(1),
-                req.filters.as_ref(),
-            ))
-        } else {
-            None
-        };
+        // 2) 两路候选（W5-B1：先发起向量查询的嵌入，让并发检索的查询在同一批里合批推理，
+        //    再做同步的 BM25/Tantivy 检索；总延迟不变，5 标签并发的嵌入不再错峰多次推理）。
         let vector_result: Option<AppResult<Vec<VectorHit>>> = if want_vector {
             Some(
                 self.vector_hits(
@@ -436,6 +430,16 @@ impl<R: MetadataRepo> Retriever for SearchServiceImpl<R> {
                 )
                 .await,
             )
+        } else {
+            None
+        };
+        let bm25_result: Option<AppResult<Vec<Bm25Hit>>> = if want_bm25 {
+            Some(self.bm25_hits(
+                &req.kb_id,
+                req.query.trim(),
+                bm25_limit.max(1),
+                req.filters.as_ref(),
+            ))
         } else {
             None
         };
@@ -675,13 +679,22 @@ impl<R: MetadataRepo> SearchServiceImpl<R> {
         started: Instant,
     ) -> AppResult<SearchResult> {
         let top_k = req.top_k as usize;
+        // W5-B1：候选块的元数据一次批量查询取回（替代逐个 `chunk_get`），并发检索时显著
+        // 减少 SQLite 锁竞争。
+        let candidate_ids: Vec<String> = candidates.iter().map(|c| c.chunk_id.clone()).collect();
+        let mut chunks_by_id: HashMap<String, DocumentChunk> = self
+            .repo
+            .chunk_get_many(&req.kb_id, &candidate_ids)?
+            .into_iter()
+            .map(|chunk| (chunk.chunk_id.clone(), chunk))
+            .collect();
         let mut hits: Vec<SearchHit> = Vec::with_capacity(top_k);
         for candidate in candidates {
             if hits.len() >= top_k {
                 break;
             }
             // 索引可能比元数据库新/旧：拿不到块的命中直接跳过，避免返回空预览的假命中。
-            let Some(chunk) = self.repo.chunk_get(&req.kb_id, &candidate.chunk_id)? else {
+            let Some(chunk) = chunks_by_id.remove(&candidate.chunk_id) else {
                 continue;
             };
             let (rel_path, file_type) = match (candidate.bm25.as_ref(), candidate.vector.as_ref()) {

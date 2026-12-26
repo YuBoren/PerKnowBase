@@ -95,19 +95,13 @@ pub async fn rebuild_vectors<R: MetadataRepo>(
             .filter(|(_, chunk)| chunk.chunk_type == ChunkType::Image)
             .collect();
         if !image_chunks.is_empty() {
-            let files_root = PathBuf::from(&meta.root_dir).join("files");
             let mut images = Vec::with_capacity(image_chunks.len());
             for (_, chunk) in &image_chunks {
                 let image_file = match &chunk.source_location {
                     SourceLocation::Image { file } => file.clone(),
                     _ => file.rel_path.clone(),
                 };
-                let abs_path = if image_file == file.rel_path {
-                    files_root.join(&file.rel_path)
-                } else {
-                    // 抽取图（assets/）：解析产物在 cache 下；重建不重解析，按 cache 路径尝试。
-                    files_root.join(&image_file)
-                };
+                let abs_path = resolve_image_path(&meta.root_dir, &file, &image_file);
                 images.push(ImageRef {
                     kb_id: kb_id.to_owned(),
                     file_id: chunk.file_id.clone(),
@@ -163,6 +157,57 @@ pub async fn rebuild_vectors<R: MetadataRepo>(
     Ok(total_chunks)
 }
 
+/// 解析图片块的实际文件路径（W5-B1）。
+///
+/// - 独立图片：`files/<rel_path>`；
+/// - 文档抽取图（`assets/...`）：解析缓存 `<kb_root>/cache/<file_id>/<parser-version-hash>/<content_hash>/assets/...`
+///   （重建不重解析，按缓存目录布局探测；优先与 `file.content_hash` 匹配的目录）。
+///
+/// 都找不到时回退 `files/<image_file>`，由嵌入器明确报 `EMBED_FAILED`（不静默跳过）。
+fn resolve_image_path(kb_root: &str, file: &FileNode, image_file: &str) -> PathBuf {
+    let kb_root = PathBuf::from(kb_root);
+    let files_root = kb_root.join("files");
+    if image_file == file.rel_path {
+        return files_root.join(&file.rel_path);
+    }
+    let direct = files_root.join(image_file);
+    if direct.is_file() {
+        return direct;
+    }
+    let file_cache = kb_root.join("cache").join(&file.file_id);
+    if let Ok(levels) = std::fs::read_dir(&file_cache) {
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        for level in levels.flatten() {
+            let level_path = level.path();
+            if !level_path.is_dir() {
+                continue;
+            }
+            if let Ok(hashes) = std::fs::read_dir(&level_path) {
+                for hash_dir in hashes.flatten() {
+                    let hash_path = hash_dir.path();
+                    if hash_path.is_dir() {
+                        candidates.push(hash_path.join(image_file));
+                    }
+                }
+            }
+        }
+        if let Some(hash) = file.content_hash.as_deref() {
+            if let Some(found) = candidates.iter().find(|path| {
+                path.is_file()
+                    && path
+                        .components()
+                        .any(|component| component.as_os_str() == hash)
+            }) {
+                return found.clone();
+            }
+        }
+        if let Some(found) = candidates.iter().find(|path| path.is_file()) {
+            return found.clone();
+        }
+    }
+    direct
+}
+
 /// 深度优先收集全部文件节点（跳过目录节点）。
 fn collect_files<R: MetadataRepo>(repo: &R, kb_id: &str) -> AppResult<Vec<FileNode>> {
     let mut pending = vec![String::new()];
@@ -186,4 +231,75 @@ fn collect_files<R: MetadataRepo>(repo: &R, kb_id: &str) -> AppResult<Vec<FileNo
         }
     }
     Ok(files)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_image_path;
+    use perknow_contracts::{FileKind, FileNode, IndexStatus, ParseStatus};
+
+    fn node(rel: &str, content_hash: Option<&str>) -> FileNode {
+        FileNode {
+            file_id: "f-1".to_owned(),
+            kb_id: "kb-1".to_owned(),
+            parent_id: None,
+            rel_path: rel.to_owned(),
+            name: rel.rsplit('/').next().unwrap_or(rel).to_owned(),
+            kind: FileKind::Docx,
+            is_dir: false,
+            ext: Some("docx".to_owned()),
+            size: 10,
+            mtime: "2026-01-01T00:00:00.000Z".to_owned(),
+            content_hash: content_hash.map(str::to_owned),
+            parse_status: ParseStatus::Parsed,
+            index_status: IndexStatus::Indexed,
+            error: None,
+            metadata: None,
+            created_at: "2026-01-01T00:00:00.000Z".to_owned(),
+            updated_at: "2026-01-01T00:00:00.000Z".to_owned(),
+        }
+    }
+
+    #[test]
+    fn resolve_image_path_handles_standalone_extracted_and_missing() {
+        let root = std::env::temp_dir().join(format!("pke-rebuild-img-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        // 独立图片：files/<rel_path>
+        let png = root.join("files").join("pics").join("diagram.png");
+        std::fs::create_dir_all(png.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&png, b"png").expect("write");
+        let standalone = node("pics/diagram.png", Some("h1"));
+        assert_eq!(
+            resolve_image_path(
+                root.to_str().expect("root"),
+                &standalone,
+                "pics/diagram.png"
+            ),
+            png
+        );
+
+        // 抽取图：files 下不存在 → 解析缓存 <root>/cache/<file_id>/<parser-v>/<content_hash>/assets/...
+        let doc = node("notes/report.docx", Some("hash-doc"));
+        let cached = root
+            .join("cache")
+            .join("f-1")
+            .join("native-2-abc")
+            .join("hash-doc")
+            .join("assets")
+            .join("docx-0.png");
+        std::fs::create_dir_all(cached.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&cached, b"png").expect("write");
+        assert_eq!(
+            resolve_image_path(root.to_str().expect("root"), &doc, "assets/docx-0.png"),
+            cached
+        );
+
+        // 找不到时回退 files/<image_file>（由嵌入器明确报错，不静默跳过）。
+        let fallback = resolve_image_path(root.to_str().expect("root"), &doc, "assets/missing.png");
+        assert_eq!(
+            fallback,
+            root.join("files").join("assets").join("missing.png")
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

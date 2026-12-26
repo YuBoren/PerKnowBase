@@ -403,6 +403,7 @@
 | `Bm25Searcher` / `Bm25Hit`（内部） | 检索侧读取 BM25 的高信息量端口：`hit={chunk_id, kb_id, file_id, rel_path, file_type, source_location, score}`，避免为预览反查文件（DEC-20261208-32） | B |
 | `VectorSearcher` / `VectorHit`（内部） | 向量检索高信息量端口：`search_vector_hits(kb_id, VectorQuery)`（`content` 文本向量）与 `search_image_vector_hits(kb_id, VectorQuery)`（`image` 图片向量，W4-B2）→ `VectorHit[]`；`hit` 字段同 `Bm25Hit`（`with_payload` 直接带回路径/定位），与 BM25 对称（DEC-20261219-39/53） | B |
 | `HistoryRecorder`（内部端口） | `record(HistoryRecord) -> Result<()>`：检索服务写历史的端口（`search` 不依赖 `history`，由外壳适配到 `HistoryService`）（DEC-20261219-49） | B |
+| `MetadataRepo` W5 检索辅助端口（内部） | `chunk_get_many(kb_id, ids) -> DocumentChunk[]`（默认逐条；Sqlite 单 SQL IN）与 `has_image_chunks(kb_id) -> bool`（默认 true；Sqlite 走 `chunk_type` 索引）：供检索热路径批量读块与无图片块的库跳过 CLIP 查询（DEC-20261226-63，无 wire 变化） | B |
 | `TextPreview`（内部） | `{content: string, size: u64, truncated: bool}`：`fs_read_text` 的内置查看器内容；UTF-8 有损解码、超 `max_bytes` 截断（0.1.4，DEC-20261219-42） | C |
 | `VectorCfg`（内部） | `{collection, dim, distance:"cosine", on_disk: true}` | B |
 | `VectorQuery` / `Bm25Query`（内部） | `{query_or_vector, top_k, filters}`（前者为向量，后者为查询串） | B |

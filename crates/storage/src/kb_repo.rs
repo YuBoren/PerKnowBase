@@ -189,6 +189,17 @@ impl SqliteKbRepo {
         })
     }
 
+    /// W5-B1：把当前连接切到 `synchronous=NORMAL`（仅历史后台写线程使用）。
+    ///
+    /// WAL 下 `NORMAL` 不与应用崩溃数据损坏风险挂钩，但提交不再每次 fsync；历史记录是
+    /// 「失败可忽略」的检索附属数据，用它换取并发检索不被写盘抖动拖慢。
+    pub fn set_synchronous_normal(&self) -> AppResult<()> {
+        let guard = self.lock()?;
+        guard
+            .execute_batch("PRAGMA synchronous=NORMAL;")
+            .map_err(error::db)
+    }
+
     /// 读库级设置；`settings` 缺行 → `KB_CORRUPTED`（建库/迁移必须写入该行）。
     pub fn settings_get(&self) -> AppResult<KbSettings> {
         let guard = self.lock()?;
@@ -1147,6 +1158,38 @@ impl MetadataRepo for SqliteKbRepo {
         }
     }
 
+    fn chunk_get_many(&self, kb_id: &str, chunk_ids: &[String]) -> AppResult<Vec<DocumentChunk>> {
+        if chunk_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let guard = self.lock()?;
+        let mut chunks = Vec::with_capacity(chunk_ids.len());
+        // SQLite 单语句变量上限 999：按 400 个 id 分批（单次检索候选通常远小于此）。
+        for batch in chunk_ids.chunks(400) {
+            let placeholders = std::iter::repeat_n("?", batch.len())
+                .collect::<Vec<_>>()
+                .join(",");
+            let sql = format!(
+                "SELECT chunk_id, kb_id, file_id, seq, content, content_hash, source_location, \
+                        chunk_type, parent_id, token_count, metadata \
+                 FROM chunk WHERE kb_id = ?1 AND chunk_id IN ({placeholders})"
+            );
+            let mut statement = guard.prepare(&sql).map_err(error::db)?;
+            let mut params_vec: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(batch.len() + 1);
+            params_vec.push(&kb_id);
+            for chunk_id in batch {
+                params_vec.push(chunk_id);
+            }
+            let rows = statement
+                .query_map(params_vec.as_slice(), RawChunk::read)
+                .map_err(error::db)?;
+            for row in rows {
+                chunks.push(row.map_err(error::db)?.into_chunk()?);
+            }
+        }
+        Ok(chunks)
+    }
+
     fn chunk_ids_by_file(&self, kb_id: &str, file_id: &str) -> AppResult<Vec<String>> {
         let guard = self.lock()?;
         let mut statement = guard
@@ -1181,6 +1224,18 @@ impl MetadataRepo for SqliteKbRepo {
             )
             .map_err(error::db)?;
         Ok(())
+    }
+
+    fn has_image_chunks(&self, kb_id: &str) -> AppResult<bool> {
+        let guard = self.lock()?;
+        let exists: i64 = guard
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM chunk WHERE kb_id = ?1 AND chunk_type = 'image')",
+                params![kb_id],
+                |row| row.get(0),
+            )
+            .map_err(error::db)?;
+        Ok(exists != 0)
     }
 
     fn sync_task_create(&self, task: &SyncTask) -> AppResult<()> {
@@ -1443,6 +1498,35 @@ impl MetadataRepo for SqliteKbRepo {
     fn history_trim(&self, kb_id: &str, keep: u32, max_bytes: u64) -> AppResult<u32> {
         let mut guard = self.lock()?;
         let tx = guard.transaction().map_err(error::db)?;
+        // 快速路径（W5-B1）：先做一次聚合统计，未超限直接返回成功（每次检索写历史都会调用本方法，
+        // 历史条数增长后逐行相关子查询开销明显）。
+        let (count, row_bytes): (i64, i64) = tx
+            .query_row(
+                "SELECT COUNT(*), \
+                        COALESCE(SUM(LENGTH(CAST(query AS BLOB)) + LENGTH(CAST(mode AS BLOB)) \
+                                     + LENGTH(CAST(hybrid AS BLOB)) + LENGTH(CAST(result_summary AS BLOB)) \
+                                     + COALESCE(LENGTH(CAST(summary_json AS BLOB)), 0) \
+                                     + COALESCE(LENGTH(CAST(prompt_json AS BLOB)), 0)), 0) \
+                 FROM history WHERE kb_id = ?1",
+                params![kb_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(error::db)?;
+        let hit_bytes: i64 = tx
+            .query_row(
+                "SELECT COALESCE(SUM(LENGTH(CAST(hh.rel_path AS BLOB)) + LENGTH(CAST(hh.file_type AS BLOB)) \
+                         + LENGTH(CAST(hh.source_location AS BLOB)) + LENGTH(CAST(hh.preview AS BLOB))), 0) \
+                 FROM history_hit hh \
+                 WHERE hh.history_id IN (SELECT history_id FROM history WHERE kb_id = ?1)",
+                params![kb_id],
+                |row| row.get(0),
+            )
+            .map_err(error::db)?;
+        let total_bytes = row_bytes.max(0) as u64 + hit_bytes.max(0) as u64;
+        if (count.max(0) as u64) <= u64::from(keep) && total_bytes <= max_bytes {
+            tx.commit().map_err(error::db)?;
+            return Ok(0);
+        }
         // 从旧到新；每条历史的“占用字节”按文本列的 UTF-8 字节数估算（含命中快照）。
         let entries: Vec<(String, u64)> = {
             let mut statement = tx

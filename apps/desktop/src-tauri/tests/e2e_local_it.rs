@@ -20,7 +20,7 @@ use perknow_contracts::{
     SearchRequest, SearchScope, VectorQuery,
 };
 use perknow_core::{new_request_id, CancelToken, NoopEventSink};
-use perknow_desktop_lib::services::{resolve_llm, Services};
+use perknow_desktop_lib::services::{build_minimal_search_service, resolve_llm, Services};
 use perknow_history::{HistoryService, HistoryServiceImpl};
 use perknow_index::{collection_name, IndexService};
 use perknow_kb::KnowledgeBaseService;
@@ -403,6 +403,38 @@ async fn full_chain_build_parse_embed_index_search() {
     } else {
         println!("[e2e] PKE_LLM_* not set; summary step skipped");
     }
+
+    // 6) W5-B1：桌面命令装配路径（build_minimal_search_service）——后台历史写线程异步落库
+    let desktop_search = build_minimal_search_service(&services)
+        .await
+        .expect("build_minimal_search_service");
+    let desktop_result = desktop_search
+        .search(
+            request(&kb_id, "硅的折射率 桌面路径", SearchMode::Minimal),
+            CancelToken::new(),
+        )
+        .await
+        .expect("desktop minimal search");
+    assert!(!desktop_result.retrieval.degraded);
+    let expected_total = if has_llm { 3 } else { 2 };
+    let history_deadline = Instant::now() + Duration::from_secs(5);
+    let mut history_total = 0;
+    while Instant::now() < history_deadline {
+        let page = history
+            .list(&kb_id, HistoryFilter::default(), 0, 10)
+            .await
+            .expect("history after desktop search");
+        history_total = page.total;
+        if history_total >= expected_total {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        history_total, expected_total,
+        "desktop async history writer must persist the new record within 5s"
+    );
+    println!("[e2e] desktop async history persisted: total={history_total}");
 
     services.kb.close(&kb_id).await.expect("kb_close");
     drop(search);

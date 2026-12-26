@@ -27,8 +27,8 @@
 | `open` | 已实现：校验 `KB_SCHEMA_TOO_NEW`/`KB_CORRUPTED`、更新 `last_opened_at`、发 `kb://changed(meta)` |
 | `close` / `switch` | 已实现：关闭幂等；切换失败恢复旧库 |
 | `delete` | 已实现：后台删目录 + 注册表，结束发 `kb://op-done`；`keep_export=true` 在 W3 |
-| `export` | 已实现：导出当前打开库 → `manifest.json` + `checksums.sha256` + `kb/kb.sqlite3` + `kb/files/**`（`include_cache` 可含缓存）+ `kb/index/**` 索引快照（`include_index=true` 且 `IndexService::snapshot` 成功；失败降级为不含索引并带 `index_warning`） |
-| `import` | 已实现：§2.12 校验顺序 → 解压到 `.import-tmp` → 重写主键/root_dir → 注册 → 有索引快照则 `IndexService::restore(new_kb_id)`，失败/无快照先标 `stale` 再整库重建 BM25 |
+| `export` | 已实现：导出当前打开库 → `manifest.json` + `checksums.sha256` + `kb/kb.sqlite3` + `kb/files/**`（`include_cache` 可含缓存）+ `kb/index/**` 索引快照（`include_index=true` 且 `IndexService::snapshot` 成功；失败降级为不含索引并带 `index_warning`）；W5-B1 起快照临时目录用后清理 `.export-tmp`（空时） |
+| `import` | 已实现：§2.12 校验顺序 → 解压到 `.import-tmp` → 重写主键/root_dir → 注册 → 有索引快照则 `IndexService::restore(new_kb_id)`，失败/无快照先标 `stale` 再整库重建 BM25；W5-B1 起成功/失败后清理空 `.import-tmp/<id>.tmp` 与 `.import-tmp` 父目录 |
 | `cancel` | 已实现：在途任务发 `kb://op-progress`，取消触发 `CANCELLED` 并清理半成品 |
 | `merge` | 已实现（W3-A1 初版，`merge.rs`）：`copy`/`move`；冲突 `skip`/`overwrite`/`rename`；`merge_op`+`merge_journal`；失败/取消逆序回滚；`move` 提交后删源库（DEC-20261220-48） |
 | `rebuild` | 已实现（W4-A2 初版，`rebuild.rs`）：`ClearCache` → 按旧 chunk id 删索引项 → `reset_files` → `ingest_files`（当前设置）→ `Verify`；每步写 `rebuild_state`，成功清行；`rebuild_for_kb(kb_id)` 供 `kb_rebuild {kb_id}` 生成计划（DEC-20261221-55） |
