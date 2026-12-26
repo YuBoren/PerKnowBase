@@ -27,6 +27,7 @@ PerKnowBase/
 │  ├─ project-structure.md       # 本文件
 │  ├─ acceptance-traceability.md # FR→验收→责任人→契约/测试 追溯矩阵（立项报告“目标达成判定”第 7 条）
 │  ├─ contract-review-0.1.0.md   # PX-02 评审记录与签字表
+│  ├─ w4-manual-acceptance.md    # W4 手动验收清单（历史/设置/多格式图片/快照/旧库重建）
 │  └─ decisions/                 # 决策日志按年归档（见 decisions.md §1.3）
 ├─ crates/                       # Rust workspace（后端全部逻辑）
 ├─ apps/

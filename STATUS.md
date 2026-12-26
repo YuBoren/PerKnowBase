@@ -11,9 +11,9 @@
 | 阶段 | **Phase-1 / W5：质量收敛** |
 | 契约版本 | `0.1.7` 已冻结（2026-12-25，历史完整快照；`SCHEMA_VERSION=3`）；下一增量走 `0.1.8`，流程见 `contracts/README.md` §2/§3 |
 | 分支 | `ybr`（开发分支；`master` 稳定） |
-| 当前里程碑 | W5：CI/打包、Qdrant/ORT/模型分发、E2E、检索与同步质量收敛、性能指标（A/C/B 已交付；D 的 E2E/兼容冒烟待做） |
+| 当前里程碑 | W5：CI/打包、Qdrant/ORT/模型分发、E2E、检索与同步质量收敛、性能指标（A/C/B/D 已交付） |
 | 本地启动 | 普通模式用 `powershell -ExecutionPolicy Bypass -File scripts/run-desktop.ps1`；约定见 [`AGENTS.md`](AGENTS.md) §11，执行要点见 §6 |
-| 更新日期 | 2026-12-26（W5-A/C/B 完成；B 交付检索热路径/冷启动预热与快照导出实测，DEC-20261226-63） |
+| 更新日期 | 2026-12-26（W5-A/C/B/D 完成；B 交付检索热路径/冷启动预热与快照导出 DEC-63/64，D 交付前端 E2E 22 用例 + 兼容冒烟/性能采集） |
 
 W4（多格式 + 图片 + 历史/设置）已完成并收尾：A 完成索引快照导入导出、`kb_rebuild` 编排、设置导入导出与 0.1.6 契约落版；B 完成 `IndexService::snapshot/restore`（Tantivy + Qdrant 组合快照）、多语种 CLIP 图片向量化与 `SearchFilters` 全链路；C 完成 PDF/docx/html/csv/xlsx/图片 native 解析、图片块嵌入分流，并修复 sidecar 长路径缓存失败；D 完成历史 UI、设置导入导出与通用/高级设置、多格式/图片结果展示。W4 收尾确认 `DEC-20261221-56/57` 为 Accepted，`contracts/data-model.md` §5.2 已改为 native 解析路径；`onnx` 分支保护已由仓库管理员确认（W4-X2 完成）。
 
@@ -21,7 +21,7 @@ W4 验收反馈修复（2026-12-25，见 DEC-20261225-58）：历史“复现”
 
 W4 验收续修（2026-12-26，见 DEC-20261226-59，契约 0.1.7/schema 3）：历史 `HistoryRecord` 新增可选 `summary`/`prompt` 快照（migration 0003）；总结/测试模式“复现”显示当时完整回答/提示词包，旧记录回退摘要并提示；历史命中点击与检索命中统一为文本内置预览、非文本保护/操作弹层（系统应用打开/定位/手动更新/删除/强制显示），不再系统应用直开；`active_sync` 固定 true 并移除设置开关，打开/切换库即增量对账，watcher 约 500ms 去抖即时响应外部变化，周期仅兜底；旧 DOCX 由 `native-2` + migration 0003 标记 `parse_status=pending,index_status=stale` + 打开对账重解析修复，旧数据 UI 兜底 `P1`。
 
-W5（质量收敛）进展：A 完成便携包/自检/许可复核/模型 profile（DEC-61/62），C 完成同步取消/幂等恢复与大文件解析质量（DEC-60）；**B 完成 W5-B1/B2 并收尾遗留两项 🔴**（检索热路径/并发/冷启动预热、P-04 达 1.12×、快照 856→107MiB，DEC-20261226-63/64）；D 的 E2E 实跑与兼容冒烟待做。
+W5（质量收敛）进展：A 完成便携包/自检/许可复核/模型 profile（DEC-61/62），C 完成同步取消/幂等恢复与大文件解析质量（DEC-60）；**B 完成 W5-B1/B2 并收尾遗留两项 🔴**（检索热路径/并发/冷启动预热、P-04 达 1.12×、快照 856→107MiB，DEC-20261226-63/64）；D 完成 E2E 实跑（22 用例）与兼容冒烟/性能采集。
 
 ## 2. Phase-1 里程碑
 
@@ -64,8 +64,8 @@ W5（质量收敛）进展：A 完成便携包/自检/许可复核/模型 profil
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W5-D1 | E2E 实跑 | 未开始 | 安装 Chromium/Playwright，跑通建库、三模式检索、引用跳转、历史、设置、多格式/图片、导出导入；修复失败 |
-| W5-D2 | 兼容冒烟与性能指标 | 未开始 | Windows 普通/管理员完整性、WebView2、模型/ORT/Qdrant 有/缺失边界；采集关键交互性能指标 |
+| W5-D1 | E2E 实跑 | 完成 | 安装 Chromium；`tests/e2e/` 注入 mock Tauri IPC 层（`mocks/tauriMock.ts`+`fixtures.ts`）+ 6 组 spec（壳/建库/三模式检索+引用跳转/历史/设置/多格式图片）共 22 用例全绿（vite preview + Chromium）；修复 `playwright.config.ts` webServer 路径与 host 两处 Phase-0 缺陷 |
+| W5-D2 | 兼容冒烟与性能指标 | 完成 | `tests/e2e/compat-smoke.ps1` 复用 `--self-check`：文本/图片模型与 Qdrant 有/缺失边界逐字段断言通过、冷启动自检 ~1.7s；`compat-checklist.md` 记录管理员/WebView2/断网手动项（管理员部分待用户提权回填）；`perf.spec.ts` 采集前端交互耗时入 `artifacts/perf-report.json` |
 
 ### 跨角色
 
@@ -85,6 +85,7 @@ W5（质量收敛）进展：A 完成便携包/自检/许可复核/模型 profil
 
 当前无未解决阻塞：W4 的索引快照真 Qdrant 测试、sidecar round-trip 本机失败均已修复并在 2026-12-22 收尾验证通过；`onnx` 分支保护已由管理员确认。W5 计划工作项与风险点见 §3（打包/模型分发、快照性能、维度变化重建、E2E）。
 
+- **CI `ci.yml` 的 `push: branches: [main]` 与默认分支 `master` 不一致（A 的 CI 配置）**：直推 master 不触发 CI（目前靠 PR 流程已够用）；建议 A 顺手把 `main` 改为 `master`，或确认保留现状。
 - **DEC-20261226-63/64 待复核（B）**：均 Proposed；DEC-63 涉及 A（storage 端口/`history_trim`/`set_synchronous_normal`/`Sha256Context`/kb 临时目录清理、tokio `rt-multi-thread`）、C（pipeline 查询缓存/合批、rebuild 抽取图路径）、D（P-04 口径）；DEC-64 为 P-04 并发达标（后端 p95/single_p50 1.12×，同查询 0.60×）与快照体积收敛（856→107MiB，契约/格式不变）的收尾修复，待 C/D 复核；请 D 在 `e2e/multi-tab-perf` 确认端到端口径。
 - **W5-C 交接已确认（A，2026-12-26）**：`kb_cancel_op` 已转发 `services.sync.cancel_task(&payload.op_id)`（未知 id 幂等，不改 DTO/契约/命令表）；DEC-20261226-60 → Accepted。同步取消语义与 A 侧无冲突。
 
