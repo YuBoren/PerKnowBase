@@ -1,6 +1,6 @@
 # tests/e2e（端到端，owner：D）
 
-> 目录规划见 [`docs/project-structure.md`](../../docs/project-structure.md) §5；CI 暂无 e2e 作业（Phase-1 起）。
+> 目录规划见 [`docs/project-structure.md`](../../docs/project-structure.md) §5；CI 已在 `e2e-ui-mock` 作业运行前端 mock E2E（W6 起执行，Chromium 由 Playwright 安装）。真实 Tauri 窗口/安装包验收仍由 W6 手工与发布候选脚本覆盖。
 
 ## 1. 现状（W5-D1 完成）
 

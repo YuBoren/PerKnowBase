@@ -1,6 +1,6 @@
 # bench — 性能基准（W5-B1 / W5-B2）
 
-> owner：B　|　状态：已实现（2026-12-26，DEC-20261226-63）　|　测试入口：`apps/desktop/src-tauri/tests/perf_it.rs`
+> owner：B（W6 起由 A 统一验收）　|　状态：已实现（2026-12-26，DEC-20261226-63/64）；W6 审计复测见文末，P-04 尚未稳定达标　|　测试入口：`apps/desktop/src-tauri/tests/perf_it.rs`
 
 ## 运行
 
@@ -67,4 +67,25 @@ PKE_PERF=1 ... cargo test --release -p perknow-desktop --test perf_it -- --nocap
 > 查询塔固定 8 个 intra-op 线程、关闭 memory pattern 与线程自旋（多会话桌面进程）。不同查询 5 并发后端基准已达
 > **1.12× ≤ 1.5×**（p95/single_p50），同查询 0.60×；代价是单条未缓存查询多等约 7ms 合批窗口（混合检索仍约 16ms，
 > 远低于 P-01 500ms）。已评估但不采用会话池（受内存带宽限制无收益且每会话 +150MB）。端到端 `e2e/multi-tab-perf`
-> 口径仍由 D 确认；详见 `decisions.md` DEC-20261226-64 与 STATUS §5。
+> 以上为 B 的 W5 参考记录；口径经 D 确认为后端基准（`p95(concurrent)/p50(single)`）。A 在 W6 前的复测未复现 1.12×，见下方审计段与 `decisions.md` DEC-20261226-64 后续。
+
+## W6 前审计复测（2026-12-26 晚，当前 HEAD + release，由 A 执行）
+
+审计发现并修复了 `bench/run-perf.ps1` 两处可运行性问题：
+
+1. `$profile = if (...) { @("--release") } else { @() }` 在 Windows PowerShell 5.1 经管道返回时被展开为单个字符串，`cargo test @profile` 变成错误参数（`unexpected argument '-'`）；改用显式字符串数组 `$cargoProfileArgs`。
+2. 基准临时目录默认走系统 `%TEMP%`，受限/低完整性环境报 `PermissionDenied (os error 5)`；脚本改为使用仓库忽略目录 `.tmp/perf-temp` 作为 `TEMP/TMP`。
+
+修复后按 `bench/run-perf.ps1` 实跑（同机、后台仍有桌面/安全软件常驻负载，未做隔离调优）：
+
+| 工作负载 | 单标签混合 cmd p50/p95 | 查询嵌入文本 p50 | 图片查询 p50 | 5 并发不同查询 p95 / 单标签 p50 | 5 并发同查询 p95/单标签 p50 | 快照/导出/导入 |
+|---|---|---|---|---|---|---|
+| 默认：60 docs / 240 chunks / 40 queries / 3 rounds | 39.68 / 45.59 ms | 28.59 ms | 45.09 ms | 80.68 / 39.68 = **2.03×**（未达 ≤1.5×） | 47.03 / 39.68 = **1.19×** | qdrant 107.06 MiB（1.77s）；zip 1.91 MiB；temp_peak 109.24 MiB；export 1.53s；import 3.00s |
+| README 参考规模：30 docs / 120 chunks / 20 queries / 3 rounds | 38.63 / 42.70 ms | 28.54 ms | 46.89 ms | 71.86 / 38.63 = **1.86×**（未达 ≤1.5×） | 33.86 / 38.63 = **0.88×** | qdrant 107.06 MiB（1.54s）；zip 1.03 MiB；temp_peak 108.23 MiB；export 1.36s；import 2.60s |
+
+**结论（不得把历史参考值当作当前已达标）**：
+
+- P-01（极简混合 p95 ≤500ms）：本次 p95 约 42.7–45.6ms，仍远低于预算；单条查询嵌入/整体延迟比 B 的参考值慢约 2×，但绝对预算有余量。
+- **P-04：在本次同机复测中不同查询 5 并发 p95/single_p50 = 1.86×（README 规模）与 2.03×（默认规模），均超过 1.5× 预算，与 B 记录的 1.12× 不一致。** 结果可能受后台负载/运行环境频率影响，但当前没有隔离负载后的可重复 ≤1.5× 证据；W6 必须复测（尽量空闲/固定电源计划）、定位差异，必要时继续优化或在验收报告明确未达标，不能宣称已稳定达标。
+- W5-B2 快照/导出导入改善可复现：`qdrant.snapshot` 约 107.06 MiB（旧约 856 MiB），zip 约 1.0–1.9 MiB、`.export-tmp` 峰值约 108–109 MiB；本机导出/导入耗时约 1.4–1.5s / 2.6–3.0s（慢于 B 参考的 0.44s/1.57s，与同机整体性能状态一致）。
+- P-06 窗口冷启动不能用 `--self-check` 代替；P-05 空闲内存与 P-02 嵌入吞吐尚未形成标准报告，均列入 STATUS W6 任务。

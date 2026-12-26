@@ -1,6 +1,7 @@
 # CI 闸门（contracts/architecture-boundaries.md §8.1；顺序见 AGENTS.md §8）
 #
-# 全部为 required checks（rust / onnx / contracts / guards / python / ui / gen-diff / integration-smoke）。
+# 现有 required checks：rust / onnx / contracts / guards / python / ui / gen-diff / integration-smoke；
+# W6 新增 `e2e-ui-mock`（前端 mock E2E）为质量检查，待仓库管理员纳入分支保护。
 # Phase-0 阶段有些作业会因为对象尚未建立而暂时空转：
 #   - ui：apps/ui/package.json 尚未创建（D 的 PD-02）
 #   - gen-diff：scripts/gen-types.ps1 尚未创建（D 的 PD-03）
@@ -16,7 +17,7 @@ name: ci
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [master, main]
   workflow_dispatch:
 
 concurrency:
@@ -171,6 +172,25 @@ jobs:
       - name: unit tests
         if: steps.detect.outputs.exists == 'true'
         run: pnpm --dir apps/ui test
+
+  e2e-ui-mock:
+    name: e2e (frontend mock IPC)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+      - name: install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: install Playwright Chromium
+        run: pnpm --dir apps/ui exec playwright install --with-deps chromium
+      - name: build UI
+        run: pnpm --dir apps/ui build
+      - name: run E2E (mock Tauri IPC)
+        run: pnpm --dir apps/ui test:e2e
 
   gen-diff:
     name: generated client is up to date

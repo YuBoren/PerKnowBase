@@ -74,7 +74,7 @@
 | eslint-plugin-react-refresh | 0.4.26 | MIT | 组件热更新导出规则 | D |
 | globals | 15.15.0 | MIT | ESLint 全局变量表 | D |
 | vitest | 3.2.7 | MIT | 单元测试 | D |
-| @playwright/test | 1.x | Apache-2.0 | E2E（PD-04 引入时补实际版本） | D |
+| @playwright/test | 1.65.2 | Apache-2.0 | E2E（W5-D1 实跑；Chromium 由 `playwright install chromium` 安装，不入库） | D |
 
 > 版本取自 `pnpm-lock.yaml`（2026-12-05，PD-02 落地）；升级依赖须同步本表并写 DEC（BAN-20）。
 

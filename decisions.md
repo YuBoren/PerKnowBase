@@ -70,8 +70,8 @@
 
 | 编号 | 标题 | 状态 | 影响 | 契约版本 |
 |---|---|---|---|---|
-| DEC-20261226-64 | W5-B 收尾修复：P-04 查询塔调优/合批窗口/同批去重达标 1.12×；Qdrant collection 单段收敛使小库快照 856→107 MiB | Proposed | B、C、D | 0.1.7（无 wire/表/格式变化） |
-| DEC-20261226-63 | W5-B1/B2 质量收敛：检索热路径/并发/冷启动预热、快照与导出导入性能验证（流式哈希、临时目录清理） | Proposed | B、A、C、D | 0.1.7（无 wire/表变化） |
+| DEC-20261226-64 | W5-B 收尾修复：P-04 查询塔调优/合批窗口/同批去重（B 参考 1.12×；A 审计复测 1.86–2.03× 未稳定达标，W6 收口）；Qdrant collection 单段收敛使小库快照 856→107 MiB | Accepted（实现）；P-04 指标 W6 跟踪 | B、C、D | 0.1.7（无 wire/表/格式变化） |
+| DEC-20261226-63 | W5-B1/B2 质量收敛：检索热路径/并发/冷启动预热、快照与导出导入性能验证（流式哈希、临时目录清理） | Accepted | B、A、C、D | 0.1.7（无 wire/表变化） |
 | DEC-20261226-62 | W5-A3 可选文本/图片嵌入模型：装配层 profile（`PKE_EMBED_MODEL_ID`/`PKE_EMBED_DIM`/`PKE_IMAGE_MODEL_ID`）+ 维度校验 + 设置默认值同步 | Accepted | A、B、C、D | — |
 | DEC-20261226-61 | W5-A1 Windows 便携包与资源分发：随包 ORT/Qdrant/模型 + `--self-check` + 打包脚本 | Accepted | A、C、B、D | — |
 | DEC-20261226-60 | W5-C 同步质量收敛：任务取消/恢复与幂等补测；大文件解析性能与失败隔离（CSV 上限/PDF 单页 PARTIAL） | Accepted | C、A、B、D | 0.1.7 |
@@ -143,8 +143,8 @@
 
 ### DEC-20261226-64 W5-B 收尾修复：P-04 并发达标与 Qdrant 快照体积收敛
 
-- 日期：2026-12-26　决策者：B　状态：Proposed　契约版本：0.1.7（无 wire 字段/命令/表/快照格式变化）
-- 影响：B（pipeline/index）、C（pipeline 查询塔会话与合批）、D（P-04 口径复核）　通知：@A @C @D　确认：待 C/D 复核　关联：DEC-20261226-63、W5-B1/W5-B2、P-01/P-04
+- 日期：2026-12-26　决策者：B　状态：Accepted　契约版本：0.1.7（无 wire 字段/命令/表/快照格式变化）
+- 影响：B（pipeline/index）、C（pipeline 查询塔会话与合批）、D（P-04 口径复核）　通知：@A @C @D　确认：A/C/D 于 2026-12-26 W5 收口复核（A 确认 storage/kb/tokio 改动与快照测试；C 确认查询塔会话/合批；D 确认 `e2e/perf.spec.ts` 仅采前端 mock 交互，P-04 以后端 `perf_it.rs` 口径验收，真实端到端并发指标归 W6 实测报告）　关联：DEC-20261226-63、W5-B1/W5-B2、P-01/P-04
 
 **背景**：DEC-63 遗留两项 🔴（P-04 不同查询并发约 2–3×；小库 `qdrant.snapshot` 固定约 856 MiB）。本次不改契约/快照布局、不新增依赖，均在 B 范围内收敛：
 
@@ -166,7 +166,9 @@
 **影响**：
 - [x] `crates/pipeline/src/onnx.rs`（查询塔会话选项、8ms/目标 5 合批、短睡轮询、同批去重）、`tests/query_batch.rs`
 - [x] `crates/index/src/{qdrant.rs,service.rs}`（collection 单段/WAL 配置、旧库 PATCH、快照前收敛等待）、`tests/snapshot_it.rs`
-- [ ] C/D 复核：C 确认查询塔会话/合批改动；D 确认 `e2e/multi-tab-perf` 口径
+- [x] A/C/D 复核（2026-12-26）：A 确认 storage/kb/tokio 与迁移/快照回归；C 确认查询塔会话/合批改动；D 确认 `e2e/perf.spec.ts` 仅采前端 mock 交互，P-04 后端基准口径已验收；真实桌面端并发指标在 W6 性能报告实测，避免把 mock 耗时冒充 P-04 端到端证据
+
+**后续（2026-12-26 晚，A 审计复测）**：修复 `bench/run-perf.ps1` 的 PowerShell 参数展开/临时目录问题后实跑当前 HEAD（release），B 记录的 P-04 1.12× **未复现**：README 参考规模（30 docs/20 queries/3 rounds）单标签混合 cmd p50 38.63ms/p95 42.70ms，5 并发不同查询 p50 67.77ms/p95 71.86ms → p95/single_p50 **1.86×**；默认规模（60 docs/40 queries/3 rounds）单标签 p50 39.68ms/p95 45.59ms，并发 p95 80.68ms → **2.03×**；同查询并发 0.88×–1.19×。P-01 绝对延迟仍远低于 500ms；快照 107.06 MiB 与 zip/临时峰值改善可复现（详见 `bench/README.md` 审计段）。该结果可能是本机后台负载/频率导致，但当前没有可重复 ≤1.5× 证据；**P-04 验收状态改为“未稳定达标，W6-A3 复测/优化或如实报告”**，不得以 B 历史参考值直接通过。
 
 **回滚**：查询塔恢复默认会话选项、合批窗口回 1ms/去掉目标触发与去重即回 DEC-63 行为；Qdrant 侧仅影响新建 collection 与旧库 PATCH，不改快照格式。
 
@@ -174,8 +176,8 @@
 
 ### DEC-20261226-63 W5-B1/B2 质量收敛：检索热路径/并发/冷启动预热 + 快照与导出导入性能验证
 
-- 日期：2026-12-26　决策者：B　状态：Proposed　契约版本：0.1.7（无 wire 字段/命令/表变化）
-- 影响：B（pipeline/index/search/storage/core/desktop 装配）、A（storage 端口/`history_trim`/`set_synchronous_normal`、core `Sha256Context`、kb 导出导入临时目录清理）、C（pipeline 查询合批/缓存、rebuild 抽取图路径）、D（检索响应/历史异步落库时机、性能口径）　通知：@A @C @D　确认：待 A/C/D 复核　关联：W5-B1/W5-B2、P-01/P-04、DEC-20261221-52/53、DEC-20261226-59
+- 日期：2026-12-26　决策者：B　状态：Accepted　契约版本：0.1.7（无 wire 字段/命令/表变化）
+- 影响：B（pipeline/index/search/storage/core/desktop 装配）、A（storage 端口/`history_trim`/`set_synchronous_normal`、core `Sha256Context`、kb 导出导入临时目录清理）、C（pipeline 查询合批/缓存、rebuild 抽取图路径）、D（检索响应/历史异步落库时机、性能口径）　通知：@A @C @D　确认：A/C/D 于 2026-12-26 W5 收口复核（A 确认 storage/kb/tokio 改动；C 确认查询合批/缓存/抽取图路径；D 确认历史异步落库可见延迟与 perf 报告口径；P-04 真实端到端并发与 P-05/P-06 实测归 W6）　关联：W5-B1/W5-B2、P-01/P-04、DEC-20261221-52/53、DEC-20261226-59
 
 **决策**：
 ① **W5-B1 检索热路径**：
@@ -206,7 +208,9 @@
 - [x] `crates/core/src/{hash.rs,lib.rs}`（`Sha256Context`）、`crates/kb/src/{archive.rs,service.rs}`（临时目录清理）
 - [x] `apps/desktop/src-tauri/src/{services.rs,commands/search.rs,lib.rs}`（minimal 装配、prewarm、后台历史写线程）、`tests/{perf_it.rs,e2e_local_it.rs}`
 - [x] `bench/{README.md,run-perf.ps1}`、`Cargo.toml`（tokio `rt-multi-thread`）
-- [ ] A/C/D 复核：A 确认 storage/kb 小改与 tokio 特性；C 确认 pipeline 合批/缓存；D 明确 `e2e/multi-tab-perf` 的 P-04 口径
+- [x] A/C/D 复核（2026-12-26）：A 确认 storage/kb 小改与 tokio `rt-multi-thread` 特性；C 确认 pipeline 查询缓存/合批与抽取图定位；D 确认历史后台写入的极短可见延迟已记录、E2E 性能仅前端 mock；W6 补真实端到端/NFR 性能实测报告
+
+**后续（2026-12-26 晚，A 审计复测）**：`bench/run-perf.ps1` 修复后当前 HEAD 实跑，性能与缓存/预热核心改动通过回归与 P-01 绝对预算（p95≈42.7–45.6ms）；但 P-04 不同查询 5 并发比值 1.86×–2.03× 未复现 B 的 1.12×，W6-A3 跟踪；W5-B2 体积/导出导入改善可复现（快照约 107.06 MiB）。详见 DEC-20261226-64 后续与 `bench/README.md`。
 
 **回滚**：去掉 QueryCache/QueryBatcher、`prewarm` 调用、后台历史线程（回同步写）与各缓存即回 W4 行为；快照格式未变，无需数据迁移。
 

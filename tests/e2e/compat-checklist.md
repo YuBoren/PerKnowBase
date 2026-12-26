@@ -36,3 +36,5 @@
 | A（普通完整性） | ☐ | |
 | B（管理员完整性） | ☐ | 需提权执行 |
 | C（性能） | ☐ | 见 `artifacts/perf-report.json` |
+
+> 2026-12-26 W5 收口审计：`compat-smoke.ps1` 自动部分已通过（`artifacts/compat-report.json` failures=[]；dev 下 self-check exit 2 是未带随包 resources 的预期）；`perf.spec.ts` 仅采集**纯前端 mock** 交互耗时（本次 396/305/166ms），不能作为 P-04/P-06 真实后端指标。A1–A5、B1–B4 仍需 W6-A2/A6 在真实桌面（尤其管理员提权）逐项人工确认并回填，本表未勾选不代表通过。

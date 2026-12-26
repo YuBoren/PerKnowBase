@@ -2,7 +2,7 @@
 
 > **先读这里，再动手。** 本文件负责入口与执行约定；领域规则以被指向的文件为准。你的角色在 §3 确认。
 > 项目：**PerKnowBase** — 本地优先、离线运行的个人语义知识库桌面应用（Tauri 2.x + Rust + React 19）。
-> 当前阶段：**Phase-1 / W5：质量收敛**。当前看板与阻塞见 [`STATUS.md`](STATUS.md)。
+> 当前阶段：**Phase-1 / W6：验收交付**。**W6 全部任务由 A 统一执行，不再按角色拆分**；当前看板与风险见 [`STATUS.md`](STATUS.md)。
 
 ---
 
@@ -93,6 +93,7 @@
 - 只改自己 owner 的目录；需要改别人目录 → 提 PR 或写 `DEC`，不直接动手。
 - 归属不清 → 按“谁产出这份数据/接口”判断（`contracts/architecture-boundaries.md` §5 数据所有权矩阵）；仍不清问 A。
 - 每个 crate 的 `README.md` 写职责、契约指针、测试方式；**没有 README 视作未就绪**。
+- **W6 例外（用户 2026-12-26 指定）**：W6 验收交付阶段的任务表不按角色拆分，全部内容由 A 负责执行（包括验收、打包、脚本、性能报告、演示与缺陷收敛）；历史模块归属仍用于理解代码来源。
 
 **接到任务后按这 6 步走**（第 1–4 步只是读，不动手改任何文件）：
 
@@ -270,9 +271,9 @@ scripts/, LICENSES/    校验生成（A/D）/ 第三方许可（A）
 | 历史复现与设置 | 历史“复现”在历史页加载 `history_get` 的完整快照：总结模式显示当时完整 `summary` 回答（含引用/降级），测试模式显示完整 `prompt` 提示词包；不重新检索、不新建检索标签。`history_list` 轻量返回 `summary/prompt=null`。旧记录或旧版本快照无完整字段时回退 `result_summary`/`hits` 并提示；`alive=false` 仅禁跳转，摘要仍按当时内容展示。历史/检索命中点击统一：文本走内置预览，非文本先进入保护/操作弹层（系统应用打开/定位/手动更新/删除/强制显示）。设置页暴露存储地址/历史上限/混合权重/RRF/`top_k_options`/预览字符/返回条数，检索请求实时读取这些默认值；设置导入后自动重载表单。Embedding 当前固定 distiluse + CLIP，设置页只读展示；分块策略可改但需 `kb_rebuild`（DEC-20261225-58/59）。 |
 | 文件预览与格式定位 | 知识依据浏览页、检索命中卡、历史命中点击统一：image/pdf/docx/xlsx/other 默认进入保护/操作弹层（用系统应用打开/打开所在位置/手动更新/删除/强制显示/关闭），不直接读文本也不默认系统直开；仅“强制显示”才读取文本。PDF 为真实页级定位；DOCX 按显式分页符/lastRenderedPageBreak 近似 `SourceLocation.pdf(page)`。旧 DOCX 由 `native-2` 缓存版本 + migration 0003 标记 `parse_status=pending,index_status=stale` + 打开库即时对账重解析修复；解析前 UI 对 docx 旧 `text` 定位兜底显示 `P1`（DEC-20261225-58/59）。 |
 | 首次检索较慢 | 首次打开旧库/升级后首次检索可能触发向量索引自动重建（旧 collection 缺 `image` 命名向量或模型维度变化，逐块重嵌入）、CLIP/ORT 模型首次加载预热、Qdrant collection/索引加载、OS 磁盘缓存冷启动，并可能与打开时的初始同步/旧 DOCX 重解析叠加；后续检索复用热模型/索引/缓存而明显更快（DEC-20261226-59；W5 性能项）。 |
-| 检索性能与并发（W5-B） | 极简检索走 `build_minimal_search_service`（不解析 LLM/密钥）；collection 校验进程内缓存（`recreate_collection`/`restore` 失效）；无图片块跳过 CLIP 文本塔；候选块 `chunk_get_many` 批量读；查询嵌入 64 槽缓存 + 8ms/目标 5 动态合批（`OnnxEmbedder`；查询塔 8 线程、关 memory pattern/自旋、同批相同查询去重）；桌面历史后台单线程 FIFO 写入（独立 SQLite 连接、`synchronous=NORMAL`，检索不再等 fsync）；启动后后台 `Services::prewarm()` 预热模型/Qdrant（`[perf] prewarm` 日志）。基准见 `bench/README.md`：P-04 5 标签不同查询 p95/single_p50 = 1.12× 达标（同查询 0.60×），单标签混合 p50 约 16ms（DEC-20261226-63/64）。 |
+| 检索性能与并发（W5-B） | 极简检索走 `build_minimal_search_service`（不解析 LLM/密钥）；collection 校验进程内缓存（`recreate_collection`/`restore` 失效）；无图片块跳过 CLIP 文本塔；候选块 `chunk_get_many` 批量读；查询嵌入 64 槽缓存 + 8ms/目标 5 动态合批（`OnnxEmbedder`；查询塔 8 线程、关 memory pattern/自旋、同批相同查询去重）；桌面历史后台单线程 FIFO 写入（独立 SQLite 连接、`synchronous=NORMAL`，检索不再等 fsync；历史页可能极短延迟看到最新记录）；启动后后台 `Services::prewarm()` 预热模型/Qdrant（`[perf] prewarm` 日志）。B 参考基准见 `bench/README.md`；**2026-12-26 晚 A 审计复测当前 HEAD：P-01 p95≈42.7–45.6ms 通过，P-04 不同查询 5 并发 p95/single_p50=1.86×–2.03× 未达 ≤1.5×（同查询 0.88×–1.19×），需 W6 在空闲环境复测并优化或如实报告未达标**（DEC-20261226-63/64；bench 审计段）。 |
 | 快照与导出导入磁盘（W5-B2） | collection 单段收敛（新建设 `default_segment_number=1` + WAL 4MiB；旧库 `ensure_collection`/快照前自动 PATCH 并等合并）：新库 `qdrant.snapshot` 约 107 MiB（旧库约 163 MiB，残余为 2 命名向量 + payload 各 32MiB 页文件；契约 §6/格式不变），Tantivy 约 0.14 MiB；zip 约 1.0 MiB、`.export-tmp` 峰值约 108 MiB、导入约 1.6s。快照下载边写盘边算 SHA-256；导出/导入结束清理 `.export-tmp`/`.import-tmp` 空目录（DEC-20261226-63/64）。 |
 | 新依赖与边界 | W3/W4 的 `reqwest`、`notify`、`keyring`/加密库等新依赖一律先 DEC → 登记 `LICENSES/THIRD-PARTY.md` → 再改 `Cargo.toml`/`package.json`（BAN-20）；MinerU 保持独立进程 + JSON-RPC，AGPL 边界不变。 |
-| E2E 与本机测试 | 本机无 Chromium，E2E 未实跑，W5 前由 D 安装并跑通；sidecar round-trip 长路径失败已修复并本机回归通过（DEC-20261221-57），CI Linux 仍为必过项；`multiformat_fixtures` 需本机 Python 依赖已安装。 |
+| E2E 与本机测试 | W5-D 已安装 Playwright 1.65.2 对应 Chromium 1255，本机 `pnpm --dir apps/ui test:e2e` **22 passed**（纯前端 vite preview + mock Tauri IPC，非真实 Tauri 窗口）；CI 已新增 `e2e-ui-mock` 作业，待远端确认及管理员决定是否纳入 required checks。真实 Tauri 窗口/安装包/管理员 UAC/断网等验收归 W6-A2/A6（`tests/e2e/compat-checklist.md` 尚未回填）。sidecar round-trip 长路径失败已修复（DEC-20261221-57）；`multiformat_fixtures` 需本机 Python 依赖已安装。`bench/run-perf.ps1` 已修复 PS 5.1 参数与临时目录问题；当前 P-04 审计未达标见上。 |
 
 本文属共享模块，改动走 PR + `[shared]` 并在 `decisions.md` 留痕（见 DEC-20261030-23）；保持简短，规则正文留在被指文件。

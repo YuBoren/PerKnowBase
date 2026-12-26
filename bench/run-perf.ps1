@@ -35,15 +35,21 @@ $env:PKE_PERF_DOCS = "$Docs"
 $env:PKE_PERF_QUERIES = "$Queries"
 $env:PKE_PERF_CONCURRENCY = "$Concurrency"
 $env:PKE_PERF_ROUNDS = "$Rounds"
+# W5 audit: use repo .tmp for benchmark temp data (system %TEMP% may be unwritable in restricted environments).
+$perfTemp = Join-Path $root ".tmp\perf-temp"
+New-Item -ItemType Directory -Force $perfTemp | Out-Null
+$env:TEMP = $perfTemp
+$env:TMP = $perfTemp
 if ($SkipExport) { $env:PKE_PERF_SKIP_EXPORT = "1" } else { Remove-Item Env:PKE_PERF_SKIP_EXPORT -ErrorAction SilentlyContinue }
 if (-not $env:PERKNOW_PARSERS_PYTHONPATH) {
     $env:PERKNOW_PARSERS_PYTHONPATH = Join-Path $root "python\parsers\src"
 }
 
-$profile = if ($Debug) { @() } else { @("--release") }
+$cargoProfileArgs = @()
+if (-not $Debug) { $cargoProfileArgs += "--release" }
 Push-Location $root
 try {
-    & cargo test @profile -p perknow-desktop --test perf_it -- --nocapture
+    & cargo test @cargoProfileArgs -p perknow-desktop --test perf_it -- --nocapture
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 } finally {
     Pop-Location
