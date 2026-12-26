@@ -1,6 +1,6 @@
 # perknow-search（L3）
 
-> owner：B　|　状态：W3 完成：混合检索 + 真实 LLM 总结（`with_llm`）+ 历史写入端口 + 向量索引重建　|　契约：见下
+> owner：B　|　状态：W5 完成：混合检索 + 真实 LLM 总结 + 历史写入端口 + 向量重建 + 热路径/并发收敛（DEC-20261226-63）　|　契约：见下
 
 ## 职责
 
@@ -25,7 +25,9 @@
 | 高亮 | 预览内查询串（含空白分词）的字节半开区间，最多 32 段，落在字符边界 |
 | 校验 | 查询 1..=500 字符、`top_k` 1..=50、`scope=global`、`mode` 与命令不一致、hybrid 权重和≠1(±1e-3)、`rrf_k` 越界 → `SEARCH_INVALID_REQUEST`；取消 → `SEARCH_CANCELLED` |
 | `filters` | W4-B2 全链路：`file_types`/`rel_path_prefix` 下推 Tantivy，`file_types`/`chunk_types` 下推 Qdrant；`chunk_types`（BM25）与 `mtime_after`（元数据库 `file_node.mtime`，含下界）在融合前按元数据库过滤，候选按 50→2000 分批过采样；非法时间 → `SEARCH_INVALID_REQUEST`；不再产生 `FILTER_MTIME_UNSUPPORTED` |
-| 图片/以文搜图 | W4-B2：向量通道同时查 `content`（distiluse 768）与 `image`（多语种 CLIP 512）两个命名向量，按 RRF 秩合并；`Embedder::supports_images()=true` 时启用；图片块由 chunker 产出 `chunk_type=image`，`rebuild_vectors` 同步重算图片向量 |
+| 图片/以文搜图 | W4-B2：向量通道同时查 `content`（distiluse 768）与 `image`（多语种 CLIP 512）两个命名向量，按 RRF 秩合并；W5-B1 起仅当 `repo.has_image_chunks(kb_id)` 为真时才跑 CLIP 文本塔（纯文本库省一次推理）；图片块由 chunker 产出 `chunk_type=image`，`rebuild_vectors` 同步重算图片向量 |
+| 热路径（W5-B1） | 并发检索先 `await` 向量通道（让 `OnnxEmbedder` 查询合批），再做 BM25；候选块一次 `chunk_get_many` 取回（替代逐条 `chunk_get`）；极简命令在装配层走 `build_minimal_search_service`（不解析 LLM/密钥） |
+| 重建抽取图（W5-B1） | `rebuild_vectors` 对 `assets/...` 抽取图按 `<kb_root>/cache/<file_id>/<parser-hash>/<content_hash>/assets/...` 解析（不再只拼 `files/`）；探不到时回退并由嵌入器明确报 `EMBED_FAILED` |
 | `rank` | 过滤后重新编号，保证 0-based 连续 |
 | `kb_id` 未注册 | `KB_NOT_FOUND`（不再拿 `index_version=0` 糊过去） |
 | 历史写入（W3-B2） | `HistoryRecorder` 端口（`with_history` 注入，`search` 不直接依赖 `history` crate）；minimal/summary/test 成功后写入一条历史（`history_id` UUIDv7、`result_summary` ≤200 字、`hits` ≤20、`preview` ≤240 字）；失败只记错误码不影响结果 |

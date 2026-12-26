@@ -7,9 +7,10 @@
 //! - `search_vector`：Qdrant REST `points/search`。
 //! - `delete` / `update_path`：两路同步（Qdrant 不存在时为 no-op）。
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use perknow_contracts::{
@@ -71,6 +72,11 @@ pub trait VectorSearcher: Send + Sync {
 pub struct IndexStore {
     tantivy: TantivyIndex,
     qdrant: Option<QdrantProcess>,
+    /// W5-B1：已校验通过的 collection 规格缓存（`kb_id -> VectorCfg`）。
+    ///
+    /// 热路径（每次检索的 `ensure_index_matches_model`）因此不再重复打 Qdrant HTTP；
+    /// `recreate_collection` / `restore` 会先失效该库缓存。
+    verified: Mutex<HashMap<String, VectorCfg>>,
 }
 
 impl IndexStore {
@@ -79,6 +85,7 @@ impl IndexStore {
         Self {
             tantivy: TantivyIndex::new(app_data.join("tantivy")),
             qdrant: None,
+            verified: Mutex::new(HashMap::new()),
         }
     }
 
@@ -87,6 +94,7 @@ impl IndexStore {
         Self {
             tantivy: TantivyIndex::new(app_data.join("tantivy")),
             qdrant: Some(QdrantProcess::new(app_data)),
+            verified: Mutex::new(HashMap::new()),
         }
     }
 
@@ -106,6 +114,7 @@ impl IndexStore {
         Self {
             tantivy: TantivyIndex::new(tantivy_root),
             qdrant: None,
+            verified: Mutex::new(HashMap::new()),
         }
     }
 
@@ -137,13 +146,34 @@ impl IndexStore {
     /// 用于嵌入模型或维度变更后的索引重建；Tantivy 侧不动（调用方随后重写同 id 文档）。
     /// 未启用 Qdrant → `INDEX_UNAVAILABLE`（不静默当成功）。
     pub async fn recreate_collection(&self, kb_id: &str, cfg: &VectorCfg) -> AppResult<()> {
+        self.invalidate_collection(kb_id);
         self.tantivy.ensure(kb_id)?;
         let (port, _) = self.require_qdrant()?;
         let collection = qdrant::collection_name(kb_id);
         qdrant::delete_collection(port, &collection)?;
         let mut fresh = cfg.clone();
         fresh.collection = collection;
-        qdrant::ensure_collection(port, &fresh)
+        qdrant::ensure_collection(port, &fresh)?;
+        if let Ok(mut guard) = self.verified.lock() {
+            guard.insert(kb_id.to_owned(), fresh);
+        }
+        Ok(())
+    }
+
+    /// 该库的 collection 是否已按当前规格校验通过（W5-B1 热路径快判）。
+    pub fn collection_verified(&self, kb_id: &str, cfg: &VectorCfg) -> bool {
+        self.verified
+            .lock()
+            .ok()
+            .and_then(|guard| guard.get(kb_id).map(|stored| stored == cfg))
+            .unwrap_or(false)
+    }
+
+    /// 失效某个库的 collection 校验缓存（重建/恢复前调用）。
+    fn invalidate_collection(&self, kb_id: &str) {
+        if let Ok(mut guard) = self.verified.lock() {
+            guard.remove(kb_id);
+        }
     }
 
     /// 快照主体（同步执行）：Tantivy 复制 + Qdrant collection 快照下载与校验。
@@ -160,12 +190,15 @@ impl IndexStore {
         };
         let port = process.ensure_started()?;
         let collection = qdrant::collection_name(kb_id);
+        // W5-B 快照体积收敛：旧库按 CPU 核数分段会为每个段预分配 32MiB 零页向量/payload 文件；
+        // 快照前先 PATCH 优化器目标段数为 1 并等合并完成（超时不阻断，只是快照可能偏大）。
+        let _ = qdrant::compact_collection_for_snapshot(port, &collection);
         let Some(info) = qdrant::create_collection_snapshot(port, &collection)? else {
             // collection 尚不存在（无向量数据）：沿用 BM25-only 语义，仅导出 Tantivy。
             return Ok(());
         };
         let downloaded = (|| -> AppResult<()> {
-            let written =
+            let (written, actual) =
                 qdrant::download_collection_snapshot(port, &collection, &info.name, qdrant_part)?;
             if let Some(expected_size) = info.size {
                 if written != expected_size {
@@ -176,8 +209,6 @@ impl IndexStore {
                 }
             }
             if let Some(expected) = info.checksum.as_deref() {
-                let actual = perknow_core::sha256_file(qdrant_part)
-                    .map_err(|error| perknow_core::io_error("hash qdrant snapshot", &error))?;
                 if !actual.eq_ignore_ascii_case(expected) {
                     return Err(AppError::new(
                         ErrorCode::IndexUnavailable,
@@ -264,10 +295,19 @@ impl VectorSearcher for IndexStore {
 #[async_trait]
 impl IndexService for IndexStore {
     async fn ensure_collection(&self, kb_id: &str, cfg: &VectorCfg) -> AppResult<()> {
+        // W5-B1 热路径：同一进程内已校验过相同规格的 collection 直接放行（省一次 Qdrant HTTP）。
+        if let Ok(guard) = self.verified.lock() {
+            if guard.get(kb_id) == Some(cfg) {
+                return Ok(());
+            }
+        }
         self.tantivy.ensure(kb_id)?;
         if let Some(process) = self.qdrant.as_ref() {
             let port = process.ensure_started()?;
             qdrant::ensure_collection(port, cfg)?;
+        }
+        if let Ok(mut guard) = self.verified.lock() {
+            guard.insert(kb_id.to_owned(), cfg.clone());
         }
         Ok(())
     }
@@ -405,6 +445,8 @@ impl IndexService for IndexStore {
             }
         }
 
+        // 恢复会替换 collection：先失效校验缓存，避免后续 `ensure_collection` 误判为已验证。
+        self.invalidate_collection(kb_id);
         // 先校验并暂存 Tantivy（含导入 rekey 的 kb_id 改写），Qdrant 成功后再交换目录。
         let staged = self.tantivy.stage_restore(kb_id, &tantivy_src)?;
         let result = self.restore_into(kb_id, &qdrant_src, has_qdrant, &staged);

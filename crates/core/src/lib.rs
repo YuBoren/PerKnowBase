@@ -27,7 +27,7 @@ pub mod time;
 pub use cancel::CancelToken;
 pub use error::{internal_error, io_error, kind_name, not_implemented};
 pub use events::{EventSink, NoopEventSink, RecordingEventSink};
-pub use hash::{content_hash, normalize_content, sha256_file, sha256_hex};
+pub use hash::{content_hash, normalize_content, sha256_file, sha256_hex, Sha256Context};
 pub use ids::{
     new_chunk_id, new_correlation_id, new_file_id, new_id, new_kb_id, new_op_id, new_request_id,
 };

@@ -40,6 +40,7 @@ PerKnowBase/
 │  ├─ mocks/                     # 协议级 mock：sidecar 黄金报文（C）、mock LLM（B，Phase-1）
 │  └─ e2e/                       # 端到端与跨平台冒烟
 ├─ scripts/                      # 生成/校验脚本（A + D）
+├─ bench/                        # 性能基准入口与说明（B：run-perf.ps1 / README.md，驱动 perf_it）
 ├─ LICENSES/                     # 第三方许可清单（A，Phase-0 建；至少含 THIRD-PARTY.md）
 ├─ Cargo.toml                    # workspace
 ├─ rust-toolchain.toml

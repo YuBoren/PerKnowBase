@@ -31,10 +31,10 @@
 
 | 编号 | 指标 | 主责 | 落点 | 测试 |
 |---|---|---|---|---|
-| P-01 | 极简 p95 ≤ 500ms | B | `SearchResult.elapsed_ms`、索引参数 | `bench/search_p95` |
+| P-01 | 极简 p95 ≤ 500ms | B | `SearchResult.elapsed_ms`、索引参数 | `bench/search_p95`（`apps/desktop/src-tauri/tests/perf_it.rs` + `bench/run-perf.ps1`；release 实测 p95 ≈ 16–22ms） |
 | P-02 | 嵌入 ≥ 50 页/分钟 | C | `Embedder`、批量参数 | `bench/embed_throughput` |
 | P-03 | 单文件增量 ≤ 30s | C | `SyncTask` 计时 | `bench/sync_single` |
-| P-04 | 5 标签并发 ≤ 1.5× | B、D | 限流 2/2/1、tab 隔离 | `e2e/multi-tab-perf` |
+| P-04 | 5 标签并发 ≤ 1.5× | B、D | 限流 2/2/1、tab 隔离、查询合批/缓存 | `e2e/multi-tab-perf`（B 基准并发段见 `perf_it.rs`：不同查询 5 并发 p95/single_p50 = 1.12×、同查询 0.60×，后端已达标；端到端口径待 D 确认，见 DEC-20261226-64） |
 | P-05 | 空闲内存 ≤ 500MB | A、D | 进程模型、sidecar 空闲回收 | `bench/idle_mem` |
 | P-06 | 冷启动 ≤ 5s | A | 启动路径、索引懒加载 | `bench/cold_start` |
 | C-01/02 | Win10+ / Ubuntu22.04+ | D、A | 打包与 CI 矩阵 | `e2e/platform-smoke` |
