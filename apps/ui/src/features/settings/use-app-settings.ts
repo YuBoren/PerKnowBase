@@ -17,7 +17,6 @@ export type AdvancedSettingsInput = {
   topKOptions: number[];
   rrfK: number;
   intervalSecs: number;
-  activeSync: boolean;
   hybridKind: "hybrid" | "bm25_only" | "vector_only";
   bm25Weight: number;
   vectorWeight: number;
@@ -90,7 +89,7 @@ export function useAppSettings() {
             max_bytes: input.historyMaxBytes,
           },
         },
-        watch: { interval_secs: input.intervalSecs, active_sync: input.activeSync },
+        watch: { interval_secs: input.intervalSecs, active_sync: true },
         search: { default_hybrid: defaultHybrid, top_k: input.topK, rrf_k: input.rrfK },
         display: {
           top_k_options: input.topKOptions,

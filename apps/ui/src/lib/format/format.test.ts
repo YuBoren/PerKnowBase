@@ -51,6 +51,16 @@ describe("formatSourceLocation", () => {
     expect(formatSourceLocation({ kind: "pdf", page: 3, bbox: null })).toBe("P3");
   });
 
+  it("renders legacy docx text locations as page-level fallback", () => {
+    expect(
+      formatSourceLocation(
+        { kind: "text", line_start: 33, line_end: 33, col_start: 0, col_end: 0 },
+        "docx",
+      ),
+    ).toBe("P1");
+    expect(formatSourceLocation({ kind: "pdf", page: 2, bbox: null }, "docx")).toBe("P2");
+  });
+
   it("renders an image file", () => {
     expect(formatSourceLocation({ kind: "image", file: "notes/a.png" })).toBe("notes/a.png");
   });

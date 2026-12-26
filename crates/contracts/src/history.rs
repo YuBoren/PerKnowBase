@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::file::{FileKind, SourceLocation};
 use crate::ids::{ChunkId, FileId, KbId, Timestamp};
-use crate::search::{HybridSpec, SearchMode};
+use crate::search::{HybridSpec, PromptPackage, SearchMode, SummaryResponse};
 
 /// 历史快照中的一条命中（轻量，≤20 条）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -61,6 +61,14 @@ pub struct HistoryRecord {
     pub hits: Vec<HistoryHit>,
     /// 创建时间。
     pub created_at: Timestamp,
+    /// 总结模式完整回答快照（仅 `mode=summary` 的新记录；旧记录/其他模式为 `null`）。
+    /// `history_list` 为保持轻量不返回该字段，`history_get` 返回完整快照。
+    #[serde(default)]
+    pub summary: Option<SummaryResponse>,
+    /// 测试模式完整提示词包快照（仅 `mode=test` 的新记录；旧记录/其他模式为 `null`）。
+    /// `history_list` 为保持轻量不返回该字段，`history_get` 返回完整快照。
+    #[serde(default)]
+    pub prompt: Option<PromptPackage>,
 }
 
 /// 历史筛选条件。

@@ -167,12 +167,12 @@ impl<R: MetadataRepo> SearchServiceImpl<R> {
         result: &SearchResult,
         mode: SearchMode,
         degraded: bool,
-        summary_answer: Option<&str>,
+        snapshots: HistorySnapshots<'_>,
     ) {
         let Some(recorder) = self.history.as_ref() else {
             return;
         };
-        let record = build_history_record(req, result, mode, degraded, summary_answer);
+        let record = build_history_record(req, result, mode, degraded, snapshots);
         if let Err(error) = recorder.record(record).await {
             eprintln!("[search] history record failed: {}", error.code.as_str());
         }
@@ -786,7 +786,7 @@ impl<R: MetadataRepo> SearchService for SearchServiceImpl<R> {
             &result,
             SearchMode::Minimal,
             result.retrieval.degraded,
-            None,
+            HistorySnapshots::default(),
         )
         .await;
         Ok(result)
@@ -832,7 +832,11 @@ impl<R: MetadataRepo> SearchService for SearchServiceImpl<R> {
                 &result,
                 SearchMode::Summary,
                 true,
-                Some(&summary.answer),
+                HistorySnapshots {
+                    summary_answer: Some(&summary.answer),
+                    summary: Some(&summary),
+                    prompt: None,
+                },
             )
             .await;
             return Ok(summary);
@@ -882,7 +886,11 @@ impl<R: MetadataRepo> SearchService for SearchServiceImpl<R> {
                     &result,
                     SearchMode::Summary,
                     true,
-                    Some(&degraded.answer),
+                    HistorySnapshots {
+                        summary_answer: Some(&degraded.answer),
+                        summary: Some(&degraded),
+                        prompt: None,
+                    },
                 )
                 .await;
                 return Ok(degraded);
@@ -898,7 +906,11 @@ impl<R: MetadataRepo> SearchService for SearchServiceImpl<R> {
                     &result,
                     SearchMode::Summary,
                     summary.degraded,
-                    Some(&summary.answer),
+                    HistorySnapshots {
+                        summary_answer: Some(&summary.answer),
+                        summary: Some(&summary),
+                        prompt: None,
+                    },
                 )
                 .await;
                 Ok(summary)
@@ -917,7 +929,11 @@ impl<R: MetadataRepo> SearchService for SearchServiceImpl<R> {
                     &result,
                     SearchMode::Summary,
                     true,
-                    Some(&degraded.answer),
+                    HistorySnapshots {
+                        summary_answer: Some(&degraded.answer),
+                        summary: Some(&degraded),
+                        prompt: None,
+                    },
                 )
                 .await;
                 Ok(degraded)
@@ -954,7 +970,11 @@ impl<R: MetadataRepo> SearchService for SearchServiceImpl<R> {
             &result,
             SearchMode::Test,
             result.retrieval.degraded,
-            None,
+            HistorySnapshots {
+                summary_answer: None,
+                summary: None,
+                prompt: Some(&package),
+            },
         )
         .await;
         Ok(package)
@@ -1061,6 +1081,14 @@ const HISTORY_SNAPSHOT_HITS: usize = 20;
 const HISTORY_PREVIEW_CHARS: usize = 240;
 const HISTORY_SUMMARY_CHARS: usize = 200;
 
+/// 写历史时附带的模式专属完整快照（0.1.7）。
+#[derive(Default)]
+struct HistorySnapshots<'a> {
+    summary_answer: Option<&'a str>,
+    summary: Option<&'a SummaryResponse>,
+    prompt: Option<&'a PromptPackage>,
+}
+
 fn truncate_chars(text: &str, max_chars: usize) -> String {
     text.chars().take(max_chars).collect()
 }
@@ -1071,11 +1099,12 @@ fn build_history_record(
     result: &SearchResult,
     mode: SearchMode,
     degraded: bool,
-    summary_answer: Option<&str>,
+    snapshots: HistorySnapshots<'_>,
 ) -> HistoryRecord {
     // 总结模式保存当时答案的纯文本摘要（≤200 字，不存 LLM 全文）；极简/测试模式保存
     // 前三条预览快照的摘要。历史复现直接展示它，不再重新调用检索或 LLM。
-    let mut excerpt = match summary_answer
+    let mut excerpt = match snapshots
+        .summary_answer
         .map(str::trim)
         .filter(|text| !text.is_empty())
     {
@@ -1120,6 +1149,8 @@ fn build_history_record(
         degraded,
         hits,
         created_at: now_rfc3339_ms(),
+        summary: snapshots.summary.cloned(),
+        prompt: snapshots.prompt.cloned(),
     }
 }
 

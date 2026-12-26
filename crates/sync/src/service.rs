@@ -169,22 +169,8 @@ pub(crate) async fn trigger_manual(
 
 /// 把单个事件入队；空闲时立刻起任务消费。
 fn submit_event(shared: &Arc<Shared>, event: SyncEvent) {
-    // `watch.active_sync` 只控制应用内 `fs_*` 写操作后的主动触发；外部文件变化由 watcher
-    // 的 passive 事件/周期兜底始终处理，不能被该开关关闭。
-    if event.source == SyncSource::Active && !active_sync_enabled(shared) {
-        return;
-    }
+    // W4 验收续修：应用内 `fs_*` 主动事件默认并始终入队（不再提供开关）。
     enqueue_events(shared, vec![event]);
-}
-
-fn active_sync_enabled(shared: &Shared) -> bool {
-    shared
-        .app
-        .app_settings_get()
-        .ok()
-        .flatten()
-        .map(|settings| settings.watch.active_sync)
-        .unwrap_or(true)
 }
 
 /// 批量入队（W3：watcher 去抖窗口一次提交全部 passive 事件），随后尝试消费。

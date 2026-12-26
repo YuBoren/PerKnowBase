@@ -1,6 +1,6 @@
 # 数据模型契约（data-model）
 
-> 版本：`contract_version = 0.1.6`　|　owner：A（存储/表结构）、B（Qdrant payload、Tantivy schema）、C（解析缓存、ParsedDocument）
+> 版本：`contract_version = 0.1.7`　|　owner：A（存储/表结构）、B（Qdrant payload、Tantivy schema）、C（解析缓存、ParsedDocument）
 > 规定：磁盘布局、核心领域对象字段、枚举与状态机、SQLite 表结构、向量/全文索引结构、导出包、版本与迁移。
 > **字段命名、类型、必填性是硬约束**；实现偏离即视为契约违规。
 
@@ -340,6 +340,8 @@
 | `degraded` | bool | |
 | `hits` | `HistoryHit[]` | 轻量快照，≤20 条 |
 | `created_at` | time | |
+| `summary` | `SummaryResponse \| null` | 0.1.7 新增；`mode=summary` 的新记录保存当时完整回答快照（含引用/降级/模型/用量），旧记录或其他模式为 `null`；`history_list` 为轻量返回 `null`，`history_get` 返回完整快照 |
+| `prompt` | `PromptPackage \| null` | 0.1.7 新增；`mode=test` 的新记录保存当时完整提示词包快照，旧记录或其他模式为 `null`；`history_list` 返回 `null`，`history_get` 返回完整快照 |
 
 `HistoryHit`：`chunk_id`、`file_id`、`rel_path`、`file_type`、`source_location`、`preview`(≤240 字)、`score`、`rank`、`alive`(bool：文件当前是否仍存在且 hash 未变)。
 
@@ -352,7 +354,7 @@
 | 分组 | 字段 | 说明 |
 |---|---|---|
 | `storage` | `storage_root`(abs)、`history_limit`(`{max_items, max_bytes}`) | 修改 `storage_root` 需迁移提示，本期只允许“新建库生效” |
-| `watch` | `interval_secs`(10..=3600, 默认 60)、`active_sync`(bool) | 默认监听周期 1 分钟（FR-08） |
+| `watch` | `interval_secs`(10..=3600, 默认 60)、`active_sync`(bool，兼容字段固定 true) | 默认周期兜底 1 分钟（FR-08）；外部变化由 notify watcher 即时触发，周期只是漏事件兜底；应用内写操作始终自动触发，不再提供 active_sync 开关（DEC-20261225-58 续修） |
 | `search` | `default_hybrid`(`HybridSpec`)、`top_k`(默认 10)、`rrf_k`(默认 60) | 混合检索权重 |
 | `display` | `top_k_options[]`、`preview_chars`(80..=2000, 默认 240) | 显示项数/预览大小 |
 | `llm` | `LlmCfg` + `enabled`(bool) | 密钥不入 JSON，只存 `has_key` |
@@ -720,8 +722,12 @@
 | `hit_count` | INTEGER | NOT NULL |
 | `degraded` | INTEGER | NOT NULL DEFAULT 0 |
 | `created_at` | INTEGER | NOT NULL |
+| `summary_json` | TEXT | NULL（migration 0003；`SummaryResponse` JSON 快照） |
+| `prompt_json` | TEXT | NULL（migration 0003；`PromptPackage` JSON 快照） |
 
 索引：`INDEX(kb_id, created_at DESC)`；`INDEX(kb_id, mode)`。
+
+> `0003_history_snapshots.sql`（`SCHEMA_VERSION` 2→3，contract 0.1.7）：新增 `summary_json`/`prompt_json` 可空列，旧记录保持 NULL；同时把旧版 DOCX `file_node` 标记为 `parse_status=pending`、`index_status=stale`，由 `native-2` 重解析后以页级定位替换旧逻辑行号（无需重建其他格式）。
 
 **`history_hit`**（软引用轻量快照）
 

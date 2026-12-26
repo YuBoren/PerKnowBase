@@ -1,7 +1,7 @@
 # 决策日志（decisions.md）
 
 > **作用**：异步、版本化的上下文沉淀。会影响对方模块的决定，先写这里，再改契约，再改代码；聊天里的结论不算数。
-> **日志版本**：`v1.15`　|　**基线**：`contract_version = 0.1.6`　|　**最近更新**：2026-12-25
+> **日志版本**：`v1.16`　|　**基线**：`contract_version = 0.1.7`　|　**最近更新**：2026-12-26
 > **追加式**：条目只允许改 `状态` 与追加 `后续` 行，不删除、不改写既成事实。历史版本由 git 提供。
 > 阅读方式：先看 §3 索引，找与自己模块相关的 `Accepted` 条目，按“影响”执行。
 
@@ -70,6 +70,7 @@
 
 | 编号 | 标题 | 状态 | 影响 | 契约版本 |
 |---|---|---|---|---|
+| DEC-20261226-59 | W4 验收续修：历史保存总结/测试完整快照（0.1.7/schema 3）、预览统一、active_sync 固定、旧 DOCX 重解析 | Accepted | A、B、C、D | 0.1.7（schema 2→3） |
 | DEC-20261225-58 | W4 验收修复：历史页内快照复现、`active_sync` 仅控应用内主动事件、设置项/检索默认值生效、类型筛选、图片改名定位与 DOCX 页级定位 | Accepted | A、B、C、D | 0.1.6（行为/文档澄清，无 wire 字段变化） |
 | DEC-20261221-57 | W4-C2 sidecar round-trip 长路径失败根因（Windows MAX_PATH 缓存临时文件名）与 `\\?\` 修复 | Accepted | C、A、B | 0.1.6 |
 | DEC-20261221-56 | W4-C1 多格式解析：sidecar native 扩展 PDF/docx/html/csv/xlsx/图片（pypdf + python-docx + openpyxl） | Accepted | C、A、B、D | 0.1.6 |
@@ -137,6 +138,31 @@
 
 ## 4. 决策详情（最新在上）
 
+
+### DEC-20261226-59 W4 验收续修：历史完整回答快照、统一预览保护/操作、自动同步常开与旧 DOCX 重解析
+
+- 日期：2026-12-26　决策者：A/B/C/D（第二轮验收反馈收敛）　状态：Accepted　契约版本：**0.1.6 → 0.1.7（MINOR）**；`SCHEMA_VERSION` 2→3
+- 影响：A（contracts/storage/settings/kb_open 接线）、B（search 历史记录）、C（sync 主动事件常开、解析器版本/旧 DOCX 修复）、D（历史/检索/预览 UI）　通知：@A @B @C @D　确认：用户 W4 验收反馈；关联：DEC-20261225-58、DEC-20261221-51/56/58、FR-08/F-06/F-07/FR-03、数据模型 §2.13/§4
+
+**决定**：
+1. **历史完整回答快照（0.1.7 MINOR）**：`HistoryRecord` 新增可选 `summary: SummaryResponse | null` 与 `prompt: PromptPackage | null`（`#[serde(default)]` 兼容旧记录）。`search` 写历史时：总结模式保存完整 `SummaryResponse`（答案全文、引用、降级/模型/用量等），测试模式保存完整 `PromptPackage`；极简模式两者为 `null`。`history_list` 仍返回轻量记录（`summary/prompt=null`），`history_get` 返回完整字段；UI 点击“复现”才按需 `history_get`，总结模式用 `SummaryAnswer`、测试模式用 `PromptPackageView` 展示当时完整回答/提示词包。旧记录 `summary/prompt=null` 时回退摘要/命中快照并提示“旧版本未保存完整回答”。历史快照仍不可变，不重新检索/不调用 LLM。
+2. **数据库迁移 0003**：新增 `kb/0003_history_snapshots.sql`：`history.summary_json TEXT NULL`、`history.prompt_json TEXT NULL`；`history_insert`/`history_get` 序列化/读取，`history_trim` 的字节估算计入两个新列。旧库打开自动迁移；`SCHEMA_VERSION=3`，导出/导入按既有 schema_version 校验。**无新增命令/事件**（40/7 不变）。
+3. **历史与检索命中预览统一**：历史命中点击不再直接 `fs_open`；alive 的文本类（text/markdown/html/csv/json/notebook/code）用 `fs_read_text` + `TextPreviewModal`，非文本先进入统一保护/操作弹层；`SearchHitCard` 非文本点击也进入同一弹层，不再系统应用直开。弹层保留“用系统应用打开 / 打开所在位置 / 手动更新 / 删除 / 强制显示 / 关闭”，与浏览器页一致；按契约 `alive=false` 的历史命中仍置灰禁跳，原摘要/预览继续显示。
+4. **自动同步常开**：`watch.active_sync` 保留为兼容字段，固定 `true`（`SettingsServiceImpl::load_app/update_app/import_json` 归一化；后端 `submit_event` 不再检查它），前端删除该开关；应用内 `fs_*` 主动事件始终入队。`kb_open`/`kb_switch` 成功后 best-effort 立即触发一次 `sync_trigger(All)`，拾取关闭期间的外部变化并让迁移标记的 `index_status=stale` 文件重解析；随后仍由 watcher 即时监听 + 周期兜底。设置页保留“周期兜底对账间隔（秒）”并加说明：`notify` 约 500ms 去抖即时响应外部操作；周期 tick 只在 watcher 漏事件/离线等场景兜底，不是正常同步的等待间隔，所以改周期不会改变常规 Explorer 操作的即时性。
+5. **旧 DOCX 行号→页号修复**：`ParserConfig.native_parser_version` 升为 `native-2`（新缓存键，避免命中旧 DOCX 逻辑行号缓存）；migration 0003 把所有旧 `docx` 且 `parsed+indexed` 的 `file_node` 标记为 `parse_status=pending`、`index_status=stale`（`parse_status` 枚举无 stale，必须保持合法枚举值），打开库触发增量对账后按当前流程重解析并更新 chunk/索引。前端 `formatSourceLocation(loc, fileType)` 对旧数据兜底：`file_type=docx` 且 `loc.kind=text` 显示 `P1`（近似页），重解析完成后显示实际近似页 `SourceLocation.pdf(page)`；其余类型不变。单页 fixture manifest 仍期望 `page_count=1`。
+6. **首次检索较慢的说明**（仅文档说明，无行为回退）：首次打开旧库/升级后的第一次检索可能触发 `ensure_index_matches_model`（旧 collection 缺 `image` 命名向量或模型维度变化 → `rebuild_vectors` 逐块重新嵌入，CLIP/ORT 模型首次加载与预热、Qdrant collection/索引加载、磁盘缓存冷启动、并可能叠加打开时的初始同步/旧 DOCX 重解析）；后续检索复用已加载模型、已重建索引与 OS 文件缓存，故明显更快。W5 性能项继续优化预热/指标。
+
+**理由**：第二轮验收要求历史“复现”真正给出当时完整结果；非文本入口统一保留应用内操作，消除系统应用直开的不一致；开关隐藏且行为常开更符合用户预期；旧 DOCX 行号是历史数据+解析缓存残留，必须迁移标记+版本升级+打开时重解析才能根治。
+
+**影响**：
+- [x] 契约：`contracts/data-model.md` §2.13/§4、`contracts/interface-contracts.md` §3.8、`contracts/CHANGELOG.md`、`contracts/README.md`、`architecture-boundaries.md`；`crates/contracts/src/{history.rs,settings.rs,version.rs}`；生成 `HistoryRecord.ts`/`WatchSettings.ts`/`version.ts`
+- [x] A：`crates/storage/migrations/kb/0003_history_snapshots.sql`、`storage/kb_repo.rs`、`storage/migrations.rs`、`settings/service.rs`、`apps/desktop/.../commands/kb.rs`
+- [x] B：`crates/search/src/service.rs`、`crates/search/tests/w2_search_it.rs`
+- [x] C：`crates/sync/src/{service.rs,lib.rs,watcher.rs}`、`crates/pipeline/src/parser.rs`
+- [x] D：`HistoryRecordCard.tsx`、`SearchHitCard.tsx`、`UnsupportedPreviewModal.tsx`、`KnowledgeBrowserPage.tsx`、`SettingsPage.tsx`/`use-app-settings.ts`、`format.ts` 及测试
+- [x] 测试：history service 5 项（含完整快照仅 get 返回）、search 8 项（含 summary/prompt 快照断言）、migration 校验、UI typecheck/lint/65 测试
+
+**回滚**：恢复到 DEC-20261225-58 的代码并保留 0003 的新列（可空不伤旧逻辑）或删除新列；`SCHEMA_VERSION` 回退须同步迁移链。无不可逆数据改写（DOCX 仅置 pending/stale 后可重解析）。
 
 ### DEC-20261225-58 W4 验收修复：历史页内快照复现、active_sync 边界、设置生效与多格式/图片体验收敛
 

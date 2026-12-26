@@ -82,7 +82,9 @@
           "default": 60
         },
         "active_sync": {
-          "type": "boolean"
+          "type": "boolean",
+          "default": true,
+          "description": "兼容字段，固定为 true；应用内写操作始终自动触发同步，不再作为开关（DEC-20261226-59）"
         }
       }
     },

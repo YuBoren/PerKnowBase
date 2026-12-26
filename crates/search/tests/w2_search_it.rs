@@ -785,13 +785,19 @@ async fn search_records_history_for_all_modes_and_ignores_failures() {
         assert!(records[0].hits[0].preview.chars().count() <= 240);
         assert!(!records[0].result_summary.is_empty());
         assert!(records[0].result_summary.chars().count() <= 200);
+        assert!(records[0].summary.is_none());
+        assert!(records[0].prompt.is_none());
 
         assert_eq!(records[1].mode, SearchMode::Test);
         assert_eq!(records[1].hits.len(), package.context_blocks.len());
+        assert_eq!(records[1].prompt.as_ref(), Some(&package));
+        assert!(records[1].summary.is_none());
 
         assert_eq!(records[2].mode, SearchMode::Summary);
         assert!(records[2].degraded);
         assert!(!records[2].hits.is_empty());
+        assert_eq!(records[2].summary.as_ref(), Some(&summary));
+        assert!(records[2].prompt.is_none());
     }
 
     // 写入失败不影响检索结果

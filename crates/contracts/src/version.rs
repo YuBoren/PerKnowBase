@@ -5,10 +5,10 @@
 //! `scripts/validate-contracts.ps1` 校验前三处（生成物由 D 的 `scripts/gen-types` 校验）。
 
 /// 契约版本 `MAJOR.MINOR.PATCH`（与软件版本无关）。
-pub const CONTRACT_VERSION: &str = "0.1.6";
+pub const CONTRACT_VERSION: &str = "0.1.7";
 
 /// SQLite `schema_version`：`crates/storage/migrations/` 已执行脚本的最高版本。
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// sidecar 协议版本 `MAJOR.MINOR`（独立于契约版本，见 `interface-contracts.md` §6.5）。
 pub const PARSER_PROTOCOL_VERSION: &str = "1.0";

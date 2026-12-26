@@ -1,6 +1,6 @@
 # 接口契约（interface-contracts）
 
-> 版本：`contract_version = 0.1.6`　|　状态：**已冻结（2026-12-21，W4 增量）**　|　owner：A（sidecar 段 C，检索/索引段 B）
+> 版本：`contract_version = 0.1.7`　|　状态：**已冻结（2026-12-25，历史完整快照增量）**　|　owner：A（sidecar 段 C，检索/索引段 B）
 > 本文件规定：模块间 Rust 接口、前端↔后端命令与事件、Rust↔Python sidecar 协议、错误码与关键时序。
 > 字段级定义在 `data-model.md`；分层与禁令在 `architecture-boundaries.md`。**本文件与 `data-model.md` 冲突时，以 `data-model.md` 的字段定义为准，并立即提 PR 修正本文件。**
 
@@ -382,13 +382,13 @@ pub trait LlmGateway: Send + Sync {
 }
 #[async_trait]
 pub trait HistoryService: Send + Sync {
-    /// 写一条历史（含 hits 快照）；由检索服务在成功后异步调用；失败可忽略，不影响检索结果。
+    /// 写一条历史（含 hits 快照，以及 summary/test 模式的完整 `summary`/`prompt` 快照）；由检索服务在成功后异步调用；失败可忽略，不影响检索结果。
     async fn record(&self, rec: HistoryRecord) -> Result<()>;
-    /// 按 `created_at` 降序分页；`filter` 在 SQL 层生效；返回 `total/has_more`。
+    /// 按 `created_at` 降序分页；`filter` 在 SQL 层生效；返回 `total/has_more`。列表为轻量快照，`summary`/`prompt` 为 `null`（需要完整回答时调 `history_get`）。
     async fn list(&self, kb_id: &str, f: HistoryFilter, offset: u32, limit: u32) -> Result<HistoryPage>;
     /// 删除指定历史；返回删除条数；幂等。
     async fn delete(&self, kb_id: &str, ids: &[String]) -> Result<usize>;
-    /// 读单条历史（含快照）；不存在 → `PATH_NOT_FOUND`；快照悬空不报错，`alive=false`。
+    /// 读单条历史（含 hits 与完整 `summary`/`prompt` 快照）；不存在 → `PATH_NOT_FOUND`；快照悬空不报错，`alive=false`。
     async fn get(&self, kb_id: &str, id: &str) -> Result<HistoryRecord>;
     /// 从旧到新裁剪：先按条数、再按 `max_bytes`；返回删除条数；幂等。
     async fn trim(&self, kb_id: &str, keep: u32, max_bytes: u64) -> Result<u32>;

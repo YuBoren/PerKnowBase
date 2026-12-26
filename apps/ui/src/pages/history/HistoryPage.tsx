@@ -141,6 +141,7 @@ export function HistoryPage() {
               key={record.history_id}
               record={record}
               onDelete={handleDelete}
+              onChanged={() => void applyFilter(form)}
             />
           ))}
         </div>

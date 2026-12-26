@@ -9,15 +9,17 @@
 | 项 | 值 |
 |---|---|
 | 阶段 | **Phase-1 / W5：质量收敛** |
-| 契约版本 | `0.1.6` 已冻结（2026-12-21，W4 增量：图片向量化/过滤/索引快照）；下一增量走 `0.1.7`，流程见 `contracts/README.md` §2/§3 |
+| 契约版本 | `0.1.7` 已冻结（2026-12-25，历史完整快照；`SCHEMA_VERSION=3`）；下一增量走 `0.1.8`，流程见 `contracts/README.md` §2/§3 |
 | 分支 | `ybr`（开发分支；`master` 稳定） |
 | 当前里程碑 | W5：CI/打包、Qdrant/ORT/模型分发、E2E、检索与同步质量收敛、性能指标 |
 | 本地启动 | 普通模式用 `powershell -ExecutionPolicy Bypass -File scripts/run-desktop.ps1`；约定见 [`AGENTS.md`](AGENTS.md) §11，执行要点见 §6 |
-| 更新日期 | 2026-12-22 |
+| 更新日期 | 2026-12-26 |
 
 W4（多格式 + 图片 + 历史/设置）已完成并收尾：A 完成索引快照导入导出、`kb_rebuild` 编排、设置导入导出与 0.1.6 契约落版；B 完成 `IndexService::snapshot/restore`（Tantivy + Qdrant 组合快照）、多语种 CLIP 图片向量化与 `SearchFilters` 全链路；C 完成 PDF/docx/html/csv/xlsx/图片 native 解析、图片块嵌入分流，并修复 sidecar 长路径缓存失败；D 完成历史 UI、设置导入导出与通用/高级设置、多格式/图片结果展示。W4 收尾确认 `DEC-20261221-56/57` 为 Accepted，`contracts/data-model.md` §5.2 已改为 native 解析路径；`onnx` 分支保护已由仓库管理员确认（W4-X2 完成）。
 
 W4 验收反馈修复（2026-12-25，见 DEC-20261225-58）：历史“复现”改为页内展示当次保存的 `result_summary`/`hits` 快照，不再重检索、不占检索标签；`active_sync=false` 只关闭应用内 `fs_*` 主动触发，外部资源管理器变化仍由 watcher/周期兜底自动同步；设置页补齐存储地址/历史上限/混合权重/RRF/档位并加悬浮说明，检索请求实时读取 `top_k`/`preview_chars`/通道与权重，导入设置后自动刷新；新增知识库高级配置（分块策略可编辑，Embedding 当前固定只读展示）、三模式类型筛选（全部/文本/图片）、返回条数下拉、非文本预览“强制显示”门禁、图片改名后块摘要/跳转定位同步、DOCX 页级定位、建库目录图形化选择。
+
+W4 验收续修（2026-12-26，见 DEC-20261226-59，契约 0.1.7/schema 3）：历史 `HistoryRecord` 新增可选 `summary`/`prompt` 快照（migration 0003）；总结/测试模式“复现”显示当时完整回答/提示词包，旧记录回退摘要并提示；历史命中点击与检索命中统一为文本内置预览、非文本保护/操作弹层（系统应用打开/定位/手动更新/删除/强制显示），不再系统应用直开；`active_sync` 固定 true 并移除设置开关，打开/切换库即增量对账，watcher 约 500ms 去抖即时响应外部变化，周期仅兜底；旧 DOCX 由 `native-2` + migration 0003 标记 `parse_status=pending,index_status=stale` + 打开对账重解析修复，旧数据 UI 兜底 `P1`。
 
 ## 2. Phase-1 里程碑
 
@@ -46,7 +48,7 @@ W4 验收反馈修复（2026-12-25，见 DEC-20261225-58）：历史“复现”
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W5-B1 | 检索性能、并发与降级收敛 | 未开始 | 文本/图片查询延迟、批量嵌入、模型复用与缓存达标；`IndexStore::recreate_collection` 支持 embedding 维度变化后的重建（DEC-20261221-55） |
+| W5-B1 | 检索性能、并发与降级收敛 | 未开始 | 文本/图片查询延迟、批量嵌入、模型复用与缓存达标；首次检索冷启动预热/指标（模型+Qdrant+旧库向量重建，DEC-20261226-59）；`IndexStore::recreate_collection` 支持 embedding 维度变化后的重建（DEC-20261221-55） |
 | W5-B2 | 快照与导入导出性能验证 | 未开始 | 实测 Qdrant 快照体积（约 386–430MB）、导出/导入耗时与 `.export-tmp` 磁盘峰值；必要时优化压缩/清理 |
 
 ### C — 数据管线与同步
@@ -67,7 +69,7 @@ W4 验收反馈修复（2026-12-25，见 DEC-20261225-58）：历史“复现”
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W5-X1 | `0.1.7` 契约增量（按需） | 未开始 | 仅当 W5 需要字段/命令变化时先 DEC；不阻塞打包与性能验收 |
+| W5-X1 | `0.1.8` 契约增量（按需） | 未开始 | 仅当 W5 需要字段/命令变化时先 DEC；不阻塞打包与性能验收 |
 
 ## 4. 后续里程碑任务提纲
 
@@ -90,8 +92,8 @@ W4 验收反馈修复（2026-12-25，见 DEC-20261225-58）：历史“复现”
 - 完整混合检索需确认 `<app_data>/qdrant/bin/qdrant(.exe)` 存在；缺失时自动 BM25-only 属预期降级。旧库/旧 collection 首次检索会按文本+图片模型自动重建向量索引（`rebuild_vectors`，首次可能较慢）。
 - LLM：设置页启用后使用 `AppSettings.llm` + 系统凭据库密钥（`settings_set_llm_secret`）；默认 `enabled=false` 可用开发兜底环境变量 `PKE_LLM_*`；无配置时总结模式降级为拼接上下文。
 - 导出默认含索引快照（`kb/index/**`、`manifest.index.tantivy=true`）；快照失败降级为不含索引并带 `index_warning`，导入优先 `restore`，失败/无快照则整库重建。Qdrant 快照体积/耗时与磁盘峰值为 W5 性能项（W5-B2）。
-- 历史“复现”只展开本页保存的快照（`result_summary`/命中 preview/定位），不重新检索、不新建检索标签；`alive=false` 仅禁止跳转，摘要仍按当时内容展示。历史快照不随文件改名/删除改写。
-- `watch.active_sync` 只控制应用内 `fs_*` 写操作后的主动触发；关闭后外部资源管理器中的新增/修改/删除仍由 `notify` watcher（约 500ms 去抖）和 `interval_secs` 周期兜底自动同步；手动“刷新/手动更新”始终可全量对账。
+- 历史“复现”只展开本页保存的快照；总结/测试模式新记录通过 `history_get` 显示完整 `summary`/`prompt`（不重新检索/LLM），旧记录回退 `result_summary`/hits 并提示。`history_list` 为轻量列表；`alive=false` 仅禁止跳转，摘要仍按当时内容展示；历史快照不随文件改名/删除改写。命中点击统一：文本内置预览，非文本保护/操作弹层。
+- 自动同步常开：应用内 `fs_*` 写操作始终主动触发（`active_sync` 兼容字段固定 true，无设置开关）；外部变化由 `notify` watcher（约 500ms 去抖）即时同步，`interval_secs` 只是漏事件/离线时周期兜底，不是正常同步等待周期；打开/切换库时立即触发一次增量对账；手动“刷新/手动更新”始终可全量对账。
 - 设置保存后：检索默认值（`search.top_k`/`display.preview_chars`/`search.default_hybrid`/`rrf_k`）对新检索生效；固定 Embedding 模型当前只读，分块策略变更需重建索引；DOCX 定位为近似页（`P.pdf`），PDF 为真实页。
 - 新依赖按 BAN-20 先 DEC + `LICENSES/`（W4-C1 Python sidecar 依赖已登记 §1b）；模型与 ORT/Qdrant 的分发/打包归 W5。sidecar 集成测试（`sidecar_roundtrip`、`multiformat_fixtures`）需 Python 能 import `perknow_parsers` 且 W4 依赖已安装（本机已装；`cargo test -p perknow-pipeline --test sidecar_roundtrip` 已验证通过）。
 

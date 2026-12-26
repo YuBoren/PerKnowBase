@@ -624,6 +624,7 @@ function TreeItem({
           kind={node.kind}
           onForce={() => void forcePreview()}
           onClose={() => setUnsupported(false)}
+          onChanged={actions.onChanged}
         />
       ) : null}
     </li>

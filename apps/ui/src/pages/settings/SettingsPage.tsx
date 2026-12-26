@@ -43,7 +43,6 @@ type AdvancedForm = {
   topKOptions: string;
   rrfK: string;
   intervalSecs: string;
-  activeSync: boolean;
   hybridKind: "hybrid" | "bm25_only" | "vector_only";
   bm25Weight: string;
   vectorWeight: string;
@@ -59,7 +58,6 @@ const EMPTY_ADVANCED: AdvancedForm = {
   topKOptions: "5, 10, 20",
   rrfK: "60",
   intervalSecs: "60",
-  activeSync: true,
   hybridKind: "hybrid",
   bm25Weight: "0.5",
   vectorWeight: "0.5",
@@ -138,7 +136,6 @@ function advancedFromSettings(settings: AppSettings): AdvancedForm {
     topKOptions: settings.display.top_k_options.join(", "),
     rrfK: String(rrfK),
     intervalSecs: String(settings.watch.interval_secs),
-    activeSync: settings.watch.active_sync,
     hybridKind: hybrid.kind,
     bm25Weight: String(weights.bm25),
     vectorWeight: String(weights.vector),
@@ -292,7 +289,6 @@ export function SettingsPage() {
       topKOptions,
       rrfK: Number(advancedForm.rrfK),
       intervalSecs: Number(advancedForm.intervalSecs),
-      activeSync: advancedForm.activeSync,
       hybridKind: advancedForm.hybridKind,
       bm25Weight: Number(advancedForm.bm25Weight),
       vectorWeight: Number(advancedForm.vectorWeight),
@@ -664,25 +660,24 @@ export function SettingsPage() {
         </label>
         <p className="muted" title={TOP_K_OPTIONS_HELP}>{TOP_K_OPTIONS_HELP}</p>
         <label className="settings-row">
-          <span className="settings-row__label">{t("settings.advanced.intervalSecs")}</span>
+          <span
+            className="settings-row__label"
+            title="notify 文件监听即时生效（约 500ms 去抖）；该周期仅用于 watcher 漏事件、应用离线等情况的兜底全量对账，不是轮询间隔"
+          >
+            周期兜底对账间隔（秒）
+          </span>
           <input
             className="settings-row__control"
             value={advancedForm.intervalSecs}
             onChange={(event) => setAdvancedForm((current) => ({ ...current, intervalSecs: event.target.value }))}
             inputMode="numeric"
+            title="仅用于错过 notify 事件时的兜底全量对账（10..=3600 秒）；正常外部改动由 watcher 立即触发同步，不受此值影响。"
           />
         </label>
-        <label className="settings-row settings-row--check">
-          <input
-            type="checkbox"
-            checked={advancedForm.activeSync}
-            onChange={(event) => setAdvancedForm((current) => ({ ...current, activeSync: event.target.checked }))}
-            title="仅控制应用内写操作（导入/移动/删除等 fs_*）后是否立即主动触发同步；外部文件资源管理器的变化始终由文件监听与周期兜底同步"
-          />
-          <span title="仅控制应用内写操作（导入/移动/删除等 fs_*）后是否立即主动触发同步；外部文件资源管理器的变化始终由文件监听与周期兜底同步">
-            {t("settings.advanced.activeSync")}（外部文件监听始终生效）
-          </span>
-        </label>
+        <p className="muted">
+          应用内写操作（导入/移动/删除等）后会自动触发同步，无需开关。外部资源管理器的操作由 notify 文件监听即时发现（约
+          500ms 去抖）；该周期仅作为漏事件时的兜底对账，正常操作不会等到该周期才更新。
+        </p>
         {advancedError ? <p className="kb-alert">{advancedError}</p> : null}
         <div className="settings-actions">
           <button

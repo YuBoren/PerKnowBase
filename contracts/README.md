@@ -1,6 +1,6 @@
 # 契约总览与治理（contracts/）
 
-> 状态：**`contract_version 0.1.6` 已冻结**（2026-12-21；W4 增量：图片向量化/过滤/索引快照）。变更须走 §3 流程。
+> 状态：**`contract_version 0.1.7` 已冻结**（2026-12-25；历史完整快照 + DOCX 页级定位修复）。变更须走 §3 流程。
 > 阅读顺序、事实源层级、PR 与分支规则见 [`AGENTS.md`](../AGENTS.md)，此处不重复。
 
 ## 1. 文件与 owner
@@ -130,4 +130,3 @@ scripts/validate-contracts.ps1
 | `oneOf matched 0 branches` | `hybrid.kind` 拼错，或 `weights` 不在 0..1 | 对照 `data-model.md` §2.7 的三种形态 |
 | `string does not match pattern` | 哈希不是 64 位小写 hex；`rel_path` 不是 POSIX 相对路径 | 用 `crates/core` 的 `sha256_hex`／`validate_rel_path` 生成 |
 | 示例通过但运行时崩 | schema 只查结构，不查语义（如 `rrf_k` 与模式组合） | 语义校验放 Rust（`crates/contracts` + 服务层） |
-

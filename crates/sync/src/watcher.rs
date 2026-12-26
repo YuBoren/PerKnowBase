@@ -9,7 +9,7 @@
 //! - 同路径 create+delete 合并为 delete（worker 对未知路径 no-op 幂等）；delete 后同路径/recreate 合并为 upsert；
 //! - 目录的纯 Modify 事件忽略（Windows 子项变化会附带父目录元数据变化）；目录 Create/Delete/Move 照常；
 //! - 忽略临时文件名（`.~` 开头、`~$` 开头、`~` 结尾、`.swp/.swx/.tmp/.part/.partial/.crdownload`）；
-//! - `AppSettings.watch.active_sync` 只控制应用内 `fs_*` 主动事件；外部变化始终由 passive 事件与周期 tick 处理。
+//! - watcher 始终处理外部变化；周期 tick 只是错过事件时的兜底（正常资源管理器操作由 notify 即时触发）。
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};

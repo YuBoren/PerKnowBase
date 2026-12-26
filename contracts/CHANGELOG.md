@@ -3,6 +3,12 @@
 > 记录 `contract_version` 变化；每次变更只在顶部新增一条（版本、日期、级别、影响面、DEC），不在此重述字段。
 > 版本号须与 `README.md` 顶部、`crates/contracts/src/version.rs`、生成的 `lib/tauri-api/version.ts` 一致。
 
+## [0.1.7] - 2026-12-25 - MINOR（历史完整快照与 DOCX 页级定位）
+
+- `data-model.md` §2.13：`HistoryRecord` 新增可选 `summary: SummaryResponse | null` 与 `prompt: PromptPackage | null`（`#[serde(default)]`，兼容旧记录）；`history_list` 轻量返回 `null`，`history_get` 返回完整快照；历史页复现总结/测试模式显示当时完整回答/提示词包，不再重新检索（DEC-20261225-58 续修）。
+- `data-model.md` §4：migration `kb/0003_history_snapshots.sql` 为 `history` 新增可空 `summary_json`/`prompt_json`；`SCHEMA_VERSION` 2→3。同时将旧 DOCX `file_node` 标记 `parse_status=pending`、`index_status=stale`，配合 `native-2` 重解析替换旧逻辑行号为近似页级 `SourceLocation.pdf(page)`；`watch.active_sync` 固定为 true（保留字段兼容，不再暴露开关；应用内写操作始终主动同步，外部由 watcher 即时监听 + 周期兜底）。
+- `interface-contracts.md` §3.8：明确 `HistoryService::list` 轻量、`get` 含完整快照。命令数/事件数不变（40/7）；`contract_version` 0.1.6→0.1.7；生成 `HistoryRecord.ts`/`version.ts`。
+
 ## [0.1.6] - 2026-12-21 - MINOR（W4 增量：图片向量化、过滤全链路、索引快照与 TS 数值修正）
 
 - `interface-contracts.md` §3.5：`Embedder` 新增 `embed_image_query(text)`、`supports_images()`、`image_model_id()`；`embed_chunks`/`embed_query` 语义限定为文本通道，`embed_image_chunks` 由多语种 CLIP 视觉塔支持（DEC-20261221-53）。

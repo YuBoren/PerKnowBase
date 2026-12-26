@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use perknow_contracts::{
     ChunkType, DocumentChunk, ErrorCode, FileKind, FileNode, HistoryFilter, HistoryHit,
-    HistoryLimit, HistoryRecord, HybridSpec, IndexStatus, ParseStatus, SearchMode, SourceLocation,
+    HistoryLimit, HistoryRecord, HybridSpec, IndexStatus, ParseStatus, PromptPackage, SearchMode,
+    SourceLocation, SummaryResponse,
 };
 use perknow_history::{HistoryService, HistoryServiceImpl};
 use perknow_storage::{MetadataRepo, SqliteKbRepo};
@@ -109,6 +110,8 @@ fn record(
         degraded: false,
         hits,
         created_at: created_at.to_owned(),
+        summary: None,
+        prompt: None,
     }
 }
 
@@ -245,6 +248,76 @@ async fn record_list_filter_paginate_delete_and_get() {
         .await
         .expect("after delete");
     assert_eq!(page.total, 2);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn full_summary_and_prompt_snapshots_are_returned_only_by_get() {
+    let dir = temp_dir("payloads");
+    let service = HistoryServiceImpl::new(repo(&dir));
+
+    let summary = SummaryResponse {
+        request_id: "req-summary".to_owned(),
+        answer: "这是当时完整的总结回答 [1]。".to_owned(),
+        citations: Vec::new(),
+        degraded: false,
+        degrade_reason: None,
+        usage: None,
+        elapsed_ms: 12,
+        model: "test-model".to_owned(),
+        warnings: Vec::new(),
+    };
+    let mut summary_record = record(
+        "h-summary",
+        "完整总结",
+        SearchMode::Summary,
+        "2026-12-25T10:00:00.000Z",
+        vec![hit(0, "chunk-1")],
+    );
+    summary_record.summary = Some(summary.clone());
+
+    let prompt = PromptPackage {
+        query: "完整提示词".to_owned(),
+        mode: SearchMode::Test,
+        context_blocks: Vec::new(),
+        instructions: "请引用 [n]".to_owned(),
+        rendered_prompt: "完整增强提示词快照".to_owned(),
+        hit_refs: Vec::new(),
+        token_estimate: 3,
+        truncated: false,
+    };
+    let mut prompt_record = record(
+        "h-prompt",
+        "完整提示词",
+        SearchMode::Test,
+        "2026-12-25T11:00:00.000Z",
+        vec![hit(0, "chunk-1")],
+    );
+    prompt_record.prompt = Some(prompt.clone());
+
+    service
+        .record(summary_record)
+        .await
+        .expect("record summary");
+    service.record(prompt_record).await.expect("record prompt");
+
+    let page = service
+        .list(KB, HistoryFilter::default(), 0, 10)
+        .await
+        .expect("list");
+    assert_eq!(page.total, 2);
+    assert!(page
+        .items
+        .iter()
+        .all(|item| item.summary.is_none() && item.prompt.is_none()));
+
+    let got_summary = service.get(KB, "h-summary").await.expect("get summary");
+    assert_eq!(got_summary.summary.as_ref(), Some(&summary));
+    assert!(got_summary.prompt.is_none());
+    let got_prompt = service.get(KB, "h-prompt").await.expect("get prompt");
+    assert_eq!(got_prompt.prompt.as_ref(), Some(&prompt));
+    assert!(got_prompt.summary.is_none());
 
     let _ = std::fs::remove_dir_all(&dir);
 }

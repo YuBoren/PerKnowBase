@@ -42,12 +42,12 @@ pub struct ParserConfig {
 }
 
 impl ParserConfig {
-    /// 用 sidecar 配置与存储根构造；native 版本取 `native-1`。
+    /// 用 sidecar 配置与存储根构造；native 版本取 `native-2`（DOCX 页级定位使旧缓存失效）。
     pub fn new(sidecar: SidecarConfig, storage_root: PathBuf) -> Self {
         Self {
             sidecar,
             storage_root,
-            native_parser_version: "native-1".to_owned(),
+            native_parser_version: "native-2".to_owned(),
             mineru_parser_version: None,
         }
     }

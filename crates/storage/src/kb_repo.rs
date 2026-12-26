@@ -55,6 +55,8 @@ struct HistoryRow {
     hit_count: i64,
     degraded: i64,
     created_at: i64,
+    summary_json: Option<String>,
+    prompt_json: Option<String>,
 }
 
 fn read_history_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryRow> {
@@ -69,6 +71,8 @@ fn read_history_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryRow> {
         hit_count: row.get(7)?,
         degraded: row.get(8)?,
         created_at: row.get(9)?,
+        summary_json: row.get(10)?,
+        prompt_json: row.get(11)?,
     })
 }
 
@@ -87,6 +91,16 @@ fn history_from_row(conn: &Connection, row: HistoryRow) -> AppResult<HistoryReco
         degraded: row.degraded != 0,
         hits,
         created_at: wire::ts(row.created_at),
+        summary: row
+            .summary_json
+            .as_deref()
+            .map(wire::from_json)
+            .transpose()?,
+        prompt: row
+            .prompt_json
+            .as_deref()
+            .map(wire::from_json)
+            .transpose()?,
     })
 }
 
@@ -1260,12 +1274,15 @@ impl MetadataRepo for SqliteKbRepo {
         let mode = wire::enum_to_string(&record.mode)?;
         let hybrid = wire::to_json(&record.hybrid)?;
         let created_at = wire::ts_ms(&record.created_at)?;
+        let summary_json = record.summary.as_ref().map(wire::to_json).transpose()?;
+        let prompt_json = record.prompt.as_ref().map(wire::to_json).transpose()?;
         let mut guard = self.lock()?;
         let tx = guard.transaction().map_err(error::db)?;
         tx.execute(
             "INSERT INTO history \
-                (history_id, kb_id, query, mode, hybrid, top_k, result_summary, hit_count, degraded, created_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                (history_id, kb_id, query, mode, hybrid, top_k, result_summary, hit_count, degraded, created_at, \
+                 summary_json, prompt_json) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 record.history_id,
                 record.kb_id,
@@ -1277,6 +1294,8 @@ impl MetadataRepo for SqliteKbRepo {
                 record.hit_count as i64,
                 record.degraded as i64,
                 created_at,
+                summary_json,
+                prompt_json,
             ],
         )
         .map_err(error::db)?;
@@ -1356,7 +1375,8 @@ impl MetadataRepo for SqliteKbRepo {
             .map_err(error::db)?;
         let list_sql = format!(
             "SELECT h.history_id, h.kb_id, h.query, h.mode, h.hybrid, h.top_k, \
-                    h.result_summary, h.hit_count, h.degraded, h.created_at \
+                    h.result_summary, h.hit_count, h.degraded, h.created_at, \
+                    NULL AS summary_json, NULL AS prompt_json \
              FROM history h WHERE {where_sql} \
              ORDER BY h.created_at DESC, h.history_id DESC LIMIT ? OFFSET ?"
         );
@@ -1388,7 +1408,7 @@ impl MetadataRepo for SqliteKbRepo {
         let row = guard
             .query_row(
                 "SELECT history_id, kb_id, query, mode, hybrid, top_k, result_summary, \
-                        hit_count, degraded, created_at \
+                        hit_count, degraded, created_at, summary_json, prompt_json \
                  FROM history WHERE kb_id = ?1 AND history_id = ?2",
                 params![kb_id, id],
                 read_history_row,
@@ -1430,6 +1450,8 @@ impl MetadataRepo for SqliteKbRepo {
                     "SELECT h.history_id, \
                         LENGTH(CAST(h.query AS BLOB)) + LENGTH(CAST(h.mode AS BLOB)) \
                         + LENGTH(CAST(h.hybrid AS BLOB)) + LENGTH(CAST(h.result_summary AS BLOB)) \
+                        + COALESCE(LENGTH(CAST(h.summary_json AS BLOB)), 0) \
+                        + COALESCE(LENGTH(CAST(h.prompt_json AS BLOB)), 0) \
                         + COALESCE((SELECT SUM(LENGTH(CAST(hh.rel_path AS BLOB)) \
                                               + LENGTH(CAST(hh.file_type AS BLOB)) \
                                               + LENGTH(CAST(hh.source_location AS BLOB)) \
