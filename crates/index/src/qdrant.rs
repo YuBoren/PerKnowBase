@@ -612,7 +612,7 @@ pub fn download_collection_snapshot(
     collection: &str,
     snapshot_name: &str,
     dest: &Path,
-) -> AppResult<u64> {
+) -> AppResult<(u64, String)> {
     let path = format!("/collections/{collection}/snapshots/{snapshot_name}");
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let mut stream = TcpStream::connect_timeout(&addr, SNAPSHOT_IO_TIMEOUT)
@@ -653,6 +653,7 @@ pub fn download_collection_snapshot(
     let mut file = File::create(dest)
         .map_err(|error| perknow_core::io_error("create snapshot file", &error))?;
     let mut written: u64 = 0;
+    let mut hasher = perknow_core::Sha256Context::new();
     let mut reader = BufReader::new(Cursor::new(prefix).chain(stream));
     if is_chunked(&headers) {
         loop {
@@ -684,6 +685,7 @@ pub fn download_collection_snapshot(
                     .map_err(|error| perknow_core::io_error("read qdrant snapshot", &error))?;
                 file.write_all(&buffer[..want])
                     .map_err(|error| perknow_core::io_error("write snapshot file", &error))?;
+                hasher.update(&buffer[..want]);
                 written += want as u64;
                 remaining -= want;
             }
@@ -709,6 +711,7 @@ pub fn download_collection_snapshot(
                 .map_err(|error| perknow_core::io_error("read qdrant snapshot", &error))?;
             file.write_all(&buffer[..want])
                 .map_err(|error| perknow_core::io_error("write snapshot file", &error))?;
+            hasher.update(&buffer[..want]);
             written += want as u64;
             remaining -= want as u64;
         }
@@ -716,7 +719,8 @@ pub fn download_collection_snapshot(
     }
     file.flush()
         .map_err(|error| perknow_core::io_error("flush snapshot file", &error))?;
-    Ok(written)
+    // W5-B1：流式下载时同步算 SHA-256，调用方无需再读一遍 800+MB 快照文件。
+    Ok((written, hasher.finish()))
 }
 
 /// 上传快照恢复到指定 collection（流式 multipart，不把快照读进内存）。

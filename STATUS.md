@@ -11,15 +11,17 @@
 | 阶段 | **Phase-1 / W5：质量收敛** |
 | 契约版本 | `0.1.7` 已冻结（2026-12-25，历史完整快照；`SCHEMA_VERSION=3`）；下一增量走 `0.1.8`，流程见 `contracts/README.md` §2/§3 |
 | 分支 | `ybr`（开发分支；`master` 稳定） |
-| 当前里程碑 | W5：CI/打包、Qdrant/ORT/模型分发、E2E、检索与同步质量收敛、性能指标 |
+| 当前里程碑 | W5：CI/打包、Qdrant/ORT/模型分发、E2E、检索与同步质量收敛、性能指标（A/C/B 已交付；D 的 E2E/兼容冒烟待做） |
 | 本地启动 | 普通模式用 `powershell -ExecutionPolicy Bypass -File scripts/run-desktop.ps1`；约定见 [`AGENTS.md`](AGENTS.md) §11，执行要点见 §6 |
-| 更新日期 | 2026-12-26（W5-A 完成：便携包/自检、许可复核、模型 profile） |
+| 更新日期 | 2026-12-26（W5-A/C/B 完成；B 交付检索热路径/冷启动预热与快照导出实测，DEC-20261226-63） |
 
 W4（多格式 + 图片 + 历史/设置）已完成并收尾：A 完成索引快照导入导出、`kb_rebuild` 编排、设置导入导出与 0.1.6 契约落版；B 完成 `IndexService::snapshot/restore`（Tantivy + Qdrant 组合快照）、多语种 CLIP 图片向量化与 `SearchFilters` 全链路；C 完成 PDF/docx/html/csv/xlsx/图片 native 解析、图片块嵌入分流，并修复 sidecar 长路径缓存失败；D 完成历史 UI、设置导入导出与通用/高级设置、多格式/图片结果展示。W4 收尾确认 `DEC-20261221-56/57` 为 Accepted，`contracts/data-model.md` §5.2 已改为 native 解析路径；`onnx` 分支保护已由仓库管理员确认（W4-X2 完成）。
 
 W4 验收反馈修复（2026-12-25，见 DEC-20261225-58）：历史“复现”改为页内展示当次保存的 `result_summary`/`hits` 快照，不再重检索、不占检索标签；`active_sync=false` 只关闭应用内 `fs_*` 主动触发，外部资源管理器变化仍由 watcher/周期兜底自动同步；设置页补齐存储地址/历史上限/混合权重/RRF/档位并加悬浮说明，检索请求实时读取 `top_k`/`preview_chars`/通道与权重，导入设置后自动刷新；新增知识库高级配置（分块策略可编辑，Embedding 当前固定只读展示）、三模式类型筛选（全部/文本/图片）、返回条数下拉、非文本预览“强制显示”门禁、图片改名后块摘要/跳转定位同步、DOCX 页级定位、建库目录图形化选择。
 
 W4 验收续修（2026-12-26，见 DEC-20261226-59，契约 0.1.7/schema 3）：历史 `HistoryRecord` 新增可选 `summary`/`prompt` 快照（migration 0003）；总结/测试模式“复现”显示当时完整回答/提示词包，旧记录回退摘要并提示；历史命中点击与检索命中统一为文本内置预览、非文本保护/操作弹层（系统应用打开/定位/手动更新/删除/强制显示），不再系统应用直开；`active_sync` 固定 true 并移除设置开关，打开/切换库即增量对账，watcher 约 500ms 去抖即时响应外部变化，周期仅兜底；旧 DOCX 由 `native-2` + migration 0003 标记 `parse_status=pending,index_status=stale` + 打开对账重解析修复，旧数据 UI 兜底 `P1`。
+
+W5（质量收敛）进展：A 完成便携包/自检/许可复核/模型 profile（DEC-61/62），C 完成同步取消/幂等恢复与大文件解析质量（DEC-60）；**B 完成 W5-B1/B2**（检索热路径/并发/冷启动预热与快照导出性能实测，DEC-20261226-63）；D 的 E2E 实跑与兼容冒烟待做。
 
 ## 2. Phase-1 里程碑
 
@@ -48,8 +50,8 @@ W4 验收续修（2026-12-26，见 DEC-20261226-59，契约 0.1.7/schema 3）：
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W5-B1 | 检索性能、并发与降级收敛 | 未开始 | 文本/图片查询延迟、批量嵌入、模型复用与缓存达标；首次检索冷启动预热/指标（模型+Qdrant+旧库向量重建，DEC-20261226-59）；`IndexStore::recreate_collection` 支持 embedding 维度变化后的重建（DEC-20261221-55） |
-| W5-B2 | 快照与导入导出性能验证 | 未开始 | 实测 Qdrant 快照体积（约 386–430MB）、导出/导入耗时与 `.export-tmp` 磁盘峰值；必要时优化压缩/清理 |
+| W5-B1 | 检索性能、并发与降级收敛 | 完成 | 极简装配不解析 LLM；collection 校验缓存（重建/恢复失效）；无图库跳过 CLIP；`chunk_get_many` 批量块读；查询缓存 + 1ms 动态合批；桌面历史后台写线程（独立连接、`synchronous=NORMAL`）；启动 `prewarm` + `[perf]` 指标日志；抽取图重建缓存路径修复；`recreate_collection` 维度变化测试。P-01 混合 p50 12–17ms/p95 16–22ms；**🔴 P-04 不同查询并发约 2–3× 未稳定达 1.5×**（同查询缓存近 1×，绝对 <100ms）。基准 `bench/run-perf.ps1` + `tests/perf_it.rs`（DEC-20261226-63 Proposed） |
+| W5-B2 | 快照与导入导出性能验证 | 完成 | 实测（release，两命名向量）：`qdrant.snapshot` ≈ 856 MiB（约 428 MiB/向量页文件，小库固定）、Tantivy 0.14 MiB、快照 6.7s；zip 1.80 MiB/打包 3.9s/`.export-tmp` 峰值 858 MiB；导入 ≈ 12s（解包 2.4s + restore 9.5s）；快照下载边写边算 SHA-256、清理 `.export-tmp`/`.import-tmp` 残留空目录（DEC-20261226-63） |
 
 ### C — 数据管线与同步
 
@@ -83,6 +85,9 @@ W4 验收续修（2026-12-26，见 DEC-20261226-59，契约 0.1.7/schema 3）：
 
 当前无未解决阻塞：W4 的索引快照真 Qdrant 测试、sidecar round-trip 本机失败均已修复并在 2026-12-22 收尾验证通过；`onnx` 分支保护已由管理员确认。W5 计划工作项与风险点见 §3（打包/模型分发、快照性能、维度变化重建、E2E）。
 
+- **🔴 P-04 并发比值待口径/后续收敛（B，2026-12-26）**：DEC-20261226-63 实测同一查询 5 标签并发 p50 与单标签同量级，但不同查询因单 ONNX 会话串行推理约 2–3×（绝对 p50 ≈ 32–40ms，远低于 P-01 500ms）；硬达 1.5× 需会话池（内存 → P-05）或 W6 决策；请 D 在 `e2e/multi-tab-perf` 明确查询口径。
+- **Qdrant 小库快照体积（W5-B2）**：两个 on_disk 命名向量使单库快照固定 ≈ 856 MiB（zip 后 ≈1.8 MiB）；导出临时峰值 ≈858 MiB + Qdrant 服务端快照短暂 ≈856 MiB；根治需改 `qdrant.snapshot` 压缩格式（契约 §6 + A 联动，W6 评估）。
+- **DEC-20261226-63 待复核（B）**：当前 Proposed；涉及 A（storage 端口/`history_trim`/`set_synchronous_normal`/`Sha256Context`/kb 临时目录清理、tokio `rt-multi-thread`）、C（pipeline 查询缓存/合批、rebuild 抽取图路径）、D（P-04 口径）。
 - **W5-C 交接已确认（A，2026-12-26）**：`kb_cancel_op` 已转发 `services.sync.cancel_task(&payload.op_id)`（未知 id 幂等，不改 DTO/契约/命令表）；DEC-20261226-60 → Accepted。同步取消语义与 A 侧无冲突。
 
 ## 6. 交接约定
@@ -101,6 +106,11 @@ W4 验收续修（2026-12-26，见 DEC-20261226-59，契约 0.1.7/schema 3）：
 - W5 打包：`powershell -ExecutionPolicy Bypass -File scripts\package-windows.ps1 -Smoke`（完整便携包含模型，解压→`--self-check`）；`-NoModels` 瘦包；`-SkipBuild` 复用 release exe。产物在 `dist/`（不入库）。自检也可单跑：`PerKnowBase.exe --self-check --self-check-out self-check.json`（exit 0=通过，2=资源/模型不可用）。
 - W5 可选模型：`PKE_EMBED_MODEL_ID`/`PKE_EMBED_DIM`/`PKE_IMAGE_MODEL_ID` 声明当前文本/图片模型身份与维度（缺省 distiluse 768 + CLIP 512）；输出维度与声明不一致直接 `EMBED_FAILED`；旧库首次检索自动 `rebuild_vectors`。图片塔维度固定 512，设置页仍只读展示模型。
 - W5 回归：`cargo test -p perknow-sync --offline`（17 集成含取消/幂等/失败恢复/大 CSV+图片真实 sidecar）、`python -m unittest discover -s python/parsers/tests -t python/parsers`（112，含 `test_w5_quality.py` 大文件与坏文件隔离）；取消同步任务：`kb_cancel_op(op_id=sync_task_id 或 fs_refresh 的 op_id)`，取消后下一次周期/手动刷新/事件恢复。
+
+- 性能基准（W5-B）：`bench/README.md` + `bench/run-perf.ps1` 驱动 `apps/desktop/src-tauri/tests/perf_it.rs`（`PKE_PERF=1`，真实模型/Qdrant/解析器，缺一失败，默认 release）；`PKE_PERF_LOG=1` 额外输出 `[perf] search_prepare`。参考结果见 `bench/README.md`（P-01 余量充足；P-04 同查询近 1×、不同查询约 2–3× 的已知限制）。
+- 启动预热与历史写入（W5-B）：窗口创建后后台执行 `Services::prewarm()`（文本/图片查询各一次 + 拉起 Qdrant，日志 `[perf] prewarm ...`）；桌面端检索历史由后台 `pke-history-writer` 线程 FIFO 落库（独立 SQLite 连接、`synchronous=NORMAL`，检索命令不再等 fsync），历史页可能极短延迟看到最新一条；直连 `HistoryService` 的测试仍同步。
+- 检索热路径（W5-B）：极简检索 `build_minimal_search_service` 不解析 LLM/密钥；`IndexStore` collection 校验进程内缓存（重建/恢复失效）；无图片块的库跳过 CLIP 文本塔；候选块 `chunk_get_many` 批量读；文本/图片查询嵌入 64 槽缓存 + 1ms 动态合批；抽取图重建按解析缓存目录定位（`<kb_root>/cache/<file_id>/<parser-hash>/<content_hash>/assets/...`）。
+- 快照与导出导入（W5-B2）：Qdrant 快照下载流式写盘并同步算 SHA-256；导出/导入结束清理 `.export-tmp`/`.import-tmp` 空目录；单库快照约 856 MiB（两 on_disk 命名向量），导出临时磁盘峰值约 858 MiB，规划磁盘空间时注意。
 
 **新会话阅读顺序**：`AGENTS.md` §1 → 本文件 → `decisions.md` §3 索引 → 与任务相关的契约/代码。
 

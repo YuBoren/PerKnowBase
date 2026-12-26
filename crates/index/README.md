@@ -1,6 +1,6 @@
 # perknow-index（L2）
 
-> owner：B　|　状态：W4 完成（Qdrant 文本+图片命名向量、过滤下推、snapshot/restore）　|　契约：见下
+> owner：B　|　状态：W5 完成（W4：Qdrant 文本+图片命名向量/过滤下推/snapshot/restore；W5：collection 校验缓存、快照流式 SHA-256）　|　契约：见下
 
 ## 职责
 
@@ -30,6 +30,8 @@ Qdrant/Tantivy 适配、Qdrant 进程生命周期与端口回退、快照、BM25
 - **图片点**：`IndexItem.chunk_type=image` 的向量写 `image` 命名向量且必须 512 维；文本块写 `content`；同 collection 单快照包含两者。
 - **快照目录**：`out/tantivy/**` + 可选 `out/qdrant.snapshot`（对齐 `data-model.md` §6）；`out` 非空 → `PATH_CONFLICT`；Qdrant 快照流式读写并按服务端 sha256 校验、校验后删除服务端临时快照；恢复失败语义：缺目录 `PATH_NOT_FOUND`，缺/损坏/旧 schema `INDEX_VERSION_MISMATCH`，传输/通道问题 `INDEX_UNAVAILABLE`。
 - **过滤**：`file_types`/`rel_path_prefix` 推给 Tantivy，`file_types`/`chunk_types` 推给 Qdrant；`chunk_types`（Tantivy 无字段）与 `mtime_after` 由检索层结合元数据库补过滤（候选过采样）。
+- **W5-B1 collection 校验缓存**：`IndexStore` 进程内记录已校验的 `(kb_id, VectorCfg)`；`ensure_collection` 命中即返回（热路径不再打 Qdrant HTTP）；`collection_verified(kb_id, cfg)` 供装配层快判；`recreate_collection`（维度变化重建）与 `restore` 会失效对应缓存。
+- **W5-B2 快照流式哈希**：`download_collection_snapshot` 边写盘边算 SHA-256（`perknow_core::Sha256Context`），返回 `(size, sha256)`，调用方不再二次读取 856MB 快照；快照目录/文件名仍为 `tantivy/` + `qdrant.snapshot`（契约 §6）。
 
 **行为边界（都是刻意的，不要当 bug 改回去）**：
 
@@ -56,6 +58,7 @@ PKE_QDRANT_BIN=/e/dev/qdrant/qdrant.exe cargo test -p perknow-index -- --test-th
 - `tests/qdrant_channel_it.rs`：collection 建/幂等/维度校验、双写 upsert、向量检索、更新 `rel_path`、删除、混批拒绝、BM25-only 降级。
 - `tests/snapshot_it.rs`：Tantivy-only 快照/恢复与 rekey、目标目录校验、缺/损坏快照；真实 Qdrant 快照/覆盖恢复/`kb_id` rekey/损坏 tar 显式失败（需 `PKE_QDRANT_BIN`）。
 - `tests/filter_image_it.rs`：Tantivy `file_types`/`rel_path_prefix` 下推；Qdrant `image` 命名向量检索与 `file_types`/`chunk_types` 过滤（需 `PKE_QDRANT_BIN`）。
+- `tests/w5_collection_cache_it.rs`：collection 校验缓存、`recreate_collection` 维度 4→8 重建与旧规格 `INDEX_VERSION_MISMATCH`、`restore` 失效缓存（需 `PKE_QDRANT_BIN`）。
 - 真 Qdrant 用例未设 `PKE_QDRANT_BIN` 时跳过并打印 `[skip]`。
 - 集成测试已入库（`tests/qdrant_channel_it.rs`）；需要真 Qdrant 的用例未设 `PKE_QDRANT_BIN` 时打印 `[skip]` 并跳过（CI 即此路径），`bm25_only` 相关用例无外部依赖。
 

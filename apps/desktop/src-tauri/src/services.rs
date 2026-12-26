@@ -7,11 +7,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use perknow_contracts::{
-    AppError, AppResult, DocumentChunk, ErrorCode, ImageRef, LlmCfg, LlmProvider, SyncScope,
-    SyncTask,
+    AppError, AppResult, Distance, DocumentChunk, ErrorCode, HistoryLimit, HistoryRecord, ImageRef,
+    LlmCfg, LlmProvider, SyncScope, SyncTask, VectorCfg,
 };
 use perknow_core::EventSink;
 use perknow_fs::{FsServiceImpl, KbHandle, KbLocator, RefreshScheduler};
+use perknow_history::{HistoryService, HistoryServiceImpl};
 use perknow_index::{IndexService, IndexStore};
 use perknow_kb::KbServiceImpl;
 use perknow_llm::{provider_slug, LlmGateway, OpenAiCompatGateway};
@@ -20,9 +21,9 @@ use perknow_pipeline::{
     SidecarConfig, SidecarParser, IMAGE_MODEL_DIR_NAME, SEMANTIC_MODEL_DIR_NAME,
     SEMANTIC_MODEL_FILE,
 };
-use perknow_search::SearchCancels;
+use perknow_search::{rebuild_vectors, HistoryRecorder, SearchCancels, SearchServiceImpl};
 use perknow_settings::{SettingsService, SettingsServiceImpl};
-use perknow_storage::{AppRepo, SqliteAppRepo};
+use perknow_storage::{AppRepo, MetadataRepo, SqliteAppRepo, SqliteKbRepo};
 use perknow_sync::{SyncService, SyncServiceImpl};
 
 /// 应用数据目录下的标准位置（`contracts/data-model.md` §1.1）。
@@ -393,6 +394,234 @@ impl Embedder for ConfiguredEmbedder {
     }
 }
 
+/// 串行化索引重建（同进程并发检索只让一个去重建）。
+static REBUILD_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// 未打开任何库时的统一错误（契约没有 `KB_NOT_OPEN`，用 `KB_NOT_FOUND`）。
+fn no_open_kb() -> AppError {
+    AppError::new(ErrorCode::KbNotFound, "no knowledge base is open")
+}
+
+/// 历史写入端口的外壳适配：把 `search::HistoryRecorder` 接到 `HistoryServiceImpl`
+/// （依赖矩阵不允许 `search` 直接依赖 `history`，由外壳注入）。
+///
+/// W5-B1：桌面端默认用后台单线程写历史（FIFO、失败只记日志），检索命令不再等待
+/// SQLite 写事务提交（`synchronous=FULL` 下每次提交都 fsync，是 P-04 并发延迟尖峰来源）；
+/// 写线程不可用时退回同步写入（语义保持一致）。
+/// 历史写入任务（携带当时的库 id 与数据库路径：切换知识库后仍写回对应库）。
+struct HistoryWriteJob {
+    kb_id: String,
+    db_path: String,
+    record: HistoryRecord,
+    limit: HistoryLimit,
+}
+
+struct SearchHistoryRecorder {
+    kb_id: String,
+    db_path: String,
+    limit: HistoryLimit,
+    async_writer: Option<std::sync::mpsc::Sender<HistoryWriteJob>>,
+    sync: Option<HistoryServiceImpl<SqliteKbRepo>>,
+}
+
+#[async_trait::async_trait]
+impl HistoryRecorder for SearchHistoryRecorder {
+    async fn record(&self, record: HistoryRecord) -> AppResult<()> {
+        if let Some(writer) = &self.async_writer {
+            return writer
+                .send(HistoryWriteJob {
+                    kb_id: self.kb_id.clone(),
+                    db_path: self.db_path.clone(),
+                    record,
+                    limit: self.limit,
+                })
+                .map_err(|_| {
+                    AppError::new(ErrorCode::Internal, "history writer thread is unavailable")
+                });
+        }
+        if let Some(history) = &self.sync {
+            return history.record(record).await;
+        }
+        Ok(())
+    }
+}
+
+/// 启动后台历史写线程（W5-B1）：单线程按 FIFO 消费，逐条写库并裁剪；失败记日志不冒泡。
+///
+/// 写线程为每次写入**单独打开一个 SQLite 连接**（WAL 下读写不互相阻塞）：不复用检索主
+/// 连接的 Mutex，避免 `synchronous=FULL` 的提交 fsync 卡住并发检索的读取；连接用完即关，
+/// 不长期占住 `kb.sqlite3` 句柄（删除知识库不受影响）。
+fn spawn_history_writer(receiver: std::sync::mpsc::Receiver<HistoryWriteJob>) -> bool {
+    std::thread::Builder::new()
+        .name("pke-history-writer".to_owned())
+        .spawn(move || {
+            let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                eprintln!("[search] history writer runtime init failed");
+                return;
+            };
+            while let Ok(job) = receiver.recv() {
+                let repo = match SqliteKbRepo::open_existing(
+                    &job.kb_id,
+                    std::path::Path::new(&job.db_path),
+                ) {
+                    Ok(repo) => Arc::new(repo),
+                    Err(error) => {
+                        // 库可能刚被删除/尚未迁移完成：忽略本条（历史写入失败不影响检索）。
+                        eprintln!(
+                            "[search] history writer open failed: {}",
+                            error.code.as_str()
+                        );
+                        continue;
+                    }
+                };
+                if let Err(error) = repo.set_synchronous_normal() {
+                    eprintln!(
+                        "[search] history writer pragma failed: {}",
+                        error.code.as_str()
+                    );
+                }
+                let service = HistoryServiceImpl::new(repo).with_limit(job.limit);
+                if let Err(error) = runtime.block_on(service.record(job.record)) {
+                    eprintln!("[search] history record failed: {}", error.code.as_str());
+                }
+            }
+        })
+        .is_ok()
+}
+
+/// 检索服务装配（W5-B1：命令层与性能基准共用同一路径，测量覆盖真实命令开销）。
+///
+/// 每次检索都按当前设置/密钥即时解析 LLM 配置；索引模型一致性检查走
+/// [`ensure_index_matches_model`]（W5-B1 起热路径带缓存，仅在模型/collection 变化时重建）。
+pub async fn build_search_service(
+    services: &Services,
+) -> AppResult<SearchServiceImpl<SqliteKbRepo>> {
+    build_search_service_inner(services, true).await
+}
+
+/// 极简模式装配（W5-B1）：不解析 LLM 网关/密钥（极简检索不调用 LLM，避免每次检索都
+/// 读系统凭据库并新建 HTTP 客户端）。总结/测试模式仍用 [`build_search_service`]。
+pub async fn build_minimal_search_service(
+    services: &Services,
+) -> AppResult<SearchServiceImpl<SqliteKbRepo>> {
+    build_search_service_inner(services, false).await
+}
+
+async fn build_search_service_inner(
+    services: &Services,
+    with_llm: bool,
+) -> AppResult<SearchServiceImpl<SqliteKbRepo>> {
+    let started = std::time::Instant::now();
+    let repo = services.kb.current_repo().ok_or_else(no_open_kb)?;
+    let ensure_started = std::time::Instant::now();
+    ensure_index_matches_model(services, &repo).await?;
+    let ensure_ms = ensure_started.elapsed().as_secs_f64() * 1000.0;
+    let limit = services.settings.get_app().await?.storage.history_limit;
+    let current = services.kb.current().ok_or_else(no_open_kb)?;
+    let db_path = std::path::Path::new(&current.root_dir)
+        .join("kb.sqlite3")
+        .to_string_lossy()
+        .to_string();
+    let history: Arc<dyn HistoryRecorder> = Arc::new(SearchHistoryRecorder {
+        kb_id: current.kb_id.clone(),
+        db_path,
+        limit,
+        async_writer: services
+            .history_writer_ready
+            .then(|| services.history_tx.clone()),
+        sync: if services.history_writer_ready {
+            None
+        } else {
+            Some(HistoryServiceImpl::new(repo.clone()).with_limit(limit))
+        },
+    });
+    let service =
+        SearchServiceImpl::with_vector(repo, services.index.clone(), services.embedder.clone())
+            .with_cancels(services.search_cancels.clone())
+            .with_history(history);
+    let service = if with_llm {
+        let (llm, llm_cfg) = resolve_llm(&services.settings).await?;
+        match llm {
+            Some(gateway) => service.with_llm(gateway, llm_cfg),
+            None => service,
+        }
+    } else {
+        service
+    };
+    if std::env::var("PKE_PERF_LOG").ok().as_deref() == Some("1") {
+        eprintln!(
+            "[perf] search_prepare llm={with_llm} ensure={ensure_ms:.1}ms total={:.1}ms",
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+    Ok(service)
+}
+
+/// 旧库的 `kb_meta.vector_model/vector_dim` 与当前嵌入器不一致时，
+/// 在首次检索前自动用真实语义模型重建该库的向量索引（一次，之后元数据对齐不再触发）。
+///
+/// 同时覆盖 collection 布局过旧（缺 `image` 命名向量）的情况：`ensure_collection` 返回
+/// `INDEX_VERSION_MISMATCH` → 触发重建。W5-B1：collection 检查结果由 `IndexStore` 缓存，
+/// 热路径不再每次检索都打 Qdrant HTTP 探活。
+pub async fn ensure_index_matches_model(
+    services: &Services,
+    repo: &Arc<SqliteKbRepo>,
+) -> AppResult<()> {
+    let current = services.kb.current().ok_or_else(no_open_kb)?;
+    let cfg = VectorCfg {
+        collection: perknow_index::collection_name(&current.kb_id),
+        dim: services.embedder.dim(),
+        distance: Distance::Cosine,
+        on_disk: true,
+    };
+    // W5-B1 热路径：本进程内该库 collection 已按当前模型/维度校验过（且元数据已被对齐）
+    // → 无需再查 kb_meta 或 Qdrant。
+    if services.index.collection_verified(&current.kb_id, &cfg) {
+        return Ok(());
+    }
+    let meta = match repo.kb_meta_get(&current.kb_id)? {
+        Some(meta) => meta,
+        None => return Ok(()),
+    };
+    // 模型/维度一致但 collection 还是旧布局（缺 image 命名向量）时也重建。
+    let collection_ready = services
+        .index
+        .ensure_collection(&current.kb_id, &cfg)
+        .await
+        .is_ok();
+    let model_matches = meta.vector_model == services.embedder.model_id()
+        && meta.vector_dim == services.embedder.dim();
+    if model_matches && collection_ready {
+        return Ok(());
+    }
+    let _guard = REBUILD_LOCK.lock().await;
+    let Some(meta) = repo.kb_meta_get(&current.kb_id)? else {
+        return Ok(());
+    };
+    let collection_ready = services
+        .index
+        .ensure_collection(&current.kb_id, &cfg)
+        .await
+        .is_ok();
+    if meta.vector_model == services.embedder.model_id()
+        && meta.vector_dim == services.embedder.dim()
+        && collection_ready
+    {
+        return Ok(());
+    }
+    rebuild_vectors(
+        repo.as_ref(),
+        services.index.as_ref(),
+        services.embedder.as_ref(),
+        &current.kb_id,
+    )
+    .await?;
+    Ok(())
+}
+
 /// 外壳适配：把 `perknow_settings::SecretProvider` 接到 `perknow_llm::SecretProvider`
 /// （依赖矩阵不允许 `llm` 依赖 `settings`，DEC-20261220-49）。
 struct SettingsSecretAdapter {
@@ -567,6 +796,9 @@ pub struct Services {
     pub sync: Arc<SyncServiceImpl>,
     /// 路径。
     pub paths: AppPaths,
+    /// W5-B1：后台历史写线程通道（FIFO）；`history_writer_ready=false` 时走同步写入回退。
+    history_tx: std::sync::mpsc::Sender<HistoryWriteJob>,
+    history_writer_ready: bool,
 }
 
 impl Services {
@@ -610,6 +842,8 @@ impl Services {
         );
         // W2-C1/C2：fs 发出 active 事件、sync 消费；fs_refresh 复用 sync 任务（进度走 sync://progress）。
         let locator: Arc<dyn KbLocator> = Arc::new(OpenKbLocator { kb: kb.clone() });
+        let (history_tx, history_rx) = std::sync::mpsc::channel::<HistoryWriteJob>();
+        let history_writer_ready = spawn_history_writer(history_rx);
         let sync_service = Arc::new(SyncServiceImpl::new(
             locator.clone(),
             repo,
@@ -636,7 +870,55 @@ impl Services {
             fs: fs_service,
             sync: sync_service,
             paths,
+            history_tx,
+            history_writer_ready,
         })
+    }
+
+    /// 启动预热（W5-B1）：提前运行一次文本/图片查询嵌入（加载模型并预热 ONNX 会话）并
+    /// 拉起 Qdrant，避免第一次检索承担冷启动成本；不阻塞窗口创建，失败只记录日志。
+    pub async fn prewarm(&self) {
+        use std::time::Instant;
+        let started = Instant::now();
+        let text_started = Instant::now();
+        let text_ok = match self.embedder.embed_query("perknow warmup").await {
+            Ok(_) => true,
+            Err(error) => {
+                eprintln!(
+                    "[perf] prewarm text embedding failed: {}",
+                    error.code.as_str()
+                );
+                false
+            }
+        };
+        let text_ms = text_started.elapsed().as_secs_f64() * 1000.0;
+        let image_ms = if self.embedder.supports_images() {
+            let image_started = Instant::now();
+            if let Err(error) = self.embedder.embed_image_query("perknow warmup").await {
+                eprintln!(
+                    "[perf] prewarm image embedding failed: {}",
+                    error.code.as_str()
+                );
+            }
+            image_started.elapsed().as_secs_f64() * 1000.0
+        } else {
+            0.0
+        };
+        let qdrant_started = Instant::now();
+        let index = self.index.clone();
+        let qdrant_ok = tokio::task::spawn_blocking(move || index.ensure_qdrant())
+            .await
+            .ok()
+            .and_then(|result| result.ok())
+            .map(|port| port.is_some())
+            .unwrap_or(false);
+        let qdrant_ms = qdrant_started.elapsed().as_secs_f64() * 1000.0;
+        eprintln!(
+            "[perf] prewarm text={text_ms:.1}ms text_ok={text_ok} image={image_ms:.1}ms qdrant={qdrant_ms:.1}ms qdrant_ok={qdrant_ok} total={:.1}ms model={} image_model={}",
+            started.elapsed().as_secs_f64() * 1000.0,
+            self.embedder.model_id(),
+            self.embedder.image_model_id()
+        );
     }
 
     /// 当前生效的知识库根目录（默认值；设置里改过时以设置为准由设置服务负责）。

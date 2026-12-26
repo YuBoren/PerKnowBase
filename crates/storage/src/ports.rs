@@ -67,10 +67,25 @@ pub trait MetadataRepo: Send + Sync {
     ) -> AppResult<()>;
     /// 按 `chunk_id` 读取块。
     fn chunk_get(&self, kb_id: &str, chunk_id: &str) -> AppResult<Option<DocumentChunk>>;
+    /// 批量按 `chunk_id` 读取块（W5-B1：一次查询替代逐条点查，降低并发检索的 SQLite 锁竞争）。
+    /// 返回顺序不保证；不存在的 id 直接跳过。
+    fn chunk_get_many(&self, kb_id: &str, chunk_ids: &[String]) -> AppResult<Vec<DocumentChunk>> {
+        let mut chunks = Vec::with_capacity(chunk_ids.len());
+        for chunk_id in chunk_ids {
+            if let Some(chunk) = self.chunk_get(kb_id, chunk_id)? {
+                chunks.push(chunk);
+            }
+        }
+        Ok(chunks)
+    }
     /// 文件全部块 id，按 `seq` 升序。
     fn chunk_ids_by_file(&self, kb_id: &str, file_id: &str) -> AppResult<Vec<String>>;
     /// 文件改名后同步独立的图片块：更新内容、哈希与 `source_location.file`（W4 验收修复）。
     fn chunk_update_image_path(&self, kb_id: &str, chunk_id: &str, new_rel: &str) -> AppResult<()>;
+    /// 库内是否存在图片块（W5-B1：无图片块时检索跳过 CLIP 文本塔查询；默认保守返回 true）。
+    fn has_image_chunks(&self, _kb_id: &str) -> AppResult<bool> {
+        Ok(true)
+    }
     /// 插入同步任务（W2）。
     fn sync_task_create(&self, task: &SyncTask) -> AppResult<()>;
     /// 更新同步任务（W2）。

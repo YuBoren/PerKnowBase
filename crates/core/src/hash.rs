@@ -30,6 +30,36 @@ pub fn sha256_file(path: &Path) -> std::io::Result<String> {
     Ok(hex_lower(&hasher.finalize()))
 }
 
+/// 流式 SHA-256 上下文（W5-B1：下载 Qdrant 快照时边写盘边算哈希，避免再次读整份快照）。
+pub struct Sha256Context {
+    hasher: Sha256,
+}
+
+impl Sha256Context {
+    /// 新建空上下文。
+    pub fn new() -> Self {
+        Self {
+            hasher: Sha256::new(),
+        }
+    }
+
+    /// 喂入一段字节。
+    pub fn update(&mut self, bytes: &[u8]) {
+        self.hasher.update(bytes);
+    }
+
+    /// 结束并返回小写 hex（64 字符）。
+    pub fn finish(self) -> String {
+        hex_lower(&self.hasher.finalize())
+    }
+}
+
+impl Default for Sha256Context {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// 块内容归一化：CRLF→LF，再去首尾空白（含 `\n`）。
 pub fn normalize_content(text: &str) -> String {
     text.replace("\r\n", "\n").trim().to_owned()

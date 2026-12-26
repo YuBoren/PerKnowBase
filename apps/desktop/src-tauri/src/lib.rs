@@ -169,6 +169,12 @@ pub fn run() {
             };
             let services = services::Services::new(sink, app_data.clone())?;
             app.manage(services);
+            // W5-B1：后台预热模型与 Qdrant（不阻塞窗口创建）；结果写 `[perf] prewarm` 日志。
+            let prewarm_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let services = prewarm_handle.state::<services::Services>();
+                services.prewarm().await;
+            });
             let window_config = app
                 .config()
                 .app

@@ -70,6 +70,7 @@
 
 | 编号 | 标题 | 状态 | 影响 | 契约版本 |
 |---|---|---|---|---|
+| DEC-20261226-63 | W5-B1/B2 质量收敛：检索热路径/并发/冷启动预热、快照与导出导入性能验证（流式哈希、临时目录清理） | Proposed | B、A、C、D | 0.1.7（无 wire/表变化） |
 | DEC-20261226-62 | W5-A3 可选文本/图片嵌入模型：装配层 profile（`PKE_EMBED_MODEL_ID`/`PKE_EMBED_DIM`/`PKE_IMAGE_MODEL_ID`）+ 维度校验 + 设置默认值同步 | Accepted | A、B、C、D | — |
 | DEC-20261226-61 | W5-A1 Windows 便携包与资源分发：随包 ORT/Qdrant/模型 + `--self-check` + 打包脚本 | Accepted | A、C、B、D | — |
 | DEC-20261226-60 | W5-C 同步质量收敛：任务取消/恢复与幂等补测；大文件解析性能与失败隔离（CSV 上限/PDF 单页 PARTIAL） | Accepted | C、A、B、D | 0.1.7 |
@@ -136,6 +137,46 @@
 | DEC-20261026-03 | Python 解析走 sidecar JSON-RPC，PyO3 备选 | Accepted | C、A | 0.1.0 |
 | DEC-20261026-02 | Tauri 单进程 + sidecar，无常驻 HTTP 服务 | Accepted | 全员 | 0.1.0 |
 | DEC-20261026-01 | 事实源层级与契约冻结顺序 | Accepted | 全员 | 0.1.0 |
+
+---
+
+### DEC-20261226-63 W5-B1/B2 质量收敛：检索热路径/并发/冷启动预热 + 快照与导出导入性能验证
+
+- 日期：2026-12-26　决策者：B　状态：Proposed　契约版本：0.1.7（无 wire 字段/命令/表变化）
+- 影响：B（pipeline/index/search/storage/core/desktop 装配）、A（storage 端口/`history_trim`/`set_synchronous_normal`、core `Sha256Context`、kb 导出导入临时目录清理）、C（pipeline 查询合批/缓存、rebuild 抽取图路径）、D（检索响应/历史异步落库时机、性能口径）　通知：@A @C @D　确认：待 A/C/D 复核　关联：W5-B1/W5-B2、P-01/P-04、DEC-20261221-52/53、DEC-20261226-59
+
+**决策**：
+① **W5-B1 检索热路径**：
+- 极简命令 `search_minimal` 改走 `build_minimal_search_service`（不解析 LLM/密钥；总结/测试模式仍走 `build_search_service`）。
+- 进程内 collection 校验缓存：`IndexStore` 记录已校验 `(kb_id, VectorCfg)`；`ensure_index_matches_model` 命中 `collection_verified` 时直接返回（不再查 kb_meta / 打 Qdrant HTTP）；`recreate_collection`/`restore` 先失效缓存。首次检索仍核对 `kb_meta.vector_model/vector_dim` 与 collection（含 `image` 命名向量）。
+- 无图片块跳过 CLIP 文本塔：`MetadataRepo::has_image_chunks(kb_id)`（端口默认 `true` 兼容测试替身；`SqliteKbRepo` 走 `idx_chunk_kb_type` 索引）。
+- 候选块批量读：`MetadataRepo::chunk_get_many(kb_id, ids)`（默认逐条；`SqliteKbRepo` 单 SQL `IN`，每批 ≤400）；`build_result` 一次取回候选块再组装命中。
+- 历史裁剪快速路径：`history_trim` 先聚合 count/bytes，未超限直接返回（原先每次写历史都按行做相关子查询）；超限仍走原精确删除逻辑。
+- 桌面端历史后台写入：`Services` 启动时起单线程 `pke-history-writer`（std mpsc FIFO）；`SearchHistoryRecorder` 投递 `(kb_id, db_path, record, limit)` 立即返回 Ok；写线程用 `SqliteKbRepo::open_existing` 独立连接并 `set_synchronous_normal()` 写入（WAL 下读写互不阻塞、提交不 fsync；失败只记日志），连接用完即关（不占删除句柄）；线程不可用退回同步写入。`SearchService` 层与集成测试/E2E 直连 `HistoryService` 的写入语义不变。
+- 查询嵌入缓存 + 动态合批：`OnnxEmbedder` 增文本/图片各 64 槽查询向量缓存；并发查询经后台线程 `1ms` 窗口合并为一次 ONNX 推理（`Session::run` 需 `&mut` 串行），批量/缓存结果与单条推理一致（`query_batch` 测试）。`retrieve` 先 await 向量通道（让并发查询尽快合批）再做 BM25。
+- 冷启动预热与指标：`Services::prewarm()` 在窗口创建后由后台任务执行（文本/图片查询各一次 + 拉起 Qdrant），输出 `[perf] prewarm text=.. image=.. qdrant=.. total=..`；`PKE_PERF_LOG=1` 时每次装配打印 `[perf] search_prepare ensure=.. total=..`；`rebuild_vectors` 已有 `[rebuild]` 日志；`SearchResult.elapsed_ms` 保持由 retrieve 计时。
+- 重建路径修复：`rebuild_vectors` 对文档抽取图（`assets/...`）按 `<kb_root>/cache/<file_id>/<parser-hash>/<content_hash>/assets/...` 解析（原先只拼 `files/`，旧库/维度变更重建会 `EMBED_FAILED`）；新增单测。`IndexStore::recreate_collection` 维度变化重建 + 缓存失效补集成测试 `crates/index/tests/w5_collection_cache_it.rs`。
+② **W5-B2 快照与导出导入性能**（实测 release，30 篇/120 块合成库，详见 `bench/README.md`）：
+- 现状：Qdrant collection 快照 `qdrant.snapshot` ≈ **856.38 MiB**（`content` 768 + `image` 512 两个 on_disk 命名向量各约 428 MiB 页文件；小库同样大小，绝大多数为零页）；Tantivy ≈ 0.14 MiB；快照总耗时 ≈ 6.7s。导出 zip ≈ **1.80 MiB**、打包 ≈ 3.9s、`.export-tmp` 临时峰值 ≈ 858 MiB（Qdrant 服务端另短暂 ≈ 856 MiB）；导入解包 ≈ 2.4s + `IndexService::restore` ≈ 9.5s ≈ 12s。
+- 优化：`download_collection_snapshot` 边写盘边算 SHA-256（`perknow_core::Sha256Context`），省一次 856MB 读取/哈希；导出后清空 `.export-tmp`、导入后清理空 `.import-tmp/<id>.tmp` 与 `.import-tmp` 父目录。快照目录布局与文件名保持契约 §6（`tantivy/` + `qdrant.snapshot`）不变。
+③ **基准与指标**：新增 `bench/README.md`、`bench/run-perf.ps1` 与 `apps/desktop/src-tauri/tests/perf_it.rs`（`PKE_PERF=1` 开启；真实模型/Qdrant/解析器，缺一失败；覆盖 P-01 延迟、P-04 并发、嵌入/冷启动、B2 快照/导出/导入，末尾输出 `[perf-json]` 汇总）。
+④ **依赖**：根 `Cargo.toml` 给 workspace `tokio` 增加 `rt-multi-thread` 特性（多线程基准/并发测试用；无新增 crate、无新许可见 `LICENSES`）。
+
+**已知限制（明确未满足项）**：
+- 🔴 **P-04「5 标签并发 ≤ 单标签 1.5×」未稳定达标**：同一查询（缓存命中）p50 与单标签同量级（≈0.8–1.1×）；**不同查询**时单进程 ONNX `Session` 必须串行推理（已加动态合批 + 缓存），p50 约 2–3×（绝对 p50 ≈ 32–40ms、p95 受宿主后台负载影响约 100ms 级，远低于 P-01 500ms 预算）。硬达 1.5× 需会话池（每会话约 +150MB 内存，牵动 P-05）或把推理/调度进一步并行化，留 W6 决策。
+- Qdrant 小库快照固定 ≈ 856 MiB（两命名向量 on_disk 页文件）：zip 后仅 ≈1.8 MiB，但导出临时磁盘峰值 ≈858 MiB（+服务端 ≈856 MiB）。根治需改 `qdrant.snapshot` 压缩/流式格式（契约 §6 与 A 的 `archive.rs` 联动），W6 评估。
+
+**影响**：
+- [x] `crates/pipeline/src/onnx.rs`（QueryCache/QueryBatcher）、`tests/query_batch.rs`
+- [x] `crates/index/src/{service.rs,qdrant.rs}`（collection 校验缓存、流式 SHA-256）、`tests/w5_collection_cache_it.rs`
+- [x] `crates/search/src/{service.rs,rebuild.rs}`（无图跳 CLIP、`chunk_get_many`、先向量后 BM25、抽取图缓存路径 + 单测）
+- [x] `crates/storage/src/{ports.rs,kb_repo.rs}`（`chunk_get_many`/`has_image_chunks`、`history_trim` 快速路径、`set_synchronous_normal`）
+- [x] `crates/core/src/{hash.rs,lib.rs}`（`Sha256Context`）、`crates/kb/src/{archive.rs,service.rs}`（临时目录清理）
+- [x] `apps/desktop/src-tauri/src/{services.rs,commands/search.rs,lib.rs}`（minimal 装配、prewarm、后台历史写线程）、`tests/{perf_it.rs,e2e_local_it.rs}`
+- [x] `bench/{README.md,run-perf.ps1}`、`Cargo.toml`（tokio `rt-multi-thread`）
+- [ ] A/C/D 复核：A 确认 storage/kb 小改与 tokio 特性；C 确认 pipeline 合批/缓存；D 明确 `e2e/multi-tab-perf` 的 P-04 口径
+
+**回滚**：去掉 QueryCache/QueryBatcher、`prewarm` 调用、后台历史线程（回同步写）与各缓存即回 W4 行为；快照格式未变，无需数据迁移。
 
 ---
 

@@ -969,6 +969,8 @@ impl KnowledgeBaseService for KbServiceImpl {
             if let Some(dir) = snapshot_dir.as_ref() {
                 let _ = std::fs::remove_dir_all(dir);
             }
+            // W5-B1：`.export-tmp` 父目录在空时一并清理（不残留空目录）。
+            let _ = std::fs::remove_dir(storage_root.join(".export-tmp"));
             let _ = app.registry_set_status(&worker_handle.kb_id, previous_status);
             match outcome {
                 Ok(outcome) => {

@@ -1,6 +1,6 @@
 # perknow-pipeline（L2）
 
-> owner：C　|　状态：W4 已实现（sidecar 解析客户端 + 确定性分块 + 文本语义 ONNX + 多语种 CLIP 图片塔 + 占位兼容）　|　契约：见下
+> owner：C　|　状态：W5 完成（sidecar 解析客户端 + 确定性分块 + 文本语义 ONNX + 多语种 CLIP 图片塔 + 查询缓存/合批 + 占位兼容）　|　契约：见下
 
 ## 职责
 
@@ -55,6 +55,7 @@ let query_vector = embedder.embed_query("苹果").await?;
   由 `scripts/fetch-embedding-model.ps1` 下载到本地目录（默认 `<app_data>/models/distiluse-base-multilingual-cased-v2/`，
   或 `PKE_EMBED_MODEL_DIR`）；推理接口 `input_ids` + `attention_mask` → `last_hidden_state` →
   attention-mask 加权 mean pooling → L2 归一化（每批 8 条，最长 512 token）。
+- **W5-B1 查询缓存与动态合批**：`OnnxEmbedder` 对文本/图片查询文本各维护 64 槽 LRU 缓存（同实例重复查询直接返回同一向量）；并发 `embed_query`/`embed_image_query` 请求由后台线程在 1ms 窗口内合并成一次 ONNX 推理（`Session` 需 `&mut` 串行），结果与单条推理同向（`tests/query_batch.rs`）。文档批量嵌入仍走 `embed_chunks` 的 8 条/批。
 - **W1 占位模型（兼容/测试）**：`OnnxEmbedder::interim()` 加载 `models/text-projection-64-768.onnx`
   （64 维词法特征 → 768 维投影；**不是语义模型**，生产装配不再使用）。
 - **构建期不下载**：`ort` 采用 `load-dynamic`（DEC-20261211-34）；运行库由 W5 安装包分发并设置环境变量。
@@ -83,7 +84,7 @@ let query_vector = embedder.embed_query("苹果").await?;
 | `src/sidecar.rs` | 进程启动、单飞请求、取消、超时、崩溃重启、stderr 转发（§6） |
 | `src/chunker.rs` | 确定性分块（段落→换行→硬切，代码块按行）、`source_location`、heading_path |
 | `src/embedding.rs` | `HashingEmbedder`、`EmbeddedChunk`、词法特征/归一化/记录构造（ONNX 复用） |
-| `src/onnx.rs` | `OnnxEmbedder`：文本语义模型（WordPiece + mean pooling）+ 多语种 CLIP 图片塔（视觉塔预处理/推理 + 文本塔）、占位模型、运行库探测、`ort` 会话、`spawn_blocking` 批量推理、错误映射 |
+| `src/onnx.rs` | `OnnxEmbedder`：文本语义模型（WordPiece + mean pooling）+ 多语种 CLIP 图片塔（视觉塔预处理/推理 + 文本塔）、查询 LRU 缓存与 1ms 动态合批、占位模型、运行库探测、`ort` 会话、`spawn_blocking` 批量推理、错误映射 |
 | `src/wordpiece.rs` | `BertWordPiece`：BERT normalizer + 预分词 + WordPiece（512 截断、特殊 token 校验） |
 | `models/` | W1 占位模型 `text-projection-64-768.onnx` + 生成脚本（固定种子、可重建，见 `models/README.md`）；W3 语义模型不入库，由 `scripts/fetch-embedding-model.ps1` 获取 |
 | `src/kinds.rs` | `FileKind` ↔ wire 取值 / 扩展名映射 |
@@ -104,6 +105,8 @@ cargo test -p perknow-pipeline --test onnx_interim
 cargo test -p perknow-pipeline --test semantic_embed -- --nocapture
 # 集成：真实图片塔 + 以文搜图（需要 ORT_DYLIB_PATH + PKE_EMBED_MODEL_DIR + PKE_IMAGE_MODEL_DIR；否则 skip）
 cargo test -p perknow-pipeline --test image_embed -- --nocapture
+# 集成：查询缓存/动态合批一致性（真实模型；缺环境 skip）
+cargo test -p perknow-pipeline --test query_batch -- --nocapture
 ```
 
 - 集成测试依赖 `python`/`python3` 能 import `perknow_parsers`（测试自动设 `PYTHONPATH=python/parsers/src`）；

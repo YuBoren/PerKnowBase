@@ -325,10 +325,19 @@ pub fn import_kb(
             &extracted,
         )
     });
-    if outcome.is_err() {
-        let _ = fs::remove_dir_all(&tmp_root);
-    }
-    outcome
+    let result = match outcome {
+        Ok(imported) => {
+            // 临时目录里的 `kb/` 已 rename 为正式库目录，清掉空的 `.import-tmp/<id>.tmp` 与父目录。
+            let _ = fs::remove_dir(&tmp_root);
+            Ok(imported)
+        }
+        Err(error) => {
+            let _ = fs::remove_dir_all(&tmp_root);
+            Err(error)
+        }
+    };
+    let _ = fs::remove_dir(storage_root.join(".import-tmp"));
+    result
 }
 
 fn validate_manifest(manifest: &ExportManifest) -> AppResult<()> {
