@@ -83,7 +83,6 @@
 
 | 依赖 | 计划用途 | 引入者 | 许可（待确认） |
 |---|---|---|---|
-| qdrant-client | Qdrant 访问（唯一出口 `crates/index`） | B | 待确认 |
 | walkdir | 目录遍历（`crates/fs`） | C | 待确认 |
 | reqwest | LLM HTTP 客户端（`crates/llm`，0.12 rustls-tls，已确认，DEC-20261219-47） | B | MIT OR Apache-2.0 |
 | image | 图片解码（`crates/pipeline`） | B | 已引入（0.25，MIT OR Apache-2.0，见 §1，DEC-20261221-53） |
@@ -92,12 +91,17 @@
 
 | 组件 | 版本 | 许可 | 用途 |
 |---|---|---|---|
-| Qdrant | 随应用分发（版本由 B 定） | Apache-2.0 | 向量库进程 |
+| Qdrant | 1.20.4（Windows x64 `qdrant.exe`，90,550,784 B；W5-A1 便携包 `resources/qdrant/bin/`，首次启动复制到 `<app_data>/qdrant/bin/`） | Apache-2.0 | 向量库进程（手写 HTTP REST 通道；不引入 qdrant-client） |
 | MinerU | 随 sidecar 分发（版本由 C 定） | AGPL-3.0 | PDF/Office 解析（独立进程、只经 JSON-RPC 调用） |
-| ONNX Runtime（onnxruntime 动态库） | ≥1.17（由 ort 运行期加载；W5 打包） | MIT | 文本/图片嵌入推理（`crates/pipeline`，DEC-20261211-34/48/53） |
+| ONNX Runtime（onnxruntime 动态库） | 1.17.3（Windows x64 `onnxruntime.dll`，10,953,136 B；与 `ort` 的 `api-17` 对齐；W5-A1 便携包放在 exe 同目录，运行时写 `ORT_DYLIB_PATH`） | MIT | 文本/图片嵌入推理（`crates/pipeline`，DEC-20261211-34/48/53；DEC-20261226-61） |
 | ONNX 嵌入模型（W1 占位） | `hash-project-64-768-v1`（自产，见 `crates/pipeline/models/generate_text_projection.py`） | 本项目许可 | 仅用于跑通 ONNX 通路/兼容测试，生产装配已停用（DEC-20261219-48） |
 | ONNX 嵌入模型（W3 语义，默认） | `distiluse-base-multilingual-cased-v2-int8`：`Xenova/distiluse-base-multilingual-cased-v2` 的 int8 量化导出（源模型 `sentence-transformers/distiluse-base-multilingual-cased-v2`，Apache-2.0）；`model_quantized.onnx`（135,317,281 B，SHA-256 `1724c10b…72bf`）+ `vocab.txt`（995,526 B，SHA-256 `fe0fda7c…310c`） | Apache-2.0 | 多语种文本语义嵌入（768 维，`crates/pipeline`，DEC-20261219-48）；**不入库**，由 `scripts/fetch-embedding-model.ps1` 下载校验 |
 | ONNX 图片模型（W4 以文搜图，默认） | `multilingual-clip-vit-b32-int8`（512 维共享空间）：文本塔 `sentence-transformers/clip-ViT-B-32-multilingual-v1`（Apache-2.0；ONNX 导出 `canavar/clip-ViT-B-32-multilingual-v1-ONNX`，`text_model.onnx` 540,650,752 B，SHA-256 `7f3129e7…bbeb` + `vocab.txt` 995,526 B，SHA-256 `fe0fda7c…310c`）；视觉塔 OpenAI CLIP ViT-B/32（MIT；`Xenova/clip-vit-base-patch32` 的 `vision_model_quantized.onnx` 89,117,001 B，SHA-256 `583fd111…9299`） | Apache-2.0（文本塔）+ MIT（视觉塔 CLIP 权重） | 图片向量化与中文/多语种以文搜图（`crates/pipeline`，DEC-20261221-53）；**不入库**，由 `scripts/fetch-embedding-model.ps1` 下载校验到 `<app_data>/models/multilingual-clip-vit-b32/` |
 
 > MinerU 为 AGPL：以**独立进程 + 进程间协议**方式使用，不链接进 Rust 二进制；如未来改为链接，
 > 必须重开 DEC 评估对本项目许可（MIT OR Apache-2.0）的影响。
+>
+> **W5-A1 便携包随包组件复核（2026-12-26）**：`PerKnowBase.exe`（本项目 MIT OR Apache-2.0）+ `onnxruntime.dll` 1.17.3（MIT）+ `resources/qdrant/bin/qdrant.exe` 1.20.4（Apache-2.0）+ `resources/models/**`（文本塔/视觉塔许可与上表一致）。
+> 这些二进制与模型**不入库**，由 `scripts/package-windows.ps1` 从本机缓存（`.tmp/ort-win`、`.tmp/qdrant-dist`、`.tmp/appdata/models`）或环境变量指定的路径暂存；包内 `resources/manifest.json` 记录每个文件的 size + SHA-256。
+> Python sidecar（pypdf/python-docx/openpyxl/lxml 等，§1b）与 MinerU 不在便携包内：W4 支持格式走 native 解析（`crates/pipeline`），不链接 MinerU。
+> 许可复核结论：§1 Rust、§1b Python、§2 前端、§4 运行时表均无缺失条目；`qdrant-client` 从未引入（已从计划表删除）。

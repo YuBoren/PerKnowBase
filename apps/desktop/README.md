@@ -62,3 +62,14 @@ cargo run -p perknow-desktop # 只跑 Rust 侧（需要 apps/ui 的 devUrl 或 d
 - 启动时在 `setup` 里：解析 `<app_data>` → 建 `kbs/logs/tmp` 目录 → 打开 `app.sqlite3`（跑迁移）→ 装配设置/知识库服务。
 - 事件：`kb://changed`（打开、建库完成）、`kb://op-done`（建库/删除的成功与失败）。
 - 未接：`history_*`、`llm_probe`（owner B）；其余 W1–W4 的 A 命令已注册（`settings_set_llm_secret`、`kb_merge`、`kb_rebuild` 均已从 Pending 变 Implemented）。
+
+## 7. 打包与随包资源（W5-A1）
+
+- 便携包：`powershell -ExecutionPolicy Bypass -File scripts/package-windows.ps1 [-Smoke] [-NoModels]` → `dist/PerKnowBase-<ver>-win-x64.zip`。
+  布局：`PerKnowBase.exe` + `onnxruntime.dll`（exe 同目录）+ `resources/qdrant/bin/qdrant.exe` + `resources/models/<name>/**` + `resources/manifest.json`（size+sha256）+ `self-check.cmd` + `README.txt`。
+- 应用侧解析顺序（`src/services.rs`）：
+  - 模型目录：`PKE_EMBED_MODEL_DIR`/`PKE_IMAGE_MODEL_DIR` → `<app_data>/models/<name>` → 随包 `resources/models/<name>`；
+  - ORT：`PERKNOW_ORT_DYLIB`/`ORT_DYLIB_PATH` → exe 同目录 `onnxruntime.dll` → `resources/onnxruntime.dll`（`ensure_bundled_ort` 写入 `ORT_DYLIB_PATH`）；
+  - Qdrant：首次启动 `seed_qdrant` 把随包 `resources/qdrant/bin/qdrant.exe` 复制到 `<app_data>/qdrant/bin/`（`IndexStore::with_qdrant_if_installed` 的固定探测位置）。
+- 自检：`PerKnowBase.exe --self-check [--self-check-out <file>]`（不启动窗口；真正加载 ORT+文本/图片模型并写 JSON 报告；退出码 0 通过 / 2 不可用）。
+- 资源与模型不入库；详见 `scripts/README.md` 的打包小节与 DEC-20261226-61。

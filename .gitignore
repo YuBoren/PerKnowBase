@@ -8,6 +8,7 @@ apps/ui/dist/
 *.tsbuildinfo
 # 本地构建/运行产物
 .tmp/
+dist/
 *.snapshot
 *.log
 apps/desktop/src-tauri/gen/

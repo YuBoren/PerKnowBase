@@ -14,6 +14,7 @@
 | `check-migrations.ps1` | A | 迁移版本连续单调、空库顺序执行、表/索引建成、`SCHEMA_VERSION` 一致 | PowerShell + `python`（sqlite3） |
 | `check-migrations.py` | A | 被上一个脚本调用：在临时库上执行两条链 | `python` |
 | `check-licenses.ps1` | A | 声明的第三方依赖都已登记 `LICENSES/THIRD-PARTY.md` | PowerShell |
+| `package-windows.ps1` | A | W5-A1：构建 release 并把 exe + `onnxruntime.dll` + `qdrant.exe` + 模型（可 `-NoModels`）打成 `dist/PerKnowBase-<ver>-win-x64.zip`；`-Smoke` 解压后用全新 `app_data` 跑 `--self-check` | PowerShell + `cargo`/`pnpm`（`-SkipBuild` 可跳过）；资源来自本机缓存或环境变量 |
 | `gen-types.ps1`（+ `gen-types.mjs`） | D | 生成 `apps/ui/src/lib/tauri-api`：ts-rs 导出 DTO 类型，`gen-types.mjs` 从契约 §4/§5 生成命令 client/事件映射/版本常量（产物禁止手改） | `cargo`（`perknow-contracts` 的 `ts` 特性）+ `node` |
 
 ## 2. 本地怎么跑
@@ -46,3 +47,18 @@ pwsh -NoProfile -File scripts/check-licenses.ps1
 2. 停止检查某项 → 必须写 `DEC` 并在 `decisions.md` 记录原因与恢复条件。
 3. 脚本里不要硬编码绝对路径（BAN-19）；路径一律从 `$PSScriptRoot` 推导。
 4. 修改 `.ps1` 后保持 **UTF-8 BOM**，否则 Windows PowerShell 5.1 会把中文读错。
+
+## 打包（W5-A1）
+
+```powershell
+# 完整便携包（含模型）+ 冒烟（解压→全新 app_data→--self-check→检查 exit 0/ok=true）
+powershell -ExecutionPolicy Bypass -File scripts\package-windows.ps1 -Smoke
+
+# 瘦包（不含模型；首次运行前把模型放到 <app_data>\models 或首次联网运行 fetch-embedding-model.ps1）
+powershell -ExecutionPolicy Bypass -File scripts\package-windows.ps1 -NoModels
+```
+
+- 产物：`dist/PerKnowBase-<version>-win-x64.zip`（约 730MB 含模型 / 约 130MB 瘦包）。
+- 布局：`PerKnowBase.exe`、`onnxruntime.dll`、`resources/qdrant/bin/qdrant.exe`、`resources/models/<name>/…`、`resources/manifest.json`（size+sha256）、`README.txt`、`self-check.cmd`。
+- 资源探测顺序：环境变量（`PERKNOW_ORT_DYLIB`/`ORT_DYLIB_PATH`、`PKE_QDRANT_BIN`、`PKE_EMBED_MODEL_DIR`/`PKE_IMAGE_MODEL_DIR`）→ 仓库 `.tmp` 缓存（`.tmp/ort-win/**/onnxruntime.dll`、`.tmp/qdrant-dist/qdrant.exe`、`.tmp/appdata/models/...`）。
+- 应用侧解析（`apps/desktop/src-tauri/src/services.rs`）：模型优先 `<app_data>/models/<name>`，缺失时用随包 `resources/models/<name>`；`onnxruntime.dll` 在 exe 同目录或 `resources/` 时自动写 `ORT_DYLIB_PATH`；`qdrant.exe` 首次启动复制到 `<app_data>/qdrant/bin/`（之后 `IndexStore::with_qdrant_if_installed` 探测到即启用向量通道）。详见 DEC-20261226-61。

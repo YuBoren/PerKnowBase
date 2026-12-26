@@ -70,7 +70,9 @@
 
 | 编号 | 标题 | 状态 | 影响 | 契约版本 |
 |---|---|---|---|---|
-| DEC-20261226-60 | W5-C 同步质量收敛：任务取消/恢复与幂等补测；大文件解析性能与失败隔离（CSV 上限/PDF 单页 PARTIAL） | Proposed | C、A、B、D | 0.1.7 |
+| DEC-20261226-62 | W5-A3 可选文本/图片嵌入模型：装配层 profile（`PKE_EMBED_MODEL_ID`/`PKE_EMBED_DIM`/`PKE_IMAGE_MODEL_ID`）+ 维度校验 + 设置默认值同步 | Accepted | A、B、C、D | — |
+| DEC-20261226-61 | W5-A1 Windows 便携包与资源分发：随包 ORT/Qdrant/模型 + `--self-check` + 打包脚本 | Accepted | A、C、B、D | — |
+| DEC-20261226-60 | W5-C 同步质量收敛：任务取消/恢复与幂等补测；大文件解析性能与失败隔离（CSV 上限/PDF 单页 PARTIAL） | Accepted | C、A、B、D | 0.1.7 |
 | DEC-20261226-59 | W4 验收续修：历史保存总结/测试完整快照（0.1.7/schema 3）、预览统一、active_sync 固定、旧 DOCX 重解析 | Accepted | A、B、C、D | 0.1.7（schema 2→3） |
 | DEC-20261225-58 | W4 验收修复：历史页内快照复现、`active_sync` 仅控应用内主动事件、设置项/检索默认值生效、类型筛选、图片改名定位与 DOCX 页级定位 | Accepted | A、B、C、D | 0.1.6（行为/文档澄清，无 wire 字段变化） |
 | DEC-20261221-57 | W4-C2 sidecar round-trip 长路径失败根因（Windows MAX_PATH 缓存临时文件名）与 `\\?\` 修复 | Accepted | C、A、B | 0.1.6 |
@@ -137,10 +139,55 @@
 
 ---
 
+### DEC-20261226-62 W5-A3 可选文本/图片嵌入模型：装配层 profile（`PKE_EMBED_MODEL_ID`/`PKE_EMBED_DIM`/`PKE_IMAGE_MODEL_ID`）+ 维度校验 + 设置默认值同步
+
+- 日期：2026-12-26　决策者：A　状态：Accepted　契约版本：—（环境变量/装配层，无契约字段变更）
+- 影响：A（`apps/desktop/src-tauri/src/services.rs`、`crates/settings/src/defaults.rs`）、B（`search::ensure_vectors` 的模型/维度不一致自动重建判定）、C（`OnnxEmbedder` 加载约定）　通知：@B @C @D　确认：W5-A3 已列入看板；48h 内无异议视为同意　关联：W5-A3、DEC-20261219-48、DEC-20261221-53、DEC-20261226-61
+
+**决策**：
+- 模型文件仍由 `OnnxEmbedder` 加载（目录：`PKE_EMBED_MODEL_DIR`/`PKE_IMAGE_MODEL_DIR` → `<app_data>/models/<name>` → 随包 `resources/models/<name>`）；A 在装配层加 `ConfiguredEmbedder` 包装：`model_id`/`dim` 读 `PKE_EMBED_MODEL_ID`/`PKE_EMBED_DIM`（缺省 = 内层 distiluse 768），`image_model_id` 读 `PKE_IMAGE_MODEL_ID`（缺省 = 内层 CLIP id）。
+- **一致性保证**：`ConfiguredEmbedder` 对每次 `embed_chunks`/`embed_query` 校验向量长度 == 声明 `dim`（图片塔固定校验索引 `image` 命名向量维度 512），不一致 → `EMBED_FAILED`（不写坏索引）。`--self-check` 会跑一次真实 `embed_query("perknow self-check")` 并报告 `probe_dim`。
+- `default_kb_settings` 的 `embedding.model_id`/`dim` 同样读上述环境变量（缺省不变）：新库 `settings_snapshot`/`kb_meta.vector_model/vector_dim` 与活动嵌入器一致。已有库若 `vector_model`/`vector_dim` 不一致，检索前 `search::ensure_vectors` 自动 `rebuild_vectors`（重建 Qdrant collection 为新维度并重写向量）。
+- 适用范围：文本模型可换任意与 `OnnxEmbedder` 输入/输出约定兼容的 ONNX（WordPiece `input_ids/attention_mask`）；图片模型可换同 512 维的 CLIP 视觉/文本塔（维度由索引布局固定）。**设置页仍只读展示当前默认模型**（D 的界面未提供 profile 选择器）；多模型切换目前经环境变量声明（W5-A1 分发目录/自检已支持）。
+
+**理由**：不修改 C 的 `OnnxEmbedder` 常量也能让“可选模型”的元数据、新库默认值与索引维度保持一致；把不匹配挡在写入前（而不是产生混合维度向量）。
+
+**影响**：
+- [x] A：`ConfiguredEmbedder`（包装 `Embedder`：delegate + 维度校验 + 覆盖 id/dim）、`build_embedder` 包装、`--self-check` probe、`default_kb_settings` env 覆盖、`.gitignore` 增 `dist/`。
+- [x] 本地验证：`--self-check` 设 `PKE_EMBED_MODEL_ID=distiluse-alt-768 PKE_EMBED_DIM=768` → `ok=true`、`model_id=distiluse-alt-768`、`dim=768`、`probe_dim=768`；设 `PKE_EMBED_DIM=1024` → exit 2，`errors=["embedding probe failed: text query embedding dimension mismatch: configured 1024, model produced 768"]`。
+- [ ] 后续：设置页/CLI 的 profile 选择器与模型下载目录管理（W6）；不同维度图片塔需同时调整索引层 `image` 命名向量配置（B）。
+
+**回滚**：不设新环境变量时行为与 W4/W5-A1 完全相同；删除 `ConfiguredEmbedder` 包装与 `default_kb_settings` 的 env 读取即可回到固定模型常量。
+
+---
+
+### DEC-20261226-61 W5-A1 Windows 便携包与资源分发：随包 ORT/Qdrant/模型 + `--self-check` + 打包脚本
+
+- 日期：2026-12-26　决策者：A　状态：Accepted　契约版本：—（打包/分发，无契约变更）
+- 影响：A（`apps/desktop`、`scripts/`、`LICENSES`）、B（Qdrant 进程探测位置 `<app_data>/qdrant/bin`）、C（native 解析无需 MinerU）、D（无需前端改动）　通知：@B @C @D　确认：W5-A1 已列入看板；48h 内无异议视为同意　关联：W5-A1/W5-A2、`AGENTS.md` §11、DEC-20261213-38、DEC-20261221-52/53、`LICENSES/THIRD-PARTY.md` §4
+
+**决策**：
+- 交付形态：**Windows x64 便携包** `dist/PerKnowBase-<version>-win-x64.zip`（`scripts/package-windows.ps1` 生成；免安装、解压即用；NSIS/MSI 安装器留 W6/可选 `tauri-cli`）。
+- 包布局：`PerKnowBase.exe`（release，内嵌前端 dist）；`onnxruntime.dll` 1.17.3 放 **exe 同目录**（`ort` 的 `runtime_dylib` 本来就查 exe 目录；装配前 `ensure_bundled_ort` 也把它写成 `ORT_DYLIB_PATH`）；`resources/qdrant/bin/qdrant.exe` 1.20.4；`resources/models/{distiluse-base-multilingual-cased-v2,multilingual-clip-vit-b32}/**`；`resources/manifest.json`（version/每个文件 size+sha256）；`self-check.cmd`；`README.txt`。`-NoModels` 可打瘦包（模型按需下载/放置，属受控下载路径）。
+- 应用侧解析（`services.rs`）：模型目录 `PKE_*_MODEL_DIR` → `<app_data>/models/<name>`（存在模型文件时）→ 随包 `resources/models/<name>`；`qdrant.exe` 首次启动由 `seed_qdrant` 复制到 `<app_data>/qdrant/bin/`（`IndexStore::with_qdrant_if_installed` 的固定探测位置，90MB 一次性）；ORT 优先用户环境变量，其次 exe 同目录/resources。
+- 自检模式：`PerKnowBase.exe --self-check [--self-check-out <file>]` 不启动 Tauri 窗口，检查随包资源可发现性并真正构建嵌入器（ORT+文本+图片模型），写 JSON 报告（`ok`/`embedder.model_id`/`dim`/`supports_images`/`probe_dim` 等），退出码 0/2。`package-windows.ps1 -Smoke` 解压 zip → 全新 app_data → 运行自检 → 断言 exit=0 且 `ok=true`。
+- 资源不入库：打包脚本从本机缓存（`.tmp/ort-win`、`.tmp/qdrant-dist`、`.tmp/appdata/models`）或环境变量指定路径取；许可复核见 `LICENSES/THIRD-PARTY.md` §4 的 W5-A1 注记（Qdrant 1.20.4 Apache-2.0、ORT 1.17.3 MIT、文本/图片模型许可与哈希沿用原条目）。
+
+**理由**：便携包 + 显式资源探测不依赖安装器权限/管理员，也不把 737MB 模型塞进仓库；`--self-check` 提供可自动化的“装完能用”证据（真实加载 ORT/模型而非只看文件存在）。
+
+**影响**：
+- [x] A：`apps/desktop/src-tauri/src/services.rs`（`bundled_resources_dir`/模型回退/`ensure_bundled_ort`/`seed_qdrant`/`self_check`）、`lib.rs`（`--self-check`）、`scripts/package-windows.ps1`、`scripts/README.md`、`LICENSES/THIRD-PARTY.md`。
+- [x] 本地冒烟：完整便携包（含模型）解压到临时目录，使用全新 `PERKNOW_APP_DATA` 跑 `--self-check`（不继承 ORT/模型环境变量）通过：`ok=true`、`embedder.model_id=distiluse-base-multilingual-cased-v2-int8`、`dim=768`、`supports_images=true`、`image_model_id=multilingual-clip-vit-b32-int8`、`qdrant_present=true`。
+- [ ] W6：可选的 Tauri NSIS/MSI 安装器（需 `tauri-cli`/NSIS 工具链与签名）；模型随安装包或首次下载的产品化文案。
+
+**回滚**：删除 `scripts/package-windows.ps1` 与 `--self-check` 入口即可回到“开发者自行 `cargo run` + `scripts/fetch-embedding-model.ps1`”；应用侧资源探测是向后兼容的增量（无随包资源时行为与 W4 相同）。
+
+---
+
 ### DEC-20261226-60 W5-C 同步质量收敛：任务取消/恢复与幂等补测；大文件解析性能与失败隔离（CSV 上限/PDF 单页 PARTIAL）
 
-- 日期：2026-12-26　决策者：C　状态：Proposed　契约版本：0.1.7（不改契约字段/命令/表；`kb_cancel_op` 行为扩展由 A 知悉）
-- 影响：C（`crates/sync`、`python/parsers`）、A（`apps/desktop/src-tauri/src/commands/kb.rs` 的 `kb_cancel_op` 转发）、B/D（取消终态语义与 status）　通知：@A @B @D　确认：C 已实现并测试，待 A 确认外壳小改　关联：W5-C1、W5-C2、NFR-01/F-06/P-03、DEC-20261221-51、DEC-20261221-56/57、interface-contracts §1.2/§3.0（取消）
+- 日期：2026-12-26　决策者：C　状态：Accepted　契约版本：0.1.7（不改契约字段/命令/表；`kb_cancel_op` 行为扩展由 A 确认）
+- 影响：C（`crates/sync`、`python/parsers`）、A（`apps/desktop/src-tauri/src/commands/kb.rs` 的 `kb_cancel_op` 转发）、B/D（取消终态语义与 status）　通知：@A @B @D　确认：C 已实现并测试；**A 2026-12-26 确认**：`apps/desktop/src-tauri/src/commands/kb.rs::kb_cancel_op` 已追加 `services.sync.cancel_task(&payload.op_id)`（未知 id 幂等），不改 DTO/契约/命令表；接受取消不写 `last_error`、节点回退 pending/pending 的语义　关联：W5-C1、W5-C2、NFR-01/F-06/P-03、DEC-20261221-51、DEC-20261221-56/57、interface-contracts §1.2/§3.0（取消）
 
 **决策**：
 ① **同步任务取消（W5-C1）**：`SyncServiceImpl` 新增固有方法 `cancel_task(task_id: &str) -> bool`（**不改 §3.6 trait 签名/命令表/DTO**）。每个任务（手动 trigger、事件批次 watch/active、周期 watch）在领取时登记独立 `CancelToken`（`Shared.cancels: Mutex<HashMap<task_id, CancelToken>>`，终态移除）。`apps/desktop/src-tauri/src/commands/kb.rs::kb_cancel_op` 在 `kb.cancel(op_id)?` 后追加 `services.sync.cancel_task(&op_id)`（未知/已完成返回 false，命令仍 Ok 幂等）。`fs_refresh` 的 `OperationHandle.op_id` 就是 `SyncTask.task_id`，既有“取消长任务”即可取消刷新/对账；`sync_trigger` 返回的 task_id 也可经 `kb_cancel_op` 取消。取消是协作式的安全点：parser.parse 传入该 token（`SidecarParser` 发 cancel/杀进程后返回 CANCELLED）；`execute_scope`/`apply_event`/`event_delete` 每个条目/事件前检查；`process_file` 在开始时、parse 后、chunk 后、embed 后、**开始改索引前**检查。一旦进入“index.delete(旧) → index.upsert(新) → chunk_replace_file → node indexed”，不再响应取消（避免半截索引/半截块）。取消期间尚未进入索引写：节点回退为 `parse_status=pending,index_status=pending,error=null`（`mark_cancelled`，不算失败），旧 chunks/旧索引点保持；取消发生在 index 替换后则该文件正常完成后再以任务取消停止。
@@ -156,7 +203,7 @@
 - [x] C：`crates/sync/src/{service.rs,worker.rs,lib.rs}`（cancels 注册/回调/检查点/requeue/mark_cancelled/mark_index_stale parse_status/取消不写 last_error）、`crates/sync/tests/sync_service.rs`（+5 集成：幂等重放、手动取消+恢复+终态帧、事件批次取消重入队、flaky index upsert/delete 重试→stale→恢复、大 CSV+图片真实 sidecar 性能/缓存 no-op；共 17 集成）
 - [x] C：`apps/desktop/src-tauri/src/commands/kb.rs`（`kb_cancel_op` 转发 `sync.cancel_task`；幂等）
 - [x] C：`python/parsers/src/perknow_parsers/native_formats.py`（CSV field_size_limit、PDF 单页 PARTIAL）、`tests/test_w5_quality.py`（新 9 条）、`tests/test_cache.py`（长路径 assets）；`crates/sync/README.md`、`python/parsers/README.md`
-- [ ] A：确认 `kb_cancel_op` 追加 `sync.cancel_task` 的接线（A 的文件，一行小改；不改 DTO/契约/命令表）与 DEC；知悉 `status.last_error` 对取消不写、`parse_status=parsed+stale` 修正（B/D 如依赖旧“取消报错/stale 仍 parsing”的现象请知悉）
+- [x] A：已确认并核对 `kb_cancel_op` 追加 `sync.cancel_task` 的接线与 DEC；知悉 `status.last_error` 对取消不写、`parse_status=parsed+stale` 修正
 - [ ] D：如需在 UI 提供“取消同步/刷新”，把 `sync_trigger`/fs_refresh 返回的任务 id（或 OperationHandle.op_id）传给现有 `kb_cancel_op` 即可（无需新命令/类型）；取消后状态栏按 `sync://progress phase=done` 结束
 
 **回滚**：去掉 `Shared.cancels`/`cancel_task`、取消参数与检查点（恢复旧签名）、恢复 `kb_cancel_op` 仅调用 `kb.cancel`、撤回 `mark_index_stale` 的 parse_status 与 `mark_cancelled`；Python 撤回 CSV 字段上限临时提高与 PDF 单页 PARTIAL（回到整份失败）。无 schema/契约字段/生成物依赖。

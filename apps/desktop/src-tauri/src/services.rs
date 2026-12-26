@@ -6,15 +6,19 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use perknow_contracts::{AppError, AppResult, ErrorCode, LlmCfg, LlmProvider, SyncScope, SyncTask};
+use perknow_contracts::{
+    AppError, AppResult, DocumentChunk, ErrorCode, ImageRef, LlmCfg, LlmProvider, SyncScope,
+    SyncTask,
+};
 use perknow_core::EventSink;
 use perknow_fs::{FsServiceImpl, KbHandle, KbLocator, RefreshScheduler};
 use perknow_index::{IndexService, IndexStore};
 use perknow_kb::KbServiceImpl;
 use perknow_llm::{provider_slug, LlmGateway, OpenAiCompatGateway};
 use perknow_pipeline::{
-    Chunker, DocumentParser, Embedder, OnnxEmbedder, ParserConfig, RecursiveChunker, SidecarConfig,
-    SidecarParser, IMAGE_MODEL_DIR_NAME, SEMANTIC_MODEL_DIR_NAME,
+    Chunker, DocumentParser, EmbeddedChunk, Embedder, OnnxEmbedder, ParserConfig, RecursiveChunker,
+    SidecarConfig, SidecarParser, IMAGE_MODEL_DIR_NAME, SEMANTIC_MODEL_DIR_NAME,
+    SEMANTIC_MODEL_FILE,
 };
 use perknow_search::SearchCancels;
 use perknow_settings::{SettingsService, SettingsServiceImpl};
@@ -78,20 +82,196 @@ fn sidecar_config(paths: &AppPaths) -> SidecarConfig {
     config
 }
 
-/// 语义嵌入模型目录：`PKE_EMBED_MODEL_DIR` 优先，否则 `<app_data>/models/<SEMANTIC_MODEL_DIR_NAME>`。
+/// 图片视觉塔的 ONNX 文件名（与 `scripts/fetch-embedding-model.ps1` / pipeline 约定一致）。
+const IMAGE_VISION_FILE: &str = "vision_model_quantized.onnx";
+
+/// 随包分发的资源根目录（W5-A1）：`PERKNOW_RESOURCES_DIR` → `<exe 同目录>/resources`。
+///
+/// 便携包布局：`PerKnowBase.exe` 旁放 `onnxruntime.dll`；`resources/qdrant/bin/qdrant.exe`；
+/// `resources/models/{distiluse-base-multilingual-cased-v2,multilingual-clip-vit-b32}/`。
+pub fn bundled_resources_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("PERKNOW_RESOURCES_DIR") {
+        if !dir.is_empty() {
+            let dir = PathBuf::from(dir);
+            if dir.is_dir() {
+                return Some(dir);
+            }
+        }
+    }
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?.join("resources");
+    dir.is_dir().then_some(dir)
+}
+
+/// 语义嵌入模型目录：`PKE_EMBED_MODEL_DIR` 优先；否则 `<app_data>/models/<name>`，
+/// 用户数据目录里没有时回退到随包 `resources/models/<name>`（W5-A1；只读使用，不复制）。
 fn embedding_model_dir(paths: &AppPaths) -> PathBuf {
-    match std::env::var_os("PKE_EMBED_MODEL_DIR") {
-        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
-        _ => paths.app_data.join("models").join(SEMANTIC_MODEL_DIR_NAME),
+    if let Some(dir) = std::env::var_os("PKE_EMBED_MODEL_DIR") {
+        if !dir.is_empty() {
+            return PathBuf::from(dir);
+        }
+    }
+    let in_app = paths.app_data.join("models").join(SEMANTIC_MODEL_DIR_NAME);
+    if in_app.join(SEMANTIC_MODEL_FILE).is_file() {
+        return in_app;
+    }
+    if let Some(resources) = bundled_resources_dir() {
+        let bundled = resources.join("models").join(SEMANTIC_MODEL_DIR_NAME);
+        if bundled.join(SEMANTIC_MODEL_FILE).is_file() {
+            return bundled;
+        }
+    }
+    in_app
+}
+
+/// 图片/跨语种检索模型目录：`PKE_IMAGE_MODEL_DIR` 优先；否则 `<app_data>/models/<name>`，
+/// 回退到随包 `resources/models/<name>`（W5-A1）。
+fn image_model_dir(paths: &AppPaths) -> PathBuf {
+    if let Some(dir) = std::env::var_os("PKE_IMAGE_MODEL_DIR") {
+        if !dir.is_empty() {
+            return PathBuf::from(dir);
+        }
+    }
+    let in_app = paths.app_data.join("models").join(IMAGE_MODEL_DIR_NAME);
+    if in_app.join(IMAGE_VISION_FILE).is_file() {
+        return in_app;
+    }
+    if let Some(resources) = bundled_resources_dir() {
+        let bundled = resources.join("models").join(IMAGE_MODEL_DIR_NAME);
+        if bundled.join(IMAGE_VISION_FILE).is_file() {
+            return bundled;
+        }
+    }
+    in_app
+}
+
+/// 若用户没有显式设置 ORT 环境变量：把随包的 `onnxruntime.dll`（exe 同目录或 `resources/`）
+/// 写成 `ORT_DYLIB_PATH`（W5-A1）。运行时库路径仍可由用户环境覆盖。
+fn ensure_bundled_ort() {
+    if std::env::var_os("PERKNOW_ORT_DYLIB").is_some()
+        || std::env::var_os("ORT_DYLIB_PATH").is_some()
+    {
+        return;
+    }
+    let name = if cfg!(windows) {
+        "onnxruntime.dll"
+    } else if cfg!(target_os = "macos") {
+        "libonnxruntime.dylib"
+    } else {
+        "libonnxruntime.so"
+    };
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            candidates.push(parent.join(name));
+            candidates.push(parent.join("resources").join(name));
+        }
+    }
+    if let Some(resources) = bundled_resources_dir() {
+        candidates.push(resources.join(name));
+    }
+    if let Some(path) = candidates.into_iter().find(|candidate| candidate.is_file()) {
+        std::env::set_var("ORT_DYLIB_PATH", path);
     }
 }
 
-/// 图片/跨语种检索模型目录：`PKE_IMAGE_MODEL_DIR` 优先，否则 `<app_data>/models/<IMAGE_MODEL_DIR_NAME>`。
-fn image_model_dir(paths: &AppPaths) -> PathBuf {
-    match std::env::var_os("PKE_IMAGE_MODEL_DIR") {
-        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
-        _ => paths.app_data.join("models").join(IMAGE_MODEL_DIR_NAME),
+/// 把随包的 Qdrant 二进制复制到 `<app_data>/qdrant/bin/`（首次启动一次，约 90MB）。
+///
+/// `IndexStore::with_qdrant_if_installed` 的探测位置固定为 `<app_data>/qdrant/bin/qdrant(.exe)`；
+/// 复制失败不致命（该库会按 BM25-only 降级）。
+fn seed_qdrant(paths: &AppPaths) {
+    let name = if cfg!(windows) {
+        "qdrant.exe"
+    } else {
+        "qdrant"
+    };
+    let target = paths.app_data.join("qdrant").join("bin").join(name);
+    if target.is_file() {
+        return;
     }
+    let Some(resources) = bundled_resources_dir() else {
+        return;
+    };
+    let source = resources.join("qdrant").join("bin").join(name);
+    if !source.is_file() {
+        return;
+    }
+    if let Some(parent) = target.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::copy(&source, &target);
+}
+
+/// 打包产物自检（`PerKnowBase.exe --self-check`，不启动 Tauri 窗口、不读写用户知识库）。
+///
+/// 返回 `(是否通过, 报告 JSON)`：检查随包资源是否可发现、ORT 动态库、文本/图片模型可加载
+/// （会真正构建嵌入器）、Qdrant 二进制是否已就位。
+pub fn self_check(app_data: PathBuf) -> (bool, serde_json::Value) {
+    let mut errors: Vec<String> = Vec::new();
+    let paths = AppPaths::resolve(app_data);
+    if let Err(error) = paths.ensure_dirs() {
+        errors.push(format!("app_data is not writable: {error}"));
+    }
+    ensure_bundled_ort();
+    seed_qdrant(&paths);
+    let resources = bundled_resources_dir();
+    let text_dir = embedding_model_dir(&paths);
+    let image_dir = image_model_dir(&paths);
+    let qdrant_name = if cfg!(windows) {
+        "qdrant.exe"
+    } else {
+        "qdrant"
+    };
+    let qdrant = paths.app_data.join("qdrant").join("bin").join(qdrant_name);
+    let mut embedder_report = serde_json::Value::Null;
+    match build_embedder(&paths) {
+        Ok(embedder) => {
+            let mut probe_dim: Option<usize> = None;
+            match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => match runtime.block_on(embedder.embed_query("perknow self-check")) {
+                    Ok(vector) => {
+                        probe_dim = Some(vector.len());
+                        if vector.len() as u32 != embedder.dim() {
+                            errors.push(format!(
+                                "embedding dimension mismatch: configured {} but model produced {}",
+                                embedder.dim(),
+                                vector.len()
+                            ));
+                        }
+                    }
+                    Err(error) => errors.push(format!("embedding probe failed: {}", error.message)),
+                },
+                Err(error) => errors.push(format!("cannot start embedding probe runtime: {error}")),
+            }
+            embedder_report = serde_json::json!({
+                "model_id": embedder.model_id(),
+                "dim": embedder.dim(),
+                "supports_images": embedder.supports_images(),
+                "image_model_id": embedder.image_model_id(),
+                "probe_dim": probe_dim,
+            });
+        }
+        Err(error) => errors.push(error),
+    }
+    let ok = errors.is_empty() && resources.is_some() && qdrant.is_file();
+    let report = serde_json::json!({
+        "ok": ok,
+        "app_data": paths.app_data.to_string_lossy(),
+        "resources_dir": resources.as_ref().map(|p| p.to_string_lossy().to_string()),
+        "ort_dylib_env": std::env::var("ORT_DYLIB_PATH").ok(),
+        "text_model_dir": text_dir.to_string_lossy(),
+        "text_model_present": text_dir.join(SEMANTIC_MODEL_FILE).is_file(),
+        "image_model_dir": image_dir.to_string_lossy(),
+        "image_model_present": image_dir.join(IMAGE_VISION_FILE).is_file(),
+        "qdrant_binary": qdrant.to_string_lossy(),
+        "qdrant_present": qdrant.is_file(),
+        "embedder": embedder_report,
+        "errors": errors,
+    });
+    (ok, report)
 }
 
 /// 构建嵌入器（W3-B5 + W4-B2）：文本语义模型（distiluse 768）+ 多语种 CLIP 图片塔（512）。
@@ -101,11 +281,115 @@ fn build_embedder(paths: &AppPaths) -> Result<Arc<dyn Embedder>, String> {
     let text_dir = embedding_model_dir(paths);
     let image_dir = image_model_dir(paths);
     match OnnxEmbedder::semantic_model_with_vision(&text_dir, &image_dir) {
-        Ok(embedder) => Ok(Arc::new(embedder)),
+        Ok(embedder) => Ok(Arc::new(ConfiguredEmbedder::from_env(Arc::new(embedder)))),
         Err(error) => Err(format!(
             "embedding model is unavailable: {} (run scripts/fetch-embedding-model.ps1 or set PKE_EMBED_MODEL_DIR / PKE_IMAGE_MODEL_DIR)",
             error.message
         )),
+    }
+}
+
+/// 索引层 `image` 命名向量的固定维度（多语种 CLIP ViT-B/32，见 DEC-20261221-53）。
+const IMAGE_VECTOR_DIM: u32 = 512;
+
+/// W5-A3：可选文本/图片模型的元数据覆盖壳。
+///
+/// 模型文件仍由 `OnnxEmbedder` 加载（目录来自 `PKE_*_MODEL_DIR` / 随包 `resources/models`）；
+/// 若用户选择与默认不同的模型，用 `PKE_EMBED_MODEL_ID` / `PKE_EMBED_DIM` / `PKE_IMAGE_MODEL_ID`
+/// 声明它的身份与向量维度。装配层把声明值暴露给 `kb_meta.vector_model/vector_dim`、
+/// 新库默认设置与检索的自动重建判定（`search::ensure_vectors` 发现不一致会自动重建）；
+/// 同时校验实际输出向量长度与声明一致，不一致直接 `EMBED_FAILED`，不把不同维度的向量写进索引。
+struct ConfiguredEmbedder {
+    inner: Arc<dyn Embedder>,
+    model_id: String,
+    dim: u32,
+    image_model_id: String,
+}
+
+fn env_text(key: &str) -> Option<String> {
+    std::env::var(key)
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+impl ConfiguredEmbedder {
+    fn from_env(inner: Arc<dyn Embedder>) -> Self {
+        let model_id =
+            env_text("PKE_EMBED_MODEL_ID").unwrap_or_else(|| inner.model_id().to_owned());
+        let dim = env_text("PKE_EMBED_DIM")
+            .and_then(|value| value.parse::<u32>().ok())
+            .filter(|value| *value > 0)
+            .unwrap_or_else(|| inner.dim());
+        let image_model_id =
+            env_text("PKE_IMAGE_MODEL_ID").unwrap_or_else(|| inner.image_model_id().to_owned());
+        Self {
+            inner,
+            model_id,
+            dim,
+            image_model_id,
+        }
+    }
+
+    fn check_dim(&self, vector: &[f32], expected: u32, what: &str) -> AppResult<()> {
+        if vector.len() as u32 == expected {
+            Ok(())
+        } else {
+            Err(AppError::new(
+                ErrorCode::EmbedFailed,
+                format!(
+                    "{what} dimension mismatch: configured {expected}, model produced {}",
+                    vector.len()
+                ),
+            ))
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl Embedder for ConfiguredEmbedder {
+    async fn embed_chunks(&self, chunks: &[DocumentChunk]) -> AppResult<Vec<EmbeddedChunk>> {
+        let embedded = self.inner.embed_chunks(chunks).await?;
+        for item in &embedded {
+            self.check_dim(&item.vector, self.dim, "text embedding")?;
+        }
+        Ok(embedded)
+    }
+
+    async fn embed_image_chunks(&self, images: &[ImageRef]) -> AppResult<Vec<EmbeddedChunk>> {
+        let embedded = self.inner.embed_image_chunks(images).await?;
+        for item in &embedded {
+            self.check_dim(&item.vector, IMAGE_VECTOR_DIM, "image embedding")?;
+        }
+        Ok(embedded)
+    }
+
+    async fn embed_query(&self, text: &str) -> AppResult<Vec<f32>> {
+        let vector = self.inner.embed_query(text).await?;
+        self.check_dim(&vector, self.dim, "text query embedding")?;
+        Ok(vector)
+    }
+
+    async fn embed_image_query(&self, text: &str) -> AppResult<Vec<f32>> {
+        let vector = self.inner.embed_image_query(text).await?;
+        self.check_dim(&vector, IMAGE_VECTOR_DIM, "image query embedding")?;
+        Ok(vector)
+    }
+
+    fn dim(&self) -> u32 {
+        self.dim
+    }
+
+    fn model_id(&self) -> &str {
+        &self.model_id
+    }
+
+    fn supports_images(&self) -> bool {
+        self.inner.supports_images()
+    }
+
+    fn image_model_id(&self) -> &str {
+        &self.image_model_id
     }
 }
 
@@ -302,6 +586,9 @@ impl Services {
             paths.storage_root.clone(),
             event_sink.clone(),
         ));
+        // W5-A1：随包资源。ORT 动态库/模型缺失时给出明确错误；Qdrant 缺失按 BM25-only 降级。
+        ensure_bundled_ort();
+        seed_qdrant(&paths);
         let index = Arc::new(IndexStore::with_qdrant_if_installed(&paths.app_data));
         let embedder = build_embedder(&paths)?;
         let search_cancels = Arc::new(SearchCancels::new());

@@ -13,7 +13,7 @@
 | 分支 | `ybr`（开发分支；`master` 稳定） |
 | 当前里程碑 | W5：CI/打包、Qdrant/ORT/模型分发、E2E、检索与同步质量收敛、性能指标 |
 | 本地启动 | 普通模式用 `powershell -ExecutionPolicy Bypass -File scripts/run-desktop.ps1`；约定见 [`AGENTS.md`](AGENTS.md) §11，执行要点见 §6 |
-| 更新日期 | 2026-12-26 |
+| 更新日期 | 2026-12-26（W5-A 完成：便携包/自检、许可复核、模型 profile） |
 
 W4（多格式 + 图片 + 历史/设置）已完成并收尾：A 完成索引快照导入导出、`kb_rebuild` 编排、设置导入导出与 0.1.6 契约落版；B 完成 `IndexService::snapshot/restore`（Tantivy + Qdrant 组合快照）、多语种 CLIP 图片向量化与 `SearchFilters` 全链路；C 完成 PDF/docx/html/csv/xlsx/图片 native 解析、图片块嵌入分流，并修复 sidecar 长路径缓存失败；D 完成历史 UI、设置导入导出与通用/高级设置、多格式/图片结果展示。W4 收尾确认 `DEC-20261221-56/57` 为 Accepted，`contracts/data-model.md` §5.2 已改为 native 解析路径；`onnx` 分支保护已由仓库管理员确认（W4-X2 完成）。
 
@@ -40,9 +40,9 @@ W4 验收续修（2026-12-26，见 DEC-20261226-59，契约 0.1.7/schema 3）：
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W5-A1 | Windows 打包与资源分发 | 未开始 | 安装包/便携包可独立运行；Qdrant、ORT 1.17.3、distiluse 文本模型与 CLIP 图片模型随包分发或受控下载；`ORT_DYLIB_PATH`/`PKE_EMBED_MODEL_DIR`/`PKE_IMAGE_MODEL_DIR` 在安装版可用；先补 DEC/许可 |
-| W5-A2 | CI / 质量门禁与许可复核 | 未开始 | CI 全绿（含 `onnx` required check）；打包产物可安装冒烟；复核 LICENSES 中模型/ORT/Qdrant/Python 依赖条目 |
-| W5-A3 | 多模型 Embedding 运行时与模型切换 | 未开始 | 在 W5-A1 分发能力基础上支持可选文本/图片模型并保证索引维度/模型元数据一致；当前构建固定 distiluse + CLIP（设置页只读说明） |
+| W5-A1 | Windows 打包与资源分发 | 完成 | `scripts/package-windows.ps1` 产出 `dist/PerKnowBase-0.1.0-win-x64.zip`（654 MB，便携包）：exe + exe 同目录 `onnxruntime.dll` 1.17.3 + `resources/qdrant/bin/qdrant.exe` 1.20.4 + `resources/models/{distiluse,multilingual-clip-vit-b32}` + `resources/manifest.json`(size/sha256) + `self-check.cmd`；应用侧模型目录 env→app_data→随包回退、ORT 自动写 `ORT_DYLIB_PATH`、Qdrant 首次启动 seed 到 `<app_data>/qdrant/bin`；`-NoModels` 瘦包（受控下载）；`-Smoke` 解压后全新 app_data 跑 `--self-check` 通过（exit 0, ok=true, distiluse 768/supports_images=true）。DEC-20261226-61 |
+| W5-A2 | CI / 质量门禁与许可复核 | 完成 | CI 作业保持全绿（含 `onnx` required check，管理员已确认）；打包产物冒烟：便携 zip 解压→全新 app_data→`--self-check` exit 0/`ok=true`（probe_dim=768）；`LICENSES/THIRD-PARTY.md` 复核：ORT 1.17.3（MIT）、Qdrant 1.20.4（Apache-2.0）、distiluse/CLIP 模型条目（size+sha256 与本机文件一致）、Python §1b 齐全；移除从未引入的 qdrant-client 计划行，新增 W5-A1 随包组件复核注记 |
+| W5-A3 | 多模型 Embedding 运行时与模型切换 | 完成 | `ConfiguredEmbedder` 装配层 profile：`PKE_EMBED_MODEL_ID`/`PKE_EMBED_DIM`/`PKE_IMAGE_MODEL_ID` 覆盖 model_id/dim（缺省=distiluse 768 + CLIP 512）；每次嵌入校验向量长度==声明 dim，不符 → `EMBED_FAILED`；`--self-check` 真实 probe 报 `probe_dim`；`default_kb_settings` 同步读 env，新库 `vector_model/vector_dim` 一致；旧库不一致由检索前 `rebuild_vectors` 自动重建；本地验证 768 匹配 ok=true / 1024 不匹配 exit 2。DEC-20261226-62；限制：设置页仍只读、图片塔维度固定 512 |
 
 ### B — 检索与 AI
 
@@ -69,7 +69,7 @@ W4 验收续修（2026-12-26，见 DEC-20261226-59，契约 0.1.7/schema 3）：
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W5-X1 | `0.1.8` 契约增量（按需） | 未开始 | 仅当 W5 需要字段/命令变化时先 DEC；不阻塞打包与性能验收 |
+| W5-X1 | `0.1.8` 契约增量 | 完成 | 评估结论：W5-A 的打包/自检/模型 profile 均为环境变量或 CLI 参数（`--self-check`），不改 Tauri 命令/DTO/表；契约保持 0.1.7（无需 0.1.8） |
 
 ## 4. 后续里程碑任务提纲
 
@@ -83,7 +83,7 @@ W4 验收续修（2026-12-26，见 DEC-20261226-59，契约 0.1.7/schema 3）：
 
 当前无未解决阻塞：W4 的索引快照真 Qdrant 测试、sidecar round-trip 本机失败均已修复并在 2026-12-22 收尾验证通过；`onnx` 分支保护已由管理员确认。W5 计划工作项与风险点见 §3（打包/模型分发、快照性能、维度变化重建、E2E）。
 
-- **W5-C 交接（待 A 确认 DEC-20261226-60，Proposed）**：C 已实现同步任务取消（trait 外固有 `SyncServiceImpl::cancel_task(task_id)`，不改契约字段/命令表）；A 的 `apps/desktop/src-tauri/src/commands/kb.rs::kb_cancel_op` 追加一行 `services.sync.cancel_task(&op_id)`（未知/已完成 id 幂等，`fs_refresh` 的 op_id 即 SyncTask.task_id）。取消语义：任务 `cancelled`+`sync://progress done`，`status.last_error` 不写；节点未进索引写时回退 pending/pending、旧块/旧索引保留；事件批次当前+后续事件重入队且不自动重启，等下一次触发/周期兜底恢复。另修 `mark_index_stale` 为 `parse_status=parsed,index_status=stale`。D 如需 UI 取消，把 sync/fs_refresh 的任务 id 传既有 `kb_cancel_op` 即可。
+- **W5-C 交接已确认（A，2026-12-26）**：`kb_cancel_op` 已转发 `services.sync.cancel_task(&payload.op_id)`（未知 id 幂等，不改 DTO/契约/命令表）；DEC-20261226-60 → Accepted。同步取消语义与 A 侧无冲突。
 
 ## 6. 交接约定
 
@@ -98,6 +98,8 @@ W4 验收续修（2026-12-26，见 DEC-20261226-59，契约 0.1.7/schema 3）：
 - 自动同步常开：应用内 `fs_*` 写操作始终主动触发（`active_sync` 兼容字段固定 true，无设置开关）；外部变化由 `notify` watcher（约 500ms 去抖）即时同步，`interval_secs` 只是漏事件/离线时周期兜底，不是正常同步等待周期；打开/切换库时立即触发一次增量对账；手动“刷新/手动更新”始终可全量对账。
 - 设置保存后：检索默认值（`search.top_k`/`display.preview_chars`/`search.default_hybrid`/`rrf_k`）对新检索生效；固定 Embedding 模型当前只读，分块策略变更需重建索引；DOCX 定位为近似页（`P.pdf`），PDF 为真实页。
 - 新依赖按 BAN-20 先 DEC + `LICENSES/`（W4-C1 Python sidecar 依赖已登记 §1b）；模型与 ORT/Qdrant 的分发/打包归 W5。sidecar 集成测试（`sidecar_roundtrip`、`multiformat_fixtures`）需 Python 能 import `perknow_parsers` 且 W4 依赖已安装（本机已装；`cargo test -p perknow-pipeline --test sidecar_roundtrip` 已验证通过）。
+- W5 打包：`powershell -ExecutionPolicy Bypass -File scripts\package-windows.ps1 -Smoke`（完整便携包含模型，解压→`--self-check`）；`-NoModels` 瘦包；`-SkipBuild` 复用 release exe。产物在 `dist/`（不入库）。自检也可单跑：`PerKnowBase.exe --self-check --self-check-out self-check.json`（exit 0=通过，2=资源/模型不可用）。
+- W5 可选模型：`PKE_EMBED_MODEL_ID`/`PKE_EMBED_DIM`/`PKE_IMAGE_MODEL_ID` 声明当前文本/图片模型身份与维度（缺省 distiluse 768 + CLIP 512）；输出维度与声明不一致直接 `EMBED_FAILED`；旧库首次检索自动 `rebuild_vectors`。图片塔维度固定 512，设置页仍只读展示模型。
 - W5 回归：`cargo test -p perknow-sync --offline`（17 集成含取消/幂等/失败恢复/大 CSV+图片真实 sidecar）、`python -m unittest discover -s python/parsers/tests -t python/parsers`（112，含 `test_w5_quality.py` 大文件与坏文件隔离）；取消同步任务：`kb_cancel_op(op_id=sync_task_id 或 fs_refresh 的 op_id)`，取消后下一次周期/手动刷新/事件恢复。
 
 **新会话阅读顺序**：`AGENTS.md` §1 → 本文件 → `decisions.md` §3 索引 → 与任务相关的契约/代码。
