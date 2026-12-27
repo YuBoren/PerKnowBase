@@ -97,3 +97,8 @@
 - KB create worker 发 index://status（Indexing 进度 → 最终 Idle/Stale）。
 - 随包 Python sidecar 协议实测：initialize OK；md/xlsx/548 页 PDF（106.9s）parse OK。E:\test\测试数据 建库失败根因=关闭 python 窗口杀 sidecar。
 - 验证：kb 13 / pipeline 24 lib tests、clippy/fmt；新包重打。
+
+### 便携包建库 4/4 失败（2026-12-27 晚，DEC-20261227-72）
+- 现象：4 md 建库 failed（INTERNAL sidecar 内部异常），无 cache。根因：随包 python.exe 继承 Low 标签 → 低完整性 → 不能写 AppData 的解析缓存 → PermissionError，sidecar 包成 -32099。
+- 修复：services.rs bundled_python_exe 把 <resources>/python 复制到 <app_data>/python-runtime（普通完整性，带 stamp 源变才重拷）；sidecar_config 优先用它。
+- 验证：Medium 副本 parse 用户 KB 实际 md → OK 45 blocks、cache 写入成功；launcher 启动实机生成 python-runtime（962 文件）且窗口正常。新包 704649184 B，sha bde864162a33cee0b6ef0055d93527f2f97953ccd066c5001449ef74623215a2。旧失败库需删库重建或重建索引。

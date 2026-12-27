@@ -69,25 +69,85 @@ impl AppPaths {
     }
 }
 
+/// W6：随包 Python 位于解压目录（可能带 Low Mandatory Level）。带低完整性标签的 `python.exe`
+/// 启动后进程也是低完整性 → 无法在普通完整性的 `<app_data>` 里创建解析缓存目录
+/// （PermissionError → parse_file 返回 “sidecar 内部异常” → 全部文件 failed、0 块 0 向量）。
+/// 因此由本进程（普通完整性）把随包 runtime 复制到 `<app_data>/python-runtime`（副本继承普通
+/// 完整性）后再启动；源更新（exe/解析包 mtime 变化）时重新复制。复制失败则退回源路径。
+fn bundled_python_exe(paths: &AppPaths) -> Option<PathBuf> {
+    let resources = bundled_resources_dir()?;
+    let src = resources.join("python");
+    let name = if cfg!(windows) {
+        "python.exe"
+    } else {
+        "python3"
+    };
+    let src_exe = src.join(name);
+    if !src_exe.is_file() {
+        return None;
+    }
+    let dest = paths.app_data.join("python-runtime");
+    let dest_exe = dest.join(name);
+    let modified_ms = |path: &std::path::Path| -> u128 {
+        std::fs::metadata(path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis())
+            .unwrap_or(0)
+    };
+    let parser_init = src
+        .join("Lib")
+        .join("site-packages")
+        .join("perknow_parsers")
+        .join("__init__.py");
+    let source_stamp = format!(
+        "{}-{}-{}",
+        std::fs::metadata(&src_exe).map(|m| m.len()).unwrap_or(0),
+        modified_ms(&src_exe),
+        modified_ms(&parser_init)
+    );
+    let stamp_path = dest.join(".source-stamp");
+    let current_stamp = std::fs::read_to_string(&stamp_path).unwrap_or_default();
+    if dest_exe.is_file() && current_stamp == source_stamp {
+        return Some(dest_exe);
+    }
+    let _ = std::fs::remove_dir_all(&dest);
+    match copy_dir_recursive(&src, &dest) {
+        Ok(()) if dest_exe.is_file() => {
+            let _ = std::fs::write(&stamp_path, &source_stamp);
+            Some(dest_exe)
+        }
+        _ => Some(src_exe),
+    }
+}
+
+/// 递归复制目录（随包 Python runtime 约 38MB / 960 个文件；仅首次启动或源更新时执行）。
+fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let to = dst.join(entry.file_name());
+        if ty.is_dir() {
+            copy_dir_recursive(&entry.path(), &to)?;
+        } else if ty.is_file() {
+            std::fs::copy(entry.path(), &to)?;
+        }
+    }
+    Ok(())
+}
+
 /// sidecar 配置：
 /// 1) `PERKNOW_PARSERS_PYTHONPATH`（开发/高级覆盖）→ `python -m perknow_parsers`；
-/// 2) 便携包随包 Python 运行时（`<resources>/python/python.exe`，依赖与 perknow_parsers 已装进 site-packages）；
+/// 2) 便携包随包 Python 运行时（先复制到 `<app_data>/python-runtime` 以普通完整性启动，见上）；
 /// 3) 开发态回退仓库内 `python/parsers/src`。
 fn sidecar_config(paths: &AppPaths) -> SidecarConfig {
     let mut config = if let Some(python_path) =
         std::env::var_os("PERKNOW_PARSERS_PYTHONPATH").map(PathBuf::from)
     {
         SidecarConfig::development(Some(python_path))
-    } else if let Some(python) = bundled_resources_dir()
-        .map(|resources| {
-            resources.join("python").join(if cfg!(windows) {
-                "python.exe"
-            } else {
-                "python3"
-            })
-        })
-        .filter(|python| python.is_file())
-    {
+    } else if let Some(python) = bundled_python_exe(paths) {
         let mut config = SidecarConfig::development(None);
         config.program = python.to_string_lossy().to_string();
         config

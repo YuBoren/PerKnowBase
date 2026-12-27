@@ -43,7 +43,7 @@ W5 收口确认：`DEC-20261226-63/64` 已复核为 Accepted（P-04 后端基准
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W6-A1 | 发布候选便携包与最终分发校验 | 完成 | 最新（DEC-71）：`dist/PerKnowBase-0.1.0-win-x64.zip` **704643271 B，SHA-256 `95d8f5e5…6ee8`**（exe 29548544 B）；sidecar 加 CREATE_NO_WINDOW（不再弹 python.exe 黑窗）；建库/入库发 index://status；`启动 PerKnowBase.cmd`、`resources/python/` 内嵌 Python 12；`-Smoke` exit 0/ok=true |
+| W6-A1 | 发布候选便携包与最终分发校验 | 完成 | 最新（DEC-72）：`dist/PerKnowBase-0.1.0-win-x64.zip` **704649184 B，SHA-256 `bde86416…15a2`**（exe 29563392 B）；随包 Python 先复制到 `<app_data>/python-runtime`（普通完整性）再启动 sidecar（修 Low 标签 python 无法写 AppData 缓存 → 建库 4/4 failed）；sidecar CREATE_NO_WINDOW；建库发 index://status；`启动 PerKnowBase.cmd`；`-Smoke` exit 0/ok=true |
 | W6-A2 | 真实桌面验收与缺陷收敛 | 进行中 | 三轮修复（DEC-68）：rebuild/merge 后自动 kb_switch 重开当前库（修复 KB_NOT_FOUND）；index://status 事件（settings 待重建 Stale；rebuild Indexing→Idle/Stale）使状态栏生效；高级配置页内“待重建”提示 + 策略/字段注释；Embedding 更换说明按钮（热切换未实现，需重启+env）；capability 增 dialog:allow-save 并捕获导出对话框错误。E2E 24 / UI 65 / kb 13 / settings 6 通过 |
 | W6-A3 | 性能验收报告与未达标项收口 | 完成 | 优化后（DEC-20261227-65：图片塔延迟加载+ORT arena 关闭+默认类型文本）：**P-05 空闲 190.1MB ✓（≤500MB）**；**P-06 日常启动 4677.4ms ✓（≤5s；首启 7501.4ms 仅参考）**；P-01 p95 52.65ms ✓；P-02 ≈247 文件/分 ✓；P-03 既有 2.36s ✓；P-04 日常节奏 1.50×（边界）/严格同时并发 p95/p50 2.18×（按用户口径不作阻塞）。`bench/measure-window.ps1` 双启动口径；\`bench/artifacts/window-perf.json\` 已更新；报告已更新 |
 | W6-A4 | 导出包、格式矩阵与同步验收 | 完成 | 优化后 bench 实测：快照 107.06MiB/1510ms、导出 zip 1.92MiB/1056ms/峰值 109.25MiB、导入 2256ms（restore 1739ms）；测试数据 native 解析 22/22 成功/861 块/0 警告；sync_service 17 passed；格式矩阵=12 fixtures+112 Python 测试+22 测试数据实测；缺：真实 UI 导出包人工走查 |

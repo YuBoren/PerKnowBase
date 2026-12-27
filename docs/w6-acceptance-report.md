@@ -295,3 +295,13 @@ powershell -ExecutionPolicy Bypass -File scripts/package-windows.ps1 -SkipBuild 
 - **建库底栏一直“就绪”**：create worker 增发 `index://status`：入库中 Indexing(done,total)、开始 Indexing(0,copied_files)、结束 Idle（成功）/Stale（有失败）/Idle（取消）。
 - **E:\\test\\测试数据 建库失败/0 块 0 向量**：根因＝① 用户关闭 python 黑窗杀掉 sidecar → 全部 parse 失败。修后无窗口可关；随包 Python sidecar 实测：initialize OK；md 210ms/2 块、xlsx 829ms/1 块、548 页 PDF 106.9s/548 块（<300s）。大型 PDF 全量建库仍需数分钟（解析 ~107s + 嵌入）。
 - 验证：fmt、clippy workspace、kb 13 / pipeline 24 lib tests；新便携包 **704643271 B，SHA-256 `95d8f5e5…6ee8`**，`-Smoke` exit 0 / ok=true。
+
+---
+
+## 15. 便携包建库 4/4 失败修复（2026-12-27 晚，DEC-20261227-72）
+
+- **现象**：4 个纯 md 建库 “4 item(s) failed”，刷新无用；KB DB：`parse_status=failed, error=sidecar 内部异常 (INTERNAL)`、无 cache。
+- **根因**：随包 `resources\python\python.exe` 继承解压目录 Low Mandatory Level → 低完整性进程，无法在普通完整性的 `%APPDATA%\…\kbs\…\files\cache` 创建解析缓存 → Python `PermissionError [WinError 5]` → sidecar 把未预期异常包成 `-32099 sidecar 内部异常` → 全部 parse 失败（0 块 0 向量）。上一轮 launcher 只复制了 exe+ort，没复制 python runtime。
+- **修复**：`services.rs::bundled_python_exe` 在 sidecar 启动前把 `<resources>/python`（38MB/961 文件）复制到 `<app_data>/python-runtime`（由普通完整性应用进程创建 → Medium），带 `.source-stamp` 源未变不重复复制；`sidecar_config` 优先用复制后的 python.exe（env 覆盖仍优先）。
+- **验证**：Medium 副本 sidecar 对用户 KB 实际文件 parse → OK 45 blocks，AppData cache 写入成功；Low 标签原副本 → PermissionError（复现根因）；新包 launcher 启动 → `%APPDATA%\com.perknowbase.desktop\python-runtime` 已生成（962 文件）、窗口正常。
+- **新版**：704649184 B，SHA-256 `bde864162a33cee0b6ef0055d93527f2f97953ccd066c5001449ef74623215a2`；`-Smoke` exit 0 / ok=true。旧失败库需删除后重建（或重建索引）；刷新不会自动重试 failed 文件。

@@ -70,6 +70,7 @@
 
 | 编号 | 标题 | 状态 | 影响 | 契约版本 |
 |---|---|---|---|---|
+| DEC-20261227-72 | 便携包建库 4/4 失败根因：随包 python.exe 继承 Low 标签 → 低完整性进程无法写 AppData 解析缓存（sidecar 内部异常）→ 启动前把 runtime 复制到 <app_data>/python-runtime 以普通完整性运行 | Accepted | A、C | — |
 | DEC-20261227-71 | W6 便携包反馈：sidecar 子进程 CREATE_NO_WINDOW（消除 python.exe 黑窗/关闭致解析失败）、建库期间推送 index://status | Accepted | A、C | — |
 | DEC-20261227-70 | 便携包双击无反应根因：Low Mandatory Level 继承（WebView2 无法建窗）→ 随包“启动 PerKnowBase.cmd”（复制 exe 到 %LOCALAPPDATA% 普通完整性启动）+ README 说明 | Accepted | A、D | — |
 | DEC-20261227-69 | W6 便携包完善：内嵌 Python 3.12 解析运行时（免装 Python）、用户向 README 重写（app_data 路径/模型格式/SmartScreen）、移除 W4 术语 | Accepted | A、C、D | — |
@@ -220,6 +221,27 @@
 **后续（2026-12-26 晚，A 审计复测）**：`bench/run-perf.ps1` 修复后当前 HEAD 实跑，性能与缓存/预热核心改动通过回归与 P-01 绝对预算（p95≈42.7–45.6ms）；但 P-04 不同查询 5 并发比值 1.86×–2.03× 未复现 B 的 1.12×，W6-A3 跟踪；W5-B2 体积/导出导入改善可复现（快照约 107.06 MiB）。详见 DEC-20261226-64 后续与 `bench/README.md`。
 
 **回滚**：去掉 QueryCache/QueryBatcher、`prewarm` 调用、后台历史线程（回同步写）与各缓存即回 W4 行为；快照格式未变，无需数据迁移。
+
+---
+
+### DEC-20261227-72 便携包建库 4/4 失败根因：随包 python.exe 继承 Low 标签 → 低完整性进程无法写 AppData 解析缓存（sidecar 内部异常）→ 启动前把 runtime 复制到 <app_data>/python-runtime 以普通完整性运行
+
+- 日期：2026-12-27　决策者：A　状态：Accepted　契约版本：—（无契约/依赖变化）
+- 影响：A（apps/desktop/src-tauri/src/services.rs）、C（pipeline/sidecar 无改）；通知 @C @D　确认：用户 2026-12-27 反馈“4 item(s) failed（4 个纯 md）刷新无用”　关联：W6-A1/A2、DEC-20261227-69/70/71
+
+**定位**：
+- 用户新建库“验收1”的 `%APPDATA%\com.perknowbase.desktop\kbs\01a2b752…\kb.sqlite3` `file_node` 显示 4 个 md 全部 `parse_status=failed/index_status=failed, error_code=INTERNAL, error_message=sidecar 内部异常`；KB 下无 cache 目录。
+- 用随包 `resources\python\python.exe` 直接走 sidecar 协议，对 KB 复制的 `files\前置知识.md` + 应用会用的 `cache_dir=<kb>\files\cache\<file_id>\…` 发 `parse_file` → JSON-RPC `-32099 sidecar 内部异常`；stderr 显示 `File "cache.py" line 120 …_long_path(target).mkdir(parents=True, exist_ok=True)` → `PermissionError: [WinError 5] 拒绝访问 ...\files\cache`。
+- 原因：`resources\python\python.exe` 继承了解压目录的 `Mandatory Label\Low Mandatory Level`（icacls 证实）；Windows 执行低标签 exe 时进程为低完整性 → 不能写普通完整性的 `%APPDATA%\…\kbs\…`（解析缓存目录），mkdir 被拒。上一轮 launcher 只把 `PerKnowBase.exe`+`onnxruntime.dll` 复制到 `%LOCALAPPDATA%\PerKnowBase`（普通完整性）以解决 WebView2，但 Python 仍从解压目录（Low 标签）启动。开发态用系统 python（Medium）所以不显现。
+- 实测：同一 bundled python 的 Medium 副本（复制到普通目录）对同一文件/同一 cache_dir → `OK blocks=45`、cache 目录创建成功；原 Low 标签副本 → PermissionError。→ 与“低完整性 python 不能写 Medium AppData”结论一致。
+
+**修复**：`services.rs` 新增 `bundled_python_exe(paths)` / `copy_dir_recursive`：sidecar 启动前由本进程（普通完整性）把 `<resources>/python`（约 38MB / 961 文件）复制到 `<app_data>/python-runtime`（新文件继承该目录的普通完整性），写 `.source-stamp`（exe 长度+mtime+perknow_parsers/__init__.py mtime）；源未变则复用，不重复复制。`sidecar_config` 优先使用复制后的 `python.exe`（`PERKNOW_PARSERS_PYTHONPATH` 覆盖仍最优先；无随包 runtime 回退开发态仓库路径）。
+
+**验证（实机）**：新包 launcher 启动 → `%APPDATA%\com.perknowbase.desktop\python-runtime\python.exe` 已由应用创建（962 文件含 stamp）、无 Low 标签；主窗口 PerKnowBase 正常。Medium 副本 sidecar parse 用户 KB 实际文件 → OK 45 blocks，AppData cache 写入成功。
+
+**给用户的操作**：旧失败库 `验收1` 的 file_node 已标记 failed，刷新（列表 reload）不会自动重试——请删除该库后重新建（源文件 E:\ 不受影响），或对该库执行重建索引。新包见 STATUS W6-A1：**704649184 B，SHA-256 `bde864162a33cee0b6ef0055d93527f2f97953ccd066c5001449ef74623215a2`**。
+
+**回滚**：删除 bundled_python_exe/copy_dir_recursive，sidecar_config 回到直接使用 <resources>/python。无 schema/契约变化。
 
 ---
 
