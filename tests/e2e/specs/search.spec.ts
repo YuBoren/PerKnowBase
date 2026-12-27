@@ -17,8 +17,17 @@ async function openTabAndQuery(page: Page, query: string): Promise<void> {
   await page.getByLabel("查询串").fill(query);
 }
 
+test("类型筛选默认文本（W6：图片塔延迟加载）", async ({ page }) => {
+  await openTabAndQuery(page, "折射率");
+  await expect(page.getByLabel(/类型筛选/)).toHaveValue("text");
+  await page.getByLabel(/类型筛选/).selectOption("all");
+  await expect(page.getByLabel(/类型筛选/)).toHaveValue("all");
+});
+
 test("极简模式：渲染命中列表（含文本与图片）", async ({ page }) => {
   await openTabAndQuery(page, "折射率");
+  // W6：默认类型筛选是“文本”；要看图片命中需切到“全部”。
+  await page.getByLabel(/类型筛选/).selectOption("all");
   await page.getByRole("button", { name: "检索" }).click();
 
   await expect(page.getByText("notes/optics.md").first()).toBeVisible();

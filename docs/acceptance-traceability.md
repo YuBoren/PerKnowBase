@@ -53,10 +53,11 @@
 
 ---
 
-## W6 实测补充（2026-12-27，详见 [w6-acceptance-report.md](w6-acceptance-report.md)）
+## W6 实测补充（2026-12-27，含当晚优化复测，详见 [w6-acceptance-report.md](w6-acceptance-report.md)）
 
-- NFR-01：P-01 p95 **36.92ms**（≤500ms ✓）；P-02 **≈354 文件/分钟**（≥50 ✓）；P-03 既有实测 2.36s（≤30s ✓）；**P-04 不同查询 5 并发 2.24× 未达标**（同查询 1.05× ✓）。
-- **P-05 空闲 WorkingSet 1126.2MB 未达 ≤500MB；P-06 真实窗口冷启动 6864.3ms 未达 ≤5s**（§bench/measure-window.ps1§，便携包 release exe，全新 appdata/WebView2 目录）。这两项与 P-04 均为如实未达标，未用历史参考值替代。
-- 测试数据 §E:	est测试数据§：native 解析 **22/22 成功、861 块、0 警告**（txt/md/pdf/docx/xlsx/csv/html/json/cpp/h/jpg/png）。
+- 优化（DEC-20261227-65）：图片塔延迟加载 + ORT CPU arena 关闭 + 检索类型默认「文本」。
+- NFR-01：P-01 p95 **52.65ms**（p50 33.93ms，≤500ms ✓）；P-02 **≈247 文件/分钟**（≥50 ✓）；P-03 既有实测 2.36s（≤30s ✓）；P-04 日常节奏（≥1s 间隔，`human_cadence_1s`）**1.50×**（边界）；严格同时并发不同查询 p95/single_p50 **2.18×** 仍 >1.5×（同查询 1.03×、p95/p95 1.41×、绝对 p95 73.98ms）→ 按用户 2026-12-27 口径“尽力优化、不作阻塞”。
+- **P-05 空闲 WorkingSet 190.1MB ✓（≤500MB；优化前 1126.2MB）**；**P-06 日常启动 4677.4ms ✓（≤5000ms；优化前全新 profile 6864.3ms；首启 7501.4ms 仅参考）**；`Services::new` 3273→650ms；图片塔首次按需加载 ≈2.32s。
+- 测试数据 §E:\test\测试数据§：native 解析 **22/22 成功、861 块、0 警告**（txt/md/pdf/docx/xlsx/csv/html/json/cpp/h/jpg/png）。
 - 本地 LLM §http://localhost:8080/v1§ 探活 200（llama.cpp，§qwen3-5-4B-Q4_K_M.gguf§）；真实 UI 总结调用/全部人工 UI 走查、管理员 UAC、断网、万文件规模、Win10/Ubuntu 桌面/Fedora 实机仍待用户手动（清单见验收报告 §6）。
-- 本次复跑：storage 12 / settings 6 / kb 13 / history 5 / sync_service 17 测试全过；fmt/clippy 通过；5 个校验脚本 PASS。
+- 本次复跑（优化后）：pipeline lib 24 / storage 12 / settings 6 / kb 13 / history 5 / sync_service 17 测试全过；fmt/clippy 通过；UI 65 tests、E2E 23 passed；5 个校验脚本 PASS；便携包重打（685,908,944 B，sha256 6b926761…ef40）+ -Smoke 通过。

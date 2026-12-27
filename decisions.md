@@ -70,6 +70,7 @@
 
 | 编号 | 标题 | 状态 | 影响 | 契约版本 |
 |---|---|---|---|---|
+| DEC-20261227-65 | W6 性能收口：图片塔延迟加载 + ORT CPU arena 关闭 + 检索类型默认「文本」；P-04 日常节奏口径 | Accepted | A、B、C、D | — |
 | DEC-20261226-64 | W5-B 收尾修复：P-04 查询塔调优/合批窗口/同批去重（B 参考 1.12×；A 审计复测 1.86–2.03× 未稳定达标，W6 收口）；Qdrant collection 单段收敛使小库快照 856→107 MiB | Accepted（实现）；P-04 指标 W6 跟踪 | B、C、D | 0.1.7（无 wire/表/格式变化） |
 | DEC-20261226-63 | W5-B1/B2 质量收敛：检索热路径/并发/冷启动预热、快照与导出导入性能验证（流式哈希、临时目录清理） | Accepted | B、A、C、D | 0.1.7（无 wire/表变化） |
 | DEC-20261226-62 | W5-A3 可选文本/图片嵌入模型：装配层 profile（`PKE_EMBED_MODEL_ID`/`PKE_EMBED_DIM`/`PKE_IMAGE_MODEL_ID`）+ 维度校验 + 设置默认值同步 | Accepted | A、B、C、D | — |
@@ -213,6 +214,29 @@
 **后续（2026-12-26 晚，A 审计复测）**：`bench/run-perf.ps1` 修复后当前 HEAD 实跑，性能与缓存/预热核心改动通过回归与 P-01 绝对预算（p95≈42.7–45.6ms）；但 P-04 不同查询 5 并发比值 1.86×–2.03× 未复现 B 的 1.12×，W6-A3 跟踪；W5-B2 体积/导出导入改善可复现（快照约 107.06 MiB）。详见 DEC-20261226-64 后续与 `bench/README.md`。
 
 **回滚**：去掉 QueryCache/QueryBatcher、`prewarm` 调用、后台历史线程（回同步写）与各缓存即回 W4 行为；快照格式未变，无需数据迁移。
+
+---
+
+### DEC-20261227-65 W6 性能收口：图片塔延迟加载 + ORT CPU arena 关闭 + 检索类型默认「文本」；P-04 日常节奏口径
+
+- 日期：2026-12-27　决策者：A　状态：Accepted　契约版本：—（不改字段/命令/表；`SearchFilters` 不变）
+- 影响：A（`apps/desktop`、`apps/ui` 的 tab 默认值、`bench/`）、B（search 接到 UI 传入的默认 filters）、C（`crates/pipeline/src/onnx.rs` `OnnxEmbedder`）、D（search 工作区默认筛选）　通知：@B @C @D　确认：用户 2026-12-27 明确指示（P-05 延迟加载图片塔 + ORT arena 收紧、检索默认文本；P-06 延迟加载图片塔 + 口径澄清；P-04 按用户查询间隔 >1s 的现状尽力优化）　关联：W6-A3、W6-A5、DEC-20261221-53、DEC-20261226-63/64、`docs/w6-acceptance-report.md`
+
+**决策**：
+- ① **图片塔延迟加载（P-05/P-06 主杠杆）**：`OnnxEmbedder::semantic_model_with_vision` 启动时只校验图片模型文件存在/词表可读（保持“缺模型即启动失败、不降级”的语义），CLIP 视觉塔 + CLIP 文本塔两个 ONNX 会话（约 600MB）改为首次 `embed_image_chunks` / `embed_image_query` 时才创建（`LazyImageTower`：`Mutex<Option<Arc<ImageTower>>>`，只加载一份、并发首调串行等待）。`supports_images()` 仍为 true；`Services::prewarm` 不再预热图片塔（只预热文本模型与 Qdrant）。
+- ② **ORT CPU arena 关闭**：所有 ONNX 会话（文本查询塔、视觉塔、CLIP 文本塔）用 `with_execution_providers([ort::ep::CPU::default().with_arena_allocator(false).build()])` 创建（仅 CPU EP），不再保留推理 arena 内存。“延迟加载图片塔 + ORT arena 收紧”组合见用户 2026-12-27 指示。
+- ③ **检索类型默认「文本」**：新标签的 `typeFilter` 默认 `"text"`（`apps/ui/src/features/tabs/tab-store.ts`），`use-search.ts` 兜底同为 `"text"`；用户可在“类型筛选”切到“全部”/“图片”触发图片塔加载（切到图片类查询时才付出 ≈2.3s 首次加载）。E2E `search.spec.ts` 增默认值断言，原“含文本与图片”用例显式选“全部”。
+- ④ **P-04 口径（用户 2026-12-27）**：用户打开新标签并输入查询的间隔 >1s，日常不存在同时在飞的查询；`perf_it` 新增 `human_cadence_1s`（≥1s 间隔、全新查询、不命中缓存）作为日常节奏指标；严格同时并发基准保留并如实报告。P-04 按“尽力优化、不作阻塞”处理（单次/并发绝对耗时都远低于 500ms）。
+
+**理由与实测（Windows 11 / i7-13650HX 20 线程 / 31.7GB / release / 便携包）**：
+- P-05 空闲 WorkingSet（窗口后静置 20s）**1126.2 MB → 190.1 MB**（≤500MB ✓；private 162.2/peak 258.6）；P-06 **日常启动 4677.4 ms**（≤5s ✓；首启全新 WebView2 目录 7501.4 ms 仅参考，口径按用户确认的日常启动）。
+- `Services::new` 装配 3273 → 650ms；图片塔首次按需加载 ≈2321–2642ms（一次性）；热态以文搜图 p50 30.2ms。
+- P-01 hybrid p95 52.65ms（p50 33.93）；P-02 ingest 60 docs/14.553s ≈247 文件/分钟（arena 关闭后略慢仍 ≥50 的 4.9×）；P-04 日常节奏 p50 35.68/p95 50.79 → p95/单标签 p50 **1.50×**（边界）；严格同时并发不同查询 p95 73.98ms → 2.18×（p95/p95=1.41×；同查询 1.03×）仍超 1.5× 但按用户口径不作阻塞。
+**影响**：
+- [x] A：`crates/pipeline/src/onnx.rs`（LazyImageTower、`validate_image_tower_files`、`LazyImageTower::get`、arena off）、`apps/desktop/src-tauri/src/services.rs`（prewarm 去图片预热）、`apps/ui/src/features/tabs/tab-store.ts` + `features/search/use-search.ts`（默认 text）、`apps/desktop/src-tauri/tests/perf_it.rs`（image warmup + human_cadence_1s）、`bench/measure-window.ps1`（首启/日常启动双口径）、`tests/e2e/specs/search.spec.ts`（默认文本断言/选全部）、`bench/README.md`、`docs/w6-acceptance-report.md`、`STATUS.md`。
+- [x] 验证：pipeline lib 24、storage 12/settings 6/kb 13/history 5/sync 17 全过；fmt/clippy 通过；UI typecheck/lint/65 tests；E2E 23 passed；5 个校验脚本 PASS；便携包重打（685,908,944 B，sha256 `6b926761…ef40`）+ `-Smoke` exit 0/ok=true。
+- [ ] 后续可选：P-04 严格并发优化（查询长度上限/分桶、批目标调整、更多 ORT 线程——会增内存）；图片检索“首次加载慢”可在设置中给可选预热开关；首次运行（全新 WebView2 profile）耗时继续观察。
+**回滚**：恢复 `image: Option<ImageTower>` 启动即加载、去掉 `with_arena_allocator(false)`、`typeFilter` 默认恢复 `"all"`、移除 `human_cadence_1s` 基准与首启/暖启双口径（改回单次全新 profile 测量）。无 schema/契约/新依赖变更。
 
 ---
 

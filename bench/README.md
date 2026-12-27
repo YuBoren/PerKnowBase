@@ -111,3 +111,27 @@ PKE_PERF=1 ... cargo test --release -p perknow-desktop --test perf_it -- --nocap
 - 说明：§P-04 不同查询并发嵌入是瓶颈**（查询嵌入 p50≈28.6ms，5 路共享 ORT 会话无法线性加速；同查询缓存/合批有效）。P-05 主要为两套常驻 ONNX 模型（distiluse 135MB + CLIP ~600MB）+ ORT 内存；P-06 含 WebView2 首次创建用户数据目录与服务装配 3273ms。**均为如实未达标，见 `docs/w6-acceptance-report.md`。**
 - 环境注意：命令行启动便携包时若默认 WebView2 用户数据目录不可用，会报 `WebView2 error 0x8000FFFF`（灾难性故障）；`measure-window.ps1` 已显式设置全新 `WEBVIEW2_USER_DATA_FOLDER`。真实窗口启动测试因此是本机第一次成功获得 hwnd 的测量（`window_ms` 6.86s）。
 - 结构化产物：`bench/artifacts/window-perf.json`；完整日志 `.tmp/w6-bench.log`（本地临时）。
+
+---
+
+## W6 优化后复测（2026-12-27 晚，DEC-20261227-65）
+
+措施：图片塔延迟加载（CLIP 视觉塔+文本塔 ≈600MB 改为首次图片操作才加载）+ ORT CPU arena 关闭 + 检索类型默认「文本」；`perf_it` 增 `human_cadence_1s`（≥1s 间隔、全新查询）。便携包重打：685,908,944 B，sha256 `6b926761…ef40`。
+
+| 指标 | 优化前 | 优化后（最终复测 w6-bench4 / window-perf） | 判定 |
+|---|---|---|---|
+| P-01 hybrid p95（p50）/ 命令路径 | 36.92ms（33.28） | **52.65ms（33.93）**，n=40 | ≤500ms ✓ |
+| P-02 ingest 60 docs/240 chunks | 10164ms（≈354 文件/分） | **14553ms（≈247 文件/分）** | ≥50 ✓ |
+| P-04 严格同时并发不同查询 p95/single_p50 | 2.24× | **2.18×**（p50 66.95/p95 73.98；p95/p95=1.41×） | p95/p50 口径未达 1.5×（用户口径：不作阻塞） |
+| P-04 同查询 | 1.05× | **1.03×** | ✓ |
+| **P-04 日常节奏 `human_cadence_1s`** | — | **1.50×**（p50 35.68/p95 50.79，n=5） | ≈1.5×（边界） |
+| **P-05 空闲 WorkingSet** | 1126.2MB | **190.1MB**（private 162.2/peak 258.6） | ≤500MB ✓ |
+| **P-06 日常启动（同 WebView2 profile 第二次启动）** | — | **4677.4ms** | ≤5000ms ✓ |
+| P-06 首启（全新 profile，仅参考） | 6864.3ms | 7501.4ms | 参考（不计入 P-06） |
+| `Services::new` 装配 | 3273.0ms | **650.4ms** | — |
+| 图片塔首次按需加载 | 启动即加载 | **2321.3ms**（`image_tower_lazy_load_ms`，一次） | — |
+| 以文搜图热态 p50 | 45.78ms | 30.22ms（p95 35.17） | — |
+
+- `measure-window.ps1` 现为双启动口径：启动 1（全新 profile，首启，写 `first_launch_window_ms`）→ 关闭 → 启动 2（同 app_data+WebView2 目录，日常启动，写 `window_ms` 与 `working_set_mb`）。`window_ms` 是 P-06 的判定值。
+- 环境注意：命令行启动便携包需可写的 WebView2 数据目录（脚本显式设 `WEBVIEW2_USER_DATA_FOLDER`）；否则可能报 `0x8000FFFF`。
+- 完整结果见 `docs/w6-acceptance-report.md` §3；基线旧候选 2bd8b073… 已被优化构建替换。

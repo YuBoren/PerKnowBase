@@ -875,8 +875,8 @@ impl Services {
         })
     }
 
-    /// 启动预热（W5-B1）：提前运行一次文本/图片查询嵌入（加载模型并预热 ONNX 会话）并
-    /// 拉起 Qdrant，避免第一次检索承担冷启动成本；不阻塞窗口创建，失败只记录日志。
+    /// 启动预热（W5-B1/W6）：只预热文本查询嵌入与 Qdrant（图片塔改为首次使用才加载，
+    /// 见 DEC-20261227-65）；不阻塞窗口创建，失败只记录日志。
     pub async fn prewarm(&self) {
         use std::time::Instant;
         let started = Instant::now();
@@ -892,18 +892,6 @@ impl Services {
             }
         };
         let text_ms = text_started.elapsed().as_secs_f64() * 1000.0;
-        let image_ms = if self.embedder.supports_images() {
-            let image_started = Instant::now();
-            if let Err(error) = self.embedder.embed_image_query("perknow warmup").await {
-                eprintln!(
-                    "[perf] prewarm image embedding failed: {}",
-                    error.code.as_str()
-                );
-            }
-            image_started.elapsed().as_secs_f64() * 1000.0
-        } else {
-            0.0
-        };
         let qdrant_started = Instant::now();
         let index = self.index.clone();
         let qdrant_ok = tokio::task::spawn_blocking(move || index.ensure_qdrant())
@@ -913,8 +901,9 @@ impl Services {
             .map(|port| port.is_some())
             .unwrap_or(false);
         let qdrant_ms = qdrant_started.elapsed().as_secs_f64() * 1000.0;
+        // W6（P-05/P-06）：图片塔延迟加载——prewarm 只预热文本模型与 Qdrant，不再触碰 CLIP 塔。
         eprintln!(
-            "[perf] prewarm text={text_ms:.1}ms text_ok={text_ok} image={image_ms:.1}ms qdrant={qdrant_ms:.1}ms qdrant_ok={qdrant_ok} total={:.1}ms model={} image_model={}",
+            "[perf] prewarm text={text_ms:.1}ms text_ok={text_ok} qdrant={qdrant_ms:.1}ms qdrant_ok={qdrant_ok} total={:.1}ms model={} image_model={} (image tower lazy)",
             started.elapsed().as_secs_f64() * 1000.0,
             self.embedder.model_id(),
             self.embedder.image_model_id()

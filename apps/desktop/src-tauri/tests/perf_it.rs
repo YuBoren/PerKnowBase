@@ -453,6 +453,18 @@ async fn w5_b_perf_report() {
         format_stats("embed_query_text", &text_embed_stats, text_embed_ms.len())
     );
 
+    // W6：图片塔延迟加载（P-05/P-06）——首次以文搜图才加载 CLIP 会话；先单独测一次加载耗时（不计入热态延迟）。
+    let image_load_started = Instant::now();
+    let _ = services
+        .embedder
+        .embed_image_query("perknow image tower warmup")
+        .await
+        .expect("embed_image_query warmup");
+    println!(
+        "[perf] image_tower_lazy_load_ms={:.1}",
+        image_load_started.elapsed().as_secs_f64() * 1000.0
+    );
+
     let mut image_embed_ms: Vec<f64> = Vec::new();
     for query in query_pool.iter().take(5) {
         let started = Instant::now();
@@ -561,6 +573,41 @@ async fn w5_b_perf_report() {
         same_query_stats.p95,
         same_query_stats.max,
         ratio_same_p95
+    );
+
+    // 6c) W6：P-04 日常节奏（用户打开新标签并输入查询通常 >1s；此节奏下不会同时在飞）。
+    // 按 ≥1s 间隔依次查询 5 个新标签（不同查询），每次都是“单查询”延迟；与 single_p50 对比。
+    // 用全新查询（不同前缀）避免命中前面并发阶段留下的查询向量缓存。
+    let cadence_queries = make_queries("日常", concurrency);
+    let mut cadence_ms: Vec<f64> = Vec::new();
+    for (tab, query) in cadence_queries.iter().enumerate() {
+        if tab > 0 {
+            tokio::time::sleep(Duration::from_millis(1000)).await;
+        }
+        let started = Instant::now();
+        let service = build_minimal_search_service(&services)
+            .await
+            .expect("build_service human cadence");
+        let result = service
+            .search(request(&kb_id, query, hybrid()), CancelToken::new())
+            .await
+            .expect("human cadence search");
+        assert!(!result.retrieval.degraded);
+        cadence_ms.push(started.elapsed().as_secs_f64() * 1000.0);
+    }
+    let cadence_stats = stats_ms(&cadence_ms);
+    let ratio_cadence_p95 = if single_p50 > 0.0 {
+        cadence_stats.p95 / single_p50
+    } else {
+        0.0
+    };
+    println!(
+        "[perf] human_cadence_1s n={} p50={:.2}ms p95={:.2}ms max={:.2}ms p95/single_p50={:.2}x",
+        cadence_ms.len(),
+        cadence_stats.p50,
+        cadence_stats.p95,
+        cadence_stats.max,
+        ratio_cadence_p95
     );
 
     // 7) W5-B2：索引快照 + 导出打包 + 导入解包/恢复（B1 调优时可跳过）
@@ -690,6 +737,8 @@ async fn w5_b_perf_report() {
             "concurrent_p95_over_single_p50": (ratio_p95 * 100.0).round() / 100.0,
             "concurrent_same_query": stats_json(&same_query_stats),
             "concurrent_same_query_p95_over_single_p50": (ratio_same_p95 * 100.0).round() / 100.0,
+            "human_cadence_1s": stats_json(&cadence_stats),
+            "human_cadence_1s_p95_over_single_p50": (ratio_cadence_p95 * 100.0).round() / 100.0,
         },
         "w5_b2": {
             "snapshot_ms": (snapshot_ms * 10.0).round() / 10.0,

@@ -92,7 +92,7 @@ function freshTab(id: string, title: string): SearchTab {
     scrollTop: 0,
     autoRun: false,
     topK: null,
-    typeFilter: "all",
+    typeFilter: "text",
   };
 }
 

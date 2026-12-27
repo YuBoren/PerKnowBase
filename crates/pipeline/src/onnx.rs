@@ -92,6 +92,37 @@ struct ImageTower {
     dim: u32,
 }
 
+/// W6：**延迟加载**的图片塔（P-05/P-06）。构造时只校验模型文件存在/词表可读（保持“缺模型即启动失败”
+/// 的语义），两个 ONNX 会话（视觉 89MB + CLIP 文本塔 540MB）在首次图片向量化/以文搜图时才加载。
+/// 纯文本检索/建库不触碰它，空闲内存与启动时间因此显著下降；首次图片操作承担一次加载成本。
+struct LazyImageTower {
+    dir: PathBuf,
+    tower: Mutex<Option<Arc<ImageTower>>>,
+}
+
+impl LazyImageTower {
+    fn new(dir: &Path) -> Self {
+        Self {
+            dir: dir.to_path_buf(),
+            tower: Mutex::new(None),
+        }
+    }
+
+    /// 返回已加载的图片塔；未加载时在互斥锁内加载一次（并发首次调用串行等待，只加载一份）。
+    fn get(&self) -> AppResult<Arc<ImageTower>> {
+        let mut guard = self
+            .tower
+            .lock()
+            .map_err(|_| internal_error("ONNX image tower holder poisoned"))?;
+        if let Some(tower) = guard.as_ref() {
+            return Ok(Arc::clone(tower));
+        }
+        let tower = Arc::new(load_image_tower(&self.dir)?);
+        *guard = Some(Arc::clone(&tower));
+        Ok(tower)
+    }
+}
+
 /// 单次推理的最大 token 数（含 `[CLS]`/`[SEP]`，与 `max_position_embeddings` 一致）。
 const SEMANTIC_MAX_TOKENS: usize = crate::wordpiece::MAX_POSITION_EMBEDDINGS;
 
@@ -329,8 +360,8 @@ struct OnnxInner {
     model_id: String,
     dim: u32,
     input: InputKind,
-    /// W4-B2：多语种 CLIP 图片塔（仅 `semantic_model_with_vision` 装配）。
-    image: Option<ImageTower>,
+    /// W4-B2：多语种 CLIP 图片塔（仅 `semantic_model_with_vision` 装配；W6 起首次使用时才加载会话）。
+    image: Option<LazyImageTower>,
     /// W5-B1：查询向量缓存（文本 / 图片查询文本）。
     cache: QueryCache,
     /// W5-B1：并发查询动态合批器（首次查询时惰性启动后台线程）。
@@ -401,7 +432,10 @@ impl OnnxEmbedder {
             ));
         }
         let image = match image_dir {
-            Some(image_dir) => Some(load_image_tower(image_dir)?),
+            Some(image_dir) => {
+                validate_image_tower_files(image_dir)?;
+                Some(LazyImageTower::new(image_dir))
+            }
             None => None,
         };
         let environment = environment()?;
@@ -690,8 +724,8 @@ impl Embedder for OnnxEmbedder {
     }
 }
 
-/// 加载多语种 CLIP 图片塔（视觉塔 + 文本塔），任一文件缺失/形状不符 → `MODEL_NOT_READY`。
-fn load_image_tower(dir: &Path) -> AppResult<ImageTower> {
+/// 图片塔文件预检（W6 延迟加载：启动时只做这一步，不建 ONNX 会话）。
+fn validate_image_tower_files(dir: &Path) -> AppResult<()> {
     let vision_path = dir.join(IMAGE_VISION_MODEL_FILE);
     let text_path = dir.join(IMAGE_TEXT_MODEL_FILE);
     let vocab_path = dir.join(IMAGE_VOCAB_FILE);
@@ -701,6 +735,16 @@ fn load_image_tower(dir: &Path) -> AppResult<ImageTower> {
             "image embedding model files are missing (vision_model_quantized.onnx / text_model.onnx / vocab.txt)",
         ));
     }
+    Ok(())
+}
+
+/// 加载多语种 CLIP 图片塔（视觉塔 + 文本塔），任一文件缺失/形状不符 → `MODEL_NOT_READY`。
+/// W6：由 `LazyImageTower::get` 在首次图片操作时调用（不在启动路径上）。
+fn load_image_tower(dir: &Path) -> AppResult<ImageTower> {
+    validate_image_tower_files(dir)?;
+    let vision_path = dir.join(IMAGE_VISION_MODEL_FILE);
+    let text_path = dir.join(IMAGE_TEXT_MODEL_FILE);
+    let vocab_path = dir.join(IMAGE_VOCAB_FILE);
     let tokenizer = Arc::new(BertWordPiece::from_vocab_file(&vocab_path)?);
     let vision = open_session(&vision_path)?;
     let text = open_query_session(&text_path)?;
@@ -734,12 +778,13 @@ fn load_image_tower(dir: &Path) -> AppResult<ImageTower> {
 
 /// 批量图片向量（CLIP 视觉塔）；在 `spawn_blocking` 内同步执行。
 fn embed_image_paths(inner: &OnnxInner, paths: &[PathBuf]) -> AppResult<Vec<Vec<f32>>> {
-    let Some(tower) = inner.image.as_ref() else {
+    let Some(lazy) = inner.image.as_ref() else {
         return Err(AppError::new(
             ErrorCode::ModelNotReady,
             "image embedding model is not loaded",
         ));
     };
+    let tower = lazy.get()?;
     let dim = tower.dim as usize;
     let mut results = Vec::with_capacity(paths.len());
     for batch in paths.chunks(IMAGE_BATCH_SIZE) {
@@ -780,12 +825,13 @@ fn embed_image_paths(inner: &OnnxInner, paths: &[PathBuf]) -> AppResult<Vec<Vec<
 
 /// 批量图片查询文本向量（多语种 CLIP 文本塔，与图片向量同一 512 维空间）。
 fn embed_image_texts(inner: &OnnxInner, texts: &[String]) -> AppResult<Vec<Vec<f32>>> {
-    let Some(tower) = inner.image.as_ref() else {
+    let Some(lazy) = inner.image.as_ref() else {
         return Err(AppError::new(
             ErrorCode::ModelNotReady,
             "image embedding model is not loaded",
         ));
     };
+    let tower = lazy.get()?;
     let dim = tower.dim as usize;
     let mut results = Vec::with_capacity(texts.len());
     for batch in texts.chunks(IMAGE_BATCH_SIZE) {
@@ -901,6 +947,14 @@ fn open_query_session(path: &Path) -> AppResult<ort::session::Session> {
                 "cannot configure ONNX Runtime query threads",
             )
         })?
+        // W6（P-05）：关闭 CPU memory arena，避免空闲时保留大块推理缓冲区；仅 CPU EP。
+        .with_execution_providers([ort::ep::CPU::default().with_arena_allocator(false).build()])
+        .map_err(|_| {
+            AppError::new(
+                ErrorCode::ModelNotReady,
+                "cannot configure ONNX Runtime CPU execution provider",
+            )
+        })?
         .with_config_entry("session.intra_op.allow_spinning", "0")
         .map_err(|_| {
             AppError::new(
@@ -948,6 +1002,14 @@ fn open_session(path: &Path) -> AppResult<ort::session::Session> {
     // 多会话桌面进程（文本塔 + CLIP 文本塔 + 视觉塔）里空闲会话的线程池默认会自旋，
     // 与正在推理的会话争抢 CPU；按 ORT 线程指南关闭自旋，避免空闲塔持续占用算力。
     let builder = builder
+        // W6（P-05）：关闭 CPU memory arena（图片塔会话同样）；仅 CPU EP。
+        .with_execution_providers([ort::ep::CPU::default().with_arena_allocator(false).build()])
+        .map_err(|_| {
+            AppError::new(
+                ErrorCode::ModelNotReady,
+                "cannot configure ONNX Runtime CPU execution provider",
+            )
+        })?
         .with_config_entry("session.intra_op.allow_spinning", "0")
         .map_err(|_| {
             AppError::new(

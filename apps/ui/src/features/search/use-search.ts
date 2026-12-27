@@ -45,7 +45,7 @@ export function useSearch() {
         mode,
         settings,
         topK: options?.topK ?? null,
-        typeFilter: options?.typeFilter ?? "all",
+        typeFilter: options?.typeFilter ?? "text",
       });
       try {
         if (mode === "summary") {
