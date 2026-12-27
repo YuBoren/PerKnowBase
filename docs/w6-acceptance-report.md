@@ -238,3 +238,17 @@ powershell -ExecutionPolicy Bypass -File scripts/package-windows.ps1 -SkipBuild 
 **修复后验证**：index（含新增 bm25_query_it 2 条）、kb 13、search lib 7、UI 65 tests、E2E 23 passed、fmt/clippy 通过；便携包重打：685,715,824 B，SHA-256 `cec516d4…4439`，解压后 `--self-check` exit 0 / ok=true。
 
 **观察**：548 页 PDF 图片抽取解析约 113s；含大量长块（2256 chunks）时 CPU int8 入库嵌入需数分钟（超出 P-02 合成基准口径，不影响小/中型库；如需加速可后续优化 CLIP/文本嵌入批处理或图片抽取）。
+
+---
+
+## 10. 验收反馈修复（二轮，2026-12-27 晚，DEC-20261227-67）
+
+| # | 反馈 | 根因 | 修复 |
+|---|---|---|---|
+| 1 | 找不到导入/导出知识库、融合知识库按钮 | 后端有 kb_export/kb_import/kb_merge 命令但没有 UI 入口 | KbManagePage 新增「导入知识库（ZIP）」、每条知识的「导出」、融合表单（源/目标/目标目录/copy|move/冲突策略）；操作经既有 op-done 事件刷新与提示 |
+| 2 | PDF 图片只能在“全部”看到，“图片”看不到 | “图片”筛选只设 file_types=["image"]（仅独立图片文件），PDF 抽取图的父文件是 pdf | “图片”= file_types 不限 + chunk_types=["image"] → 独立图 + PDF/DOCX 抽取图都能搜到；文本/全部不变 |
+| 3 | “图论”找不到 Topics in Graph Theory、“爱丽丝”找不到 character.json | 跨语言语义匹配弱：图论↔graph theory cos 0.439、与无关中文词 0.497；“Alice↔character.json 内容”仅 0.172，“Alice”命中靠 BM25 字面；中文查询无字面命中 | 新增中英术语/人名别名表（17 条）做 **BM25 查询扩展**（中文词→英文别名原样/小写/Title case；英文→中文）；向量仍用原查询；索引/模型不变，旧库无需重建 |
+
+- 实测/测试：search lib 9 passed（含 glossary 2）；bm25_query_it 3 passed（新增双语别名命中：图论→Graph Theory 段、爱丽丝→character.json）；UI 65 tests、E2E 24 passed（含新入口可见用例）、fmt/clippy 通过。
+- 限制：别名表为经验集合、可扩展；不是通用翻译器。更泛化的跨语言召回需更强多语言嵌入模型或翻译层。
+- 便携包：本轮修复后重打：685,717,316 B，SHA-256 `36b59400…9b84`，`-Smoke` exit 0 / ok=true。

@@ -60,7 +60,7 @@ describe("buildSearchRequest", () => {
 
   it("applies coarse text/image filters to every mode", () => {
     const image = buildSearchRequest({ kbId: "kb-1", query: "图", tabId: null, mode: "summary", typeFilter: "image" });
-    expect(image.filters?.file_types).toEqual(["image"]);
+    expect(image.filters?.file_types).toEqual([]);
     const text = buildSearchRequest({ kbId: "kb-1", query: "文", tabId: null, mode: "test", typeFilter: "text" });
     expect(text.filters?.file_types).toEqual(
       expect.arrayContaining(["text", "markdown", "pdf", "docx", "html", "csv", "xlsx", "json", "notebook", "code"]),
@@ -70,6 +70,6 @@ describe("buildSearchRequest", () => {
     // W6 修复：文本类检索同时限定非图片块，避免 PDF/DOCX 抽取图（assets/*.png）混入。
     expect(text.filters?.chunk_types).toEqual(["text", "heading", "table", "code"]);
     expect(text.filters?.chunk_types).not.toContain("image");
-    expect(image.filters?.chunk_types).toEqual([]);
+    expect(image.filters?.chunk_types).toEqual(["image"]);
   });
 });

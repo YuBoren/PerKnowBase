@@ -68,3 +68,9 @@
 - PDF sidecar request_timeout 60→300s（548 页 PDF 抽取图解析约 113s）；群论/group theory 命中 Discrete PDF。
 - 建库锁：UI 锁定到 kb://op-done + 双击 ref 锁；后端 create KB_BUSY 串行。状态栏中文（索引：就绪/索引中/索引需重建；同步：空闲/同步中）。
 - 验证：index/kb 13/search lib 7 通过；UI 65、E2E 23 passed；fmt/clippy 通过。
+
+### 验收反馈修复（二轮，2026-12-27 晚，DEC-20261227-67）
+- KbManagePage 新增导入（ZIP）/导出/融合 UI 入口（kb_import / kb_export / kb_merge）。
+- “图片”筛选 = chunk_types ["image"]（file_types 不限）→ 含 PDF/DOCX 抽取图；文本/全部不变。
+- 新增 crates/search/src/glossary.rs：中英双语别名表 17 条，BM25 查询扩展（vector 保持原查询）；search lib 9、bm25_query_it 3（含双语别名）通过；E2E 24 passed、UI 65。
+- 限制：别名表经验性、非通用翻译；泛化跨语言召回需更强模型或翻译层。

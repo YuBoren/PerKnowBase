@@ -70,6 +70,7 @@
 
 | 编号 | 标题 | 状态 | 影响 | 契约版本 |
 |---|---|---|---|---|
+| DEC-20261227-67 | W6 验收反馈（二轮）：补 UI 导入/导出/融合入口、图片筛选含抽取图、中英双语 BM25 别名扩展 | Accepted | A、B、C、D | — |
 | DEC-20261227-66 | W6 验收反馈修复：文本筛选排除抽取图/跳过图片通道、BM25 析取+文件名检索、PDF 解析超时 60→300s、建库重复提交锁定、状态栏文案 | Accepted | A、B、C、D | — |
 | DEC-20261227-65 | W6 性能收口：图片塔延迟加载 + ORT CPU arena 关闭 + 检索类型默认「文本」；P-04 日常节奏口径 | Accepted | A、B、C、D | — |
 | DEC-20261226-64 | W5-B 收尾修复：P-04 查询塔调优/合批窗口/同批去重（B 参考 1.12×；A 审计复测 1.86–2.03× 未稳定达标，W6 收口）；Qdrant collection 单段收敛使小库快照 856→107 MiB | Accepted（实现）；P-04 指标 W6 跟踪 | B、C、D | 0.1.7（无 wire/表/格式变化） |
@@ -215,6 +216,25 @@
 **后续（2026-12-26 晚，A 审计复测）**：`bench/run-perf.ps1` 修复后当前 HEAD 实跑，性能与缓存/预热核心改动通过回归与 P-01 绝对预算（p95≈42.7–45.6ms）；但 P-04 不同查询 5 并发比值 1.86×–2.03× 未复现 B 的 1.12×，W6-A3 跟踪；W5-B2 体积/导出导入改善可复现（快照约 107.06 MiB）。详见 DEC-20261226-64 后续与 `bench/README.md`。
 
 **回滚**：去掉 QueryCache/QueryBatcher、`prewarm` 调用、后台历史线程（回同步写）与各缓存即回 W4 行为；快照格式未变，无需数据迁移。
+
+---
+
+### DEC-20261227-67 W6 验收反馈（二轮）：补 UI 导入/导出/融合入口、图片筛选含抽取图、中英双语 BM25 别名扩展
+
+- 日期：2026-12-27　决策者：A　状态：Accepted　契约版本：—（无字段/命令/表变更）
+- 影响：A（apps/ui KbManagePage）、B（crates/search glossary、crates/index 无改）、D（E2E selectors）；通知 @B @C @D　确认：用户 2026-12-27 二轮验收反馈　关联：W6-A2/A4、DEC-20261227-66、`docs/w6-acceptance-report.md`
+
+**修复**：
+- ① **UI 缺导入/导出/融合入口**：[KbManagePage.tsx](apps/ui/src/pages/kb-manage/KbManagePage.tsx) 增：`导入知识库（ZIP）`（open 对话框选 zip → `kb_import{zip_path,target_name:null,target_storage_root:null}`）；每条知识库 `导出`（`save` 对话框选目标 zip → 非当前库先 `kb_switch` → `kb_export{zip_path,include_cache:false,include_index:true}`）；`融合知识库` 表单（源库/目标库/目标目录（默认 `merged`）/模式 copy|move/冲突 rename|skip|overwrite → `kb_merge`，move 前 confirm）。`kb://op-done` succeeded 时按 kind 更新完成 notice 并刷新列表。后端命令/契约不变。
+- ② **“图片”筛选看不到 PDF 抽取图**：原 `buildSearchFilters("image")` = `file_types:["image"]`（仅独立图片文件）；抽取图父文件是 pdf/docx。改为 `file_types: []` + `chunk_types: ["image"]` → 所有 image 块（独立图片 + PDF/DOCX 抽取图）；后端 `image_chunks_allowed` 已允许（chunk_types 含 Image）→ 走图片通道。E2E/单元测试同步。
+- ③ **中英文语义检索不一致（图论↔graph theory、爱丽丝↔Alice）**：新增 `crates/search/src/glossary.rs`：小型中英术语/人名别名表（17 条：图论↔graph theory、群论↔group theory、高斯过程↔gaussian process、随机过程↔stochastic process、折射率↔refractive index、光学↔optics、半导体↔semiconductor、机器学习↔machine learning、爱丽丝↔Alice 等）。`expand_bilingual_query(query)`：命中中文词时追加英文别名（原样/小写/Title Case），命中英文别名时追加中文词。**只用于 BM25 查询**（`SearchServiceImpl::retrieve` 中 `bm25_query`），向量查询仍用原串（避免稀释）。索引结构/嵌入模型不变 → 旧索引无需重建。
+
+**理由/实测证据**：
+- 多语言嵌入探测（distiluse，直接算 cosine）：`图论↔graph theory 0.439`、`图论↔Topics in Graph Theory 0.354`（与中文无关词也 0.497 → 区分度弱）；`爱丽丝↔Alice 0.759` 但 `Alice↔character.json 内容 0.172`（短 JSON 内容嵌入差）。因此“Alice”能检索到 character.json 主要靠 BM25 的英文字面匹配，中文/换语言就失效 → 用 BM25 别名扩展补跨语言召回。
+- 单元：`cargo test -p perknow-search --lib` 9 passed（含 glossary 2）；`cargo test -p perknow-index --test bm25_query_it` 3 passed（新增“图论 graph theory…命中 Graph Theory 段落；爱丽丝 Alice…命中 character.json”）；E2E 24 passed（新增导入/导出/融合入口可见用例；KB 名称断言 scope 到 `.kb-list`，因为融合下拉 option 也显示库名）；UI Typecheck/lint/65 tests 通过；fmt/clippy 通过。
+- 限制：别名表是经验集合（可扩展），不是通用翻译；更泛化的跨语言召回需更强多语言嵌入模型或翻译层（记入已知限制）。别名扩展不改变向量排序，因此纯语义（无字面别名）的跨语言短语仍可能弱于同语言。
+
+**回滚**：删除 glossary 模块及调用、图片筛选恢复 file_types:["image"]、KbManagePage 去掉新增 UI 与 handlers、E2E 恢复选择器；无 schema/契约/依赖变更。
 
 ---
 

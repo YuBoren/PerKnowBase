@@ -440,10 +440,12 @@ impl<R: MetadataRepo> Retriever for SearchServiceImpl<R> {
         } else {
             None
         };
+        // W6：中文↔英文术语/人名别名扩展只用于 BM25（向量仍用原查询，避免稀释语义向量）。
+        let bm25_query = crate::glossary::expand_bilingual_query(req.query.trim());
         let bm25_result: Option<AppResult<Vec<Bm25Hit>>> = if want_bm25 {
             Some(self.bm25_hits(
                 &req.kb_id,
-                req.query.trim(),
+                &bm25_query,
                 bm25_limit.max(1),
                 req.filters.as_ref(),
             ))

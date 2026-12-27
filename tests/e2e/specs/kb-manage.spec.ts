@@ -18,7 +18,7 @@ test("从目录建库：提交后新库出现在列表", async ({ page }) => {
 
   // W6：建库按钮在 op-done 前保持禁用（mock 不推 op-done → 仍显示“建库中…”且 disabled）。
   await expect(page.getByRole("button", { name: "建库中…" })).toBeDisabled();
-  await expect(page.getByText("我的新库")).toBeVisible();
+  await expect(page.locator(".kb-list").getByText("我的新库")).toBeVisible();
 
   const creates = await getInvokeCalls(page, "kb_create");
   expect(creates.length).toBeGreaterThan(0);
@@ -42,4 +42,12 @@ test("删除知识库：确认后列表清空", async ({ page }) => {
 
   await expect(page.getByText("还没有知识库")).toBeVisible();
   expect((await getInvokeCalls(page, "kb_delete")).length).toBeGreaterThan(0);
+});
+
+test("导入/导出/融合入口可见（W6 验收补）", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: "导入知识库（ZIP）" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "融合知识库" })).toBeVisible();
+  await expect(page.getByLabel("融合源知识库")).toBeVisible();
+  await expect(page.getByRole("button", { name: "导出" }).first()).toBeVisible();
 });

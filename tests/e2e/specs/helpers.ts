@@ -16,7 +16,7 @@ export async function installDefaultMock(page: Page): Promise<void> {
  */
 export async function openFirstKb(page: Page): Promise<void> {
   await page.goto("/");
-  await expect(page.getByText("示例知识库")).toBeVisible();
+  await expect(page.locator(".kb-list").getByText("示例知识库")).toBeVisible();
   await page.getByRole("button", { name: "打开/切换" }).first().click();
   await expect(page.getByText("已打开：示例知识库")).toBeVisible();
 }

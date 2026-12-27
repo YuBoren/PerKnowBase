@@ -21,7 +21,7 @@ test("采集关键交互性能指标", async ({ page }) => {
 
   const loadStart = Date.now();
   await page.goto("/");
-  await expect(page.getByText("示例知识库")).toBeVisible();
+  await expect(page.locator(".kb-list").getByText("示例知识库")).toBeVisible();
   metrics.kb_list_first_render_ms = Date.now() - loadStart;
 
   const nav = await page.evaluate(() => {

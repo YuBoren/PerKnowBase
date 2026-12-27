@@ -41,7 +41,9 @@ export function buildSearchFilters(typeFilter: SearchTypeFilter = "all"): Search
     return null;
   }
   if (typeFilter === "image") {
-    return { file_types: ["image"], rel_path_prefix: null, chunk_types: [], mtime_after: null };
+    // W6：图片 = 所有 image 块（独立图片文件 + PDF/DOCX 抽取出的图，后者父文件是 pdf/docx）；
+    // 不再限制 file_types=image，否则只能搜到独立图片文件。
+    return { file_types: [], rel_path_prefix: null, chunk_types: ["image"], mtime_after: null };
   }
   return {
     file_types: [...TEXT_FILE_TYPES],

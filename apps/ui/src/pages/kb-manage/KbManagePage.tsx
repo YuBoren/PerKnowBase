@@ -1,6 +1,6 @@
 import type { FormEvent } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
 
 import { EmptyState } from "../../components/EmptyState";
 import { PageHeader } from "../../components/PageHeader";
@@ -28,6 +28,9 @@ const TEXT = {
   sourcePlaceholder: "源目录绝对路径（会完整复制，不修改源文件）",
   create: "从目录建库",
   createBusy: "建库中…",
+  exportAction: "导出",
+  importAction: "导入知识库（ZIP）",
+  mergeAction: "融合知识库",
   loading: "加载中…",
   emptyTitle: "还没有知识库",
   emptyHint: "填名称与源目录后点“从目录建库”。",
@@ -77,6 +80,12 @@ export function KbManagePage() {
   const submitLockRef = useRef(false);
   const doneCreateOps = useRef<Set<string>>(new Set());
   const locked = busy || creatingOpId !== null;
+  // W6 验收补：导入/导出/融合入口（kb_export / kb_import / kb_merge 之前只有后端命令没有 UI）。
+  const [mergeSource, setMergeSource] = useState("");
+  const [mergeTarget, setMergeTarget] = useState("");
+  const [mergeDir, setMergeDir] = useState("merged");
+  const [mergeMode, setMergeMode] = useState<"copy" | "move">("copy");
+  const [mergeConflict, setMergeConflict] = useState<"skip" | "overwrite" | "rename">("rename");
   const [error, setError] = useState<AppError | null>(null);
   const [retry, setRetry] = useState<(() => void) | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -131,6 +140,13 @@ export function KbManagePage() {
         return;
       }
       if (event.status === "succeeded") {
+        if (event.kind === "kb_export") {
+          setNotice("导出完成：ZIP 已写入所选路径（含副本、元数据、索引快照与 manifest）。");
+        } else if (event.kind === "kb_import") {
+          setNotice("导入完成：新知识库已出现在列表。");
+        } else if (event.kind === "kb_merge") {
+          setNotice("融合完成：目标库已更新，列表已刷新。");
+        }
         void refresh();
       }
     },
@@ -278,6 +294,114 @@ export function KbManagePage() {
     }
   }, [currentKbId, refresh]);
 
+
+  /** W6 验收补：导出当前/指定知识库为 ZIP（kb_export 导出“当前打开”的库，非当前库先切换）。 */
+  async function handleExport(item: KbSummary) {
+    if (locked) {
+      return;
+    }
+    const picked = await save({
+      title: "导出知识库为 ZIP",
+      defaultPath: `${item.name || "PerKnowBase"}.zip`,
+      filters: [{ name: "ZIP 压缩包", extensions: ["zip"] }],
+    });
+    if (typeof picked !== "string" || !picked) {
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    setRetry(null);
+    try {
+      if (item.kb_id !== currentKbId) {
+        await commands.kb_switch({ kb_id: item.kb_id });
+        setKbId(item.kb_id);
+      }
+      const handle = await commands.kb_export({
+        zip_path: picked,
+        include_cache: false,
+        include_index: true,
+      });
+      setNotice(`导出已开始（${item.name}）→ ${picked}。完成前请稍候（${handle.op_id}）。`);
+    } catch (failure) {
+      setError(failure as AppError);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** W6 验收补：选择导出的 ZIP，导入为新知识库。 */
+  async function handleImport() {
+    if (locked) {
+      return;
+    }
+    const picked = await open({
+      multiple: false,
+      directory: false,
+      title: "选择要导入的知识库 ZIP",
+      filters: [{ name: "ZIP 压缩包", extensions: ["zip"] }],
+    });
+    if (typeof picked !== "string" || !picked) {
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    setRetry(null);
+    try {
+      const handle = await commands.kb_import({
+        zip_path: picked,
+        target_name: null,
+        target_storage_root: null,
+      });
+      setNotice(`导入已开始（${handle.op_id}）。完成后列表会自动刷新。`);
+    } catch (failure) {
+      setError(failure as AppError);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** W6 验收补：把源库内容融合到目标库的指定目录（copy/move + 冲突策略）。 */
+  async function handleMerge() {
+    if (locked) {
+      return;
+    }
+    if (!mergeSource || !mergeTarget) {
+      setNotice("请选择源知识库与目标知识库。");
+      return;
+    }
+    if (mergeSource === mergeTarget) {
+      setNotice("源知识库与目标知识库不能是同一个。");
+      return;
+    }
+    if (mergeMode === "move" && !window.confirm("移动模式融合成功后会自动删除源知识库，确定继续？")) {
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    setRetry(null);
+    try {
+      const handle = await commands.kb_merge({
+        source_kb_id: mergeSource,
+        target_kb_id: mergeTarget,
+        target_rel_dir: mergeDir.trim(),
+        mode: mergeMode,
+        conflict: mergeConflict,
+      });
+      const sourceName = items.find((entry) => entry.kb_id === mergeSource)?.name ?? mergeSource;
+      const targetName = items.find((entry) => entry.kb_id === mergeTarget)?.name ?? mergeTarget;
+      setNotice(
+        `融合已开始：${sourceName} → ${targetName}${mergeDir.trim() ? `/${mergeDir.trim()}` : "（根目录）"}（${mergeMode}，冲突：${mergeConflict}；${handle.op_id}）。`,
+      );
+    } catch (failure) {
+      setError(failure as AppError);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const handleRefresh = useCallback(() => {
     if (currentKbId) {
       void runManualSync();
@@ -351,6 +475,64 @@ export function KbManagePage() {
         </button>
       </form>
 
+      <section className="kb-transfer" aria-label="导入、导出与融合" style={{ margin: "12px 0" }}>
+        <div className="kb-transfer__row" style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginBottom: 8 }}>
+          <button type="button" className="kb-action" onClick={() => void handleImport()} disabled={locked}>
+            {TEXT.importAction}
+          </button>
+          <span className="muted">从导出的 ZIP 包恢复为新知识库（含副本、元数据与索引快照）</span>
+        </div>
+        <div className="kb-transfer__row" style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+          <label>
+            源库
+            <select value={mergeSource} onChange={(event) => setMergeSource(event.target.value)} disabled={locked} aria-label="融合源知识库">
+              <option value="">请选择</option>
+              {items.filter((entry) => entry.status !== "missing").map((entry) => (
+                <option key={entry.kb_id} value={entry.kb_id}>{entry.name}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            目标库
+            <select value={mergeTarget} onChange={(event) => setMergeTarget(event.target.value)} disabled={locked} aria-label="融合目标知识库">
+              <option value="">请选择</option>
+              {items.filter((entry) => entry.status !== "missing").map((entry) => (
+                <option key={entry.kb_id} value={entry.kb_id}>{entry.name}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            目标目录
+            <input
+              className="kb-form__input"
+              value={mergeDir}
+              onChange={(event) => setMergeDir(event.target.value)}
+              placeholder="merged（目标库内相对目录）"
+              aria-label="融合目标目录"
+              disabled={locked}
+            />
+          </label>
+          <label>
+            模式
+            <select value={mergeMode} onChange={(event) => setMergeMode(event.target.value as "copy" | "move")} disabled={locked} aria-label="融合模式">
+              <option value="copy">复制</option>
+              <option value="move">移动（完成后删除源库）</option>
+            </select>
+          </label>
+          <label>
+            冲突
+            <select value={mergeConflict} onChange={(event) => setMergeConflict(event.target.value as "skip" | "overwrite" | "rename")} disabled={locked} aria-label="融合冲突策略">
+              <option value="rename">重命名</option>
+              <option value="skip">跳过</option>
+              <option value="overwrite">覆盖</option>
+            </select>
+          </label>
+          <button type="button" className="kb-action" onClick={() => void handleMerge()} disabled={locked || items.length < 2}>
+            {TEXT.mergeAction}
+          </button>
+        </div>
+      </section>
+
       {loading ? (
         <p className="muted">{TEXT.loading}</p>
       ) : items.length === 0 ? (
@@ -374,6 +556,15 @@ export function KbManagePage() {
                 </p>
               </div>
               <div className="kb-item__actions">
+                <button
+                  type="button"
+                  className="kb-action"
+                  onClick={() => void handleExport(item)}
+                  disabled={busy || item.status === "missing"}
+                  title="导出为 ZIP（含副本、元数据、索引快照、manifest）"
+                >
+                  {TEXT.exportAction}
+                </button>
                 <button
                   type="button"
                   className="kb-action"

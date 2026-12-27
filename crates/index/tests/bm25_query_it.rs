@@ -121,6 +121,51 @@ async fn query_tokens_match_rel_path_for_title_search() {
     cleanup(root);
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn bilingual_alias_terms_match_english_content() {
+    let root = temp_dir("bilingual");
+    let store = IndexStore::bm25_only(root.join("tantivy"));
+    let kb = "kb-w6";
+    store.ensure_collection(kb, &cfg(kb)).await.expect("ensure");
+    store
+        .upsert(
+            kb,
+            &[
+                item(
+                    kb,
+                    1,
+                    "其他类型/Discrete+Mathematical+Structures.pdf",
+                    "Topics in Graph Theory\nThis chapter introduces graph theory.",
+                ),
+                item(
+                    kb,
+                    2,
+                    "其他类型/character.json",
+                    "{\"name\": \"Alice\", \"age\": 25}",
+                ),
+            ],
+        )
+        .await
+        .expect("upsert");
+    // 与 perknow-search glossary::expand_bilingual_query 生成的扩展查询同形：
+    // 中文词 → 英文别名（原样/小写/Title Case 由调用方拼接）。验证 BM25 端能命中英文正文。
+    let graph = store
+        .search_bm25_hits(kb, "图论 graph theory Graph Theory", 10)
+        .expect("search graph");
+    assert!(
+        graph.iter().any(|h| h.rel_path.ends_with(".pdf")),
+        "图论+graph theory 应命中 Graph Theory 段落"
+    );
+    let alice = store
+        .search_bm25_hits(kb, "爱丽丝 Alice alice", 10)
+        .expect("search alice");
+    assert!(
+        alice.iter().any(|h| h.rel_path.ends_with("character.json")),
+        "爱丽丝+Alice 应命中 character.json"
+    );
+    cleanup(root);
+}
+
 fn cleanup(root: std::path::PathBuf) {
     let _ = std::fs::remove_dir_all(root);
 }
