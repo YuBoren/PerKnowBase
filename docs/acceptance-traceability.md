@@ -91,3 +91,9 @@
 - 根因 Low Mandatory Level（仓库/受限解压目录）→ exe 低完整性 → WebView2 无法在 %LOCALAPPDATA% 建目录 → 0x8000FFFF 退出；管理员 High IL 可启动；非 SmartScreen。
 - 修复：随包 `启动 PerKnowBase.cmd`（复制 exe+ort 到 %LOCALAPPDATA%\PerKnowBase，PERKNOW_RESOURCES_DIR 指向本包 resources，WEBVIEW2_USER_DATA_FOLDER 指向 LocalAppData）；README 情况 A/B（SmartScreen vs Low IL）与 icacls 检查。
 - 实测（Low IL 仓库内、非管理员）：launcher 启动后窗口标题 PerKnowBase、MainWindowHandle≠0、WS≈193MB。新包 704,642,711 B，SHA-256 873e805d…6493。
+
+### 便携包反馈（2026-12-27 晚，DEC-20261227-71）
+- sidecar spawn 加 Windows CREATE_NO_WINDOW（0x08000000）→ 不再弹 python.exe 控制台（关闭窗口杀死 sidecar 导致解析失败）。
+- KB create worker 发 index://status（Indexing 进度 → 最终 Idle/Stale）。
+- 随包 Python sidecar 协议实测：initialize OK；md/xlsx/548 页 PDF（106.9s）parse OK。E:\test\测试数据 建库失败根因=关闭 python 窗口杀 sidecar。
+- 验证：kb 13 / pipeline 24 lib tests、clippy/fmt；新包重打。

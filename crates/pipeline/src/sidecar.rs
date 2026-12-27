@@ -155,6 +155,14 @@ impl SidecarTransport {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        // W6：GUI 进程（便携包/desktop）启动控制台程序 python.exe 时不要弹黑窗。
+        // 不设置时每个 sidecar（解析）子进程都会弹出一个 python.exe 控制台窗口；
+        // 用户关闭该窗口会杀掉解析进程 → 解析失败/重试再弹窗。
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
 
         let mut child = command.spawn().map_err(|error| {
             // 不拼路径（BAN-16）：只报 error kind。

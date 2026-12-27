@@ -70,6 +70,7 @@
 
 | 编号 | 标题 | 状态 | 影响 | 契约版本 |
 |---|---|---|---|---|
+| DEC-20261227-71 | W6 便携包反馈：sidecar 子进程 CREATE_NO_WINDOW（消除 python.exe 黑窗/关闭致解析失败）、建库期间推送 index://status | Accepted | A、C | — |
 | DEC-20261227-70 | 便携包双击无反应根因：Low Mandatory Level 继承（WebView2 无法建窗）→ 随包“启动 PerKnowBase.cmd”（复制 exe 到 %LOCALAPPDATA% 普通完整性启动）+ README 说明 | Accepted | A、D | — |
 | DEC-20261227-69 | W6 便携包完善：内嵌 Python 3.12 解析运行时（免装 Python）、用户向 README 重写（app_data 路径/模型格式/SmartScreen）、移除 W4 术语 | Accepted | A、C、D | — |
 | DEC-20261227-68 | W6 验收反馈（三轮）：重建/融合后自动重开当前库、index://status 状态事件、高级配置注释与待重建提示、导出 save 权限 | Accepted | A、B、C、D | — |
@@ -219,6 +220,22 @@
 **后续（2026-12-26 晚，A 审计复测）**：`bench/run-perf.ps1` 修复后当前 HEAD 实跑，性能与缓存/预热核心改动通过回归与 P-01 绝对预算（p95≈42.7–45.6ms）；但 P-04 不同查询 5 并发比值 1.86×–2.03× 未复现 B 的 1.12×，W6-A3 跟踪；W5-B2 体积/导出导入改善可复现（快照约 107.06 MiB）。详见 DEC-20261226-64 后续与 `bench/README.md`。
 
 **回滚**：去掉 QueryCache/QueryBatcher、`prewarm` 调用、后台历史线程（回同步写）与各缓存即回 W4 行为；快照格式未变，无需数据迁移。
+
+---
+
+### DEC-20261227-71 W6 便携包反馈：sidecar 子进程 CREATE_NO_WINDOW（消除 python.exe 黑窗/关闭致解析失败）、建库期间推送 index://status
+
+- 日期：2026-12-27　决策者：A　状态：Accepted　契约版本：—（无字段/表变更；新增发送已有 index://status）
+- 影响：A（apps/desktop 无改）、C（crates/pipeline、crates/kb）；通知 @C @D　确认：用户 2026-12-27 便携包反馈　关联：W6-A1/A2、DEC-20261227-69/70
+
+**问题与修复**：
+- ① **点击按钮弹出 “python.exe” 黑窗、关闭后有时重新弹起**：`SidecarTransport::spawn`（crates/pipeline/src/sidecar.rs）用 `Command::new(python)` 启动控制台程序，未设 Windows `CREATE_NO_WINDOW` → 从 GUI 进程（便携包 exe）启动 sidecar 时每次解析都新开一个 python.exe 控制台窗口；用户关闭窗口 = 杀死解析子进程 → 当前/后续 parse_file 失败，下一次调用 transport 重启 sidecar 再弹窗（“关闭后有时又弹起”）。修复：Windows 下 `use std::os::windows::process::CommandExt; command.creation_flags(0x0800_0000)`（与 `crates/index/src/proc.rs` 的 qdrant 启动一致）。
+- ② **建库时底栏“索引：就绪”不及时更新**：`KbServiceImpl::create` 的 worker 只发 `kb://op-progress`，从未发 `index://status`（之前只有 settings/rebuild 发送）。修复：入库 `ingest_progress` 每步发 `IndexState::Indexing {indexed=done,total, failed:0}`；开始入库发 Indexing(0, copied_files)；入库结束发最终状态：成功 → Idle；有失败（summary.failed>0 / 状态 PartialFailed）→ Stale；取消 → Idle（该库随后清理）；无 ingest 数据不发。底部状态栏现在创建期间显示“索引中（done/total）”，结束回到“就绪/索引需重建”。
+- ③ **用 E:\\test\\测试数据 新建库失败、块/向量=0、无法检索**：根因与①相同——弹出的 python.exe 控制台被用户关闭 → sidecar 被杀 → parse_file 全部失败 → ingest summary.failed=N、indexed=0 → kb.stats chunks/vectors=0（之前 dev 用系统 python 时控制台挂在终端下没黑窗，便携包用随包 python.exe 才显现）。修①后 sidecar 无窗口、无人误关；另已实测随包 Python（resources/python/python.exe）sidecar 协议：initialize OK；parse_file markdown 210ms/2 blocks、xlsx 829ms/1 block、10MB 548 页 PDF 106.9s/548 blocks（<300s timeout）；所以问题不在随包 Python 本身，而在控制台窗口被关闭。修复后新建库应从“索引中”推进到“就绪”，块/向量正常。
+
+**验证**：cargo fmt；clippy workspace（修复 if_same_then_else lint）；`cargo test -p perknow-kb --lib` 13 passed、`perknow-pipeline --lib` 24 passed；随包 Python sidecar 手动协议测试（initialize/parse_file）通过；新便携包见 STATUS W6-A1（修后重打 + -Smoke）。
+**限制**：548 页 PDF 解析 ~107s，且 2200+ 长块 CPU 嵌入需数分钟——建库期间请等待“索引中”进度走完（部分失败会显示“索引需重建”）。
+**回滚**：去掉 creation_flags 行；删除 create 中的 index_status emit。无 schema/契约变化。
 
 ---
 

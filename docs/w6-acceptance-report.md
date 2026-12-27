@@ -286,3 +286,12 @@ powershell -ExecutionPolicy Bypass -File scripts/package-windows.ps1 -SkipBuild 
 - README 第二节拆为情况 A（SmartScreen：Unblock-File/更多信息→仍要运行/SHA-256）与情况 B（Low IL：用启动 cmd / 解压到普通目录 / 临时管理员，附 `icacls` 检查方法）。
 - **验证（本机 Low IL 仓库内、非管理员）**：运行 launcher → PerKnowBase 进程存活、窗口标题 PerKnowBase、MainWindowHandle≠0、WorkingSet≈193MB。
 - 新便携包：**704,642,711 B，SHA-256 `873e805d…6493`**；`-Smoke` exit 0 / ok=true。
+
+---
+
+## 14. 便携包反馈修复（2026-12-27 晚，DEC-20261227-71）
+
+- **python.exe 黑窗**：`crates/pipeline/src/sidecar.rs` 的 spawn 未设 Windows `CREATE_NO_WINDOW` → GUI 进程启动 sidecar 每次弹 python.exe 控制台；关闭窗口=杀解析进程 → 解析失败并再弹窗。修复：`CommandExt::creation_flags(0x0800_0000)`。
+- **建库底栏一直“就绪”**：create worker 增发 `index://status`：入库中 Indexing(done,total)、开始 Indexing(0,copied_files)、结束 Idle（成功）/Stale（有失败）/Idle（取消）。
+- **E:\\test\\测试数据 建库失败/0 块 0 向量**：根因＝① 用户关闭 python 黑窗杀掉 sidecar → 全部 parse 失败。修后无窗口可关；随包 Python sidecar 实测：initialize OK；md 210ms/2 块、xlsx 829ms/1 块、548 页 PDF 106.9s/548 块（<300s）。大型 PDF 全量建库仍需数分钟（解析 ~107s + 嵌入）。
+- 验证：fmt、clippy workspace、kb 13 / pipeline 24 lib tests；新便携包 **704643271 B，SHA-256 `95d8f5e5…6ee8`**，`-Smoke` exit 0 / ok=true。

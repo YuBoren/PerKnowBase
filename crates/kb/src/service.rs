@@ -429,9 +429,26 @@ impl KnowledgeBaseService for KbServiceImpl {
                     let mut cancelled = false;
                     let ingest_progress = |done: u32, total: u32| {
                         progress("indexing", done, total);
+                        // W6：建库入库期间实时推送 index://status（状态栏“索引中”/进度），刷新旧版一直“就绪”。
+                        let _ = events.emit(Event::index_status(&IndexStatusEvent {
+                            kb_id: worker_kb_id.clone(),
+                            indexed: u64::from(done),
+                            total: u64::from(total),
+                            failed: 0,
+                            state: IndexState::Indexing,
+                            last_error: None,
+                        }));
                     };
                     if let Some(deps) = ingest.as_ref() {
                         progress("indexing", 0, 0);
+                        let _ = events.emit(Event::index_status(&IndexStatusEvent {
+                            kb_id: worker_kb_id.clone(),
+                            indexed: 0,
+                            total: copied_files,
+                            failed: 0,
+                            state: IndexState::Indexing,
+                            last_error: None,
+                        }));
                         let runtime = tokio::runtime::Builder::new_current_thread()
                             .enable_all()
                             .build();
@@ -469,6 +486,28 @@ impl KnowledgeBaseService for KbServiceImpl {
                                     serde_json::json!(format!("runtime: {error}"));
                             }
                         }
+                    }
+                    // 建库入库结束：推送最终 index://status（成功=Idle；有失败=Stale；无 ingest 数据=跳过）。
+                    if result.get("indexed").is_some() {
+                        let indexed_final = result["indexed"].as_u64().unwrap_or(0);
+                        let failed_final = result["failed"].as_u64().unwrap_or(0) as u32;
+                        let skipped_final = result["skipped"].as_u64().unwrap_or(0);
+                        let final_state = if status == OpStatus::Succeeded
+                            || cancelled
+                            || worker_cancel.is_cancelled()
+                        {
+                            IndexState::Idle
+                        } else {
+                            IndexState::Stale
+                        };
+                        let _ = events.emit(Event::index_status(&IndexStatusEvent {
+                            kb_id: worker_kb_id.clone(),
+                            indexed: indexed_final,
+                            total: indexed_final + u64::from(failed_final) + skipped_final,
+                            failed: failed_final,
+                            state: final_state,
+                            last_error: None,
+                        }));
                     }
                     if cancelled || worker_cancel.is_cancelled() {
                         cleanup_cancelled(&app, &worker_kb_id, &root);
