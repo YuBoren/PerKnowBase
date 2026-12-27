@@ -131,6 +131,15 @@ try {
         }
     }
 
+    # 随包 Python 运行时（文档解析 sidecar）：不存在时调用 prepare-python-runtime.ps1 生成
+    $pythonRuntime = Join-Path $root ".tmp\python-embed\runtime"
+    if (-not (Test-Path -LiteralPath (Join-Path $pythonRuntime "python.exe"))) {
+        Write-Host "== prepare python runtime =="
+        & (Join-Path $PSScriptRoot "prepare-python-runtime.ps1")
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $pythonRuntime "python.exe"))) { throw "随包 Python 运行时准备失败（scripts\prepare-python-runtime.ps1）" }
+    }
+    Copy-Item -LiteralPath $pythonRuntime -Destination (Join-Path $resources "python") -Recurse -Force
+
     $manifest = @{
         schema = 1
         product = "PerKnowBase"
@@ -138,24 +147,15 @@ try {
         platform = "windows-x64"
         built_at = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
         models_included = (-not $NoModels)
+        python_runtime = $true
         files = $manifestFiles
     }
     $manifest | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $resources "manifest.json") -Encoding UTF8
 
-    $readmeLines = @(
-        "PerKnowBase $Version (Windows x64 便携包)",
-        "",
-        "启动：双击 PerKnowBase.exe。首次启动会把随包 qdrant.exe 复制到 <app_data>\qdrant\bin（约 90MB），随后探测到它就启用向量通道。",
-        "数据目录：默认 %APPDATA%\com.perknowbase.desktop；可用环境变量 PERKNOW_APP_DATA 指定（便携用法：在命令行先 set PERKNOW_APP_DATA=<本目录>\data 再启动）。",
-        "随包资源：onnxruntime.dll（1.17.3，与 exe 同目录）；resources\qdrant\bin\qdrant.exe；resources\models\...（models_included=true 时）。",
-        "瘦包（-NoModels）：把 distiluse-base-multilingual-cased-v2 与 multilingual-clip-vit-b32 两个模型目录放到 <app_data>\models\，或设置 PKE_EMBED_MODEL_DIR / PKE_IMAGE_MODEL_DIR。缺模型时应用会明确报错，不会降级到占位模型。",
-        "自检：运行 self-check.cmd，或 PerKnowBase.exe --self-check --self-check-out self-check.json（退出码 0=通过；2=资源/模型不可用；报告含 model_id/dim）。",
-        "环境变量覆盖：ORT_DYLIB_PATH / PERKNOW_ORT_DYLIB（ORT 动态库）；PKE_EMBED_MODEL_DIR / PKE_IMAGE_MODEL_DIR（模型目录）；PERKNOW_APP_DATA（数据目录）；PERKNOW_RESOURCES_DIR（随包资源根）。",
-        "",
-        "许可：PerKnowBase 代码 MIT OR Apache-2.0；ONNX Runtime MIT；Qdrant Apache-2.0；distiluse-base-multilingual-cased-v2（sentence-transformers）Apache-2.0；multilingual-clip-vit-b32 = CLIP ViT-B/32 视觉塔 + clip-ViT-B-32-multilingual-v1 文本塔，Apache-2.0。详见仓库 LICENSES/THIRD-PARTY.md。",
-        "MinerU sidecar（AGPL-3.0）不在本便携包内；W4 支持的格式走 native 解析路径，不链接 MinerU。"
-    )
-    Set-Content -LiteralPath (Join-Path $stage "README.txt") -Value ($readmeLines -join [Environment]::NewLine) -Encoding UTF8
+    $readmeTemplate = Join-Path $root "docs\portable-readme.txt"
+    if (-not (Test-Path -LiteralPath $readmeTemplate)) { throw "README template not found: $readmeTemplate" }
+    $readme = (Get-Content -Raw -LiteralPath $readmeTemplate -Encoding UTF8).Replace("{{VERSION}}", $Version)
+    Set-Content -LiteralPath (Join-Path $stage "README.txt") -Value $readme -Encoding UTF8
 
     $cmdLines = @(
         "@echo off",

@@ -366,3 +366,8 @@ CI 作业（`.github/workflows/ci.yml`）：`rust`（fmt+clippy+test）→ `cont
 | `bench/measure-window.ps1` | 便携包真实窗口冷启动（P-06）与空闲内存（P-05）测量（输出 `bench/artifacts/window-perf.json`） |
 | `bench/artifacts/window-perf.json` | 本机实测结果（window_ms 6864.3 / working_set_mb 1126.2） |
 | `bench/README.md` „W6 复测结果“ 段 | P-01 36.92ms / P-02 ≈354 页/分 / P-04 2.24× 未达标 |
+
+## 10. 便携包与内嵌 Python（W6）
+
+- `docs/portable-readme.txt`：便携包 `README.txt` 模板（用户向；数据目录/模型格式/SmartScreen/环境变量/许可），打包时替换 `{{VERSION}}`。
+- `scripts/prepare-python-runtime.ps1`：生成 `.tmp/python-embed/runtime`（python-3.12.1-embed-amd64 + parser 依赖 + perknow_parsers）→ 打包进 `resources/python/`；`services.rs::sidecar_config` 优先使用随包 Python。

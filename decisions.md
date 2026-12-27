@@ -70,6 +70,7 @@
 
 | 编号 | 标题 | 状态 | 影响 | 契约版本 |
 |---|---|---|---|---|
+| DEC-20261227-69 | W6 便携包完善：内嵌 Python 3.12 解析运行时（免装 Python）、用户向 README 重写（app_data 路径/模型格式/SmartScreen）、移除 W4 术语 | Accepted | A、C、D | — |
 | DEC-20261227-68 | W6 验收反馈（三轮）：重建/融合后自动重开当前库、index://status 状态事件、高级配置注释与待重建提示、导出 save 权限 | Accepted | A、B、C、D | — |
 | DEC-20261227-67 | W6 验收反馈（二轮）：补 UI 导入/导出/融合入口、图片筛选含抽取图、中英双语 BM25 别名扩展 | Accepted | A、B、C、D | — |
 | DEC-20261227-66 | W6 验收反馈修复：文本筛选排除抽取图/跳过图片通道、BM25 析取+文件名检索、PDF 解析超时 60→300s、建库重复提交锁定、状态栏文案 | Accepted | A、B、C、D | — |
@@ -217,6 +218,30 @@
 **后续（2026-12-26 晚，A 审计复测）**：`bench/run-perf.ps1` 修复后当前 HEAD 实跑，性能与缓存/预热核心改动通过回归与 P-01 绝对预算（p95≈42.7–45.6ms）；但 P-04 不同查询 5 并发比值 1.86×–2.03× 未复现 B 的 1.12×，W6-A3 跟踪；W5-B2 体积/导出导入改善可复现（快照约 107.06 MiB）。详见 DEC-20261226-64 后续与 `bench/README.md`。
 
 **回滚**：去掉 QueryCache/QueryBatcher、`prewarm` 调用、后台历史线程（回同步写）与各缓存即回 W4 行为；快照格式未变，无需数据迁移。
+
+---
+
+### DEC-20261227-69 W6 便携包完善：内嵌 Python 3.12 解析运行时（免装 Python）、用户向 README 重写（app_data 路径/模型格式/SmartScreen）、移除 W4 术语
+
+- 日期：2026-12-27　决策者：A　状态：Accepted　契约版本：—（无契约/依赖声明变化；新增随包分发 Python 运行时）
+- 影响：A（scripts/、apps/desktop、docs/）、C（python/parsers 打进便携包）、D（文档）　通知 @B @C @D　确认：用户 2026-12-27 便携包验收反馈　关联：W6-A1/A6、DEC-20261227-65/66/68
+
+**修复**：
+- ① **便携包此前不含 Python 解析运行时**（`sidecar_config` 开发态用系统 `python` + 仓库 `python/parsers/src`）→ 换机后所有文档解析都会失败，与“可独立运行”不符。新增：
+  - `scripts/prepare-python-runtime.ps1`：下载 python.org **python-3.12.1-embed-amd64.zip**，解压到 `.tmp/python-embed/runtime`；改 `python312._pth`（加入 `Lib\site-packages`、`import site`）；用宿主 Python 的 pip 以 `--target runtime\Lib\site-packages` 安装固定版本 `pypdf==7.4.2 python-docx==1.2.0 openpyxl==3.1.5 lxml==5.3.0 typing_extensions==4.16.0 et-xmlfile==2.0.0`；把 `python/parsers/src/perknow_parsers` 复制进 site-packages（embed 的 `._pth` 是 isolated 模式，忽略 PYTHONPATH，必须进 site-packages）；用 embed `python.exe` 自检 import。
+  - `scripts/package-windows.ps1`：runtime 不存在时调用上面的脚本；把 runtime 整目录复制到 `resources/python/`；manifest 增 `python_runtime: true`。
+  - `apps/desktop/src-tauri/src/services.rs::sidecar_config`：优先级 `PERKNOW_PARSERS_PYTHONPATH`（显式覆盖）→ 随包 `<resources>/python/python.exe`（program=该 exe，不再需 PYTHONPATH）→ 开发态仓库 `python/parsers/src`。这样便携包不要求本机安装 Python。
+  - `LICENSES/THIRD-PARTY.md` 增 §1c：Python 3.12.1 embeddable（PSF-2.0）+ 上述解析依赖（§1b 同版本），随包分发；zip 由 685,722,755 B 增至 **704,641,727 B**（+18.9MB）。
+  - 验证：解包后 `resources\python\python.exe -c "import perknow_parsers, pypdf, docx, openpyxl, lxml"` 通过；`-Smoke`（self-check）exit 0 / ok=true。
+- ② **便携包 README 重写**：模板移到 `docs/portable-readme.txt`（`{{VERSION}}` 占位，打包时以 `-Encoding UTF8` 读取替换；PS 5.1 读无 BOM 文件会按 ANSI 解码——已修并给模板加 BOM）。内容：
+  - 明确 **`<app_data>` = 应用数据目录**，Windows 默认 `%APPDATA%\com.perknowbase.desktop`（即 `C:\Users\<用户名>\AppData\Roaming\com.perknowbase.desktop`；**不是** `%LOCALAPPDATA%`），`PERKNOW_APP_DATA` 可覆盖；`self-check.cmd` 用 `<解压目录>\data`。
+  - **模型格式**：文本 `distiluse-base-multilingual-cased-v2\{model_quantized.onnx,vocab.txt}`（WordPiece，inputs `input_ids`/`attention_mask` int64，输出 last_hidden_state [batch,seq,768]，mean-pool+L2；`PKE_EMBED_MODEL_ID/DIM/DIR`）；图片 `multilingual-clip-vit-b32\{vision_model_quantized.onnx,text_model.onnx,vocab.txt}`（pixel_values [batch,3,224,224]→512；text 模型第 2 输出 sentence_embedding 512；`PKE_IMAGE_MODEL_DIR/ID`）；缺文件/维度不符会明确报错。
+  - 环境变量表、自检、常见故障、许可、内嵌 Python。
+  - 删除“W4 支持的格式走 native 解析路径”等开发术语：改为“文档解析由独立的本机子进程完成：内嵌 Python 3.12 运行时 + perknow_parsers（pypdf/python-docx/openpyxl/lxml）；支持格式 …；本应用不使用也不包含 MinerU（第三方 PDF/文档解析引擎，AGPL-3.0 许可）。”
+  - **SmartScreen**：说明便携包未做代码签名（需受信任 CA 证书）；被拦时先对 zip `Unblock-File`（或右键属性→解除锁定）再解压，或在提示中点“更多信息 → 仍要运行”；并给出 `Get-FileHash … -Algorithm SHA256` 校验方法；脚本无法绕过 SmartScreen，彻底消除需代码签名。
+- 同步更新根 README 便携包段落、scripts/README.md、docs/project-structure.md、AGENTS §11。
+
+**回滚**：删 prepare-python-runtime.ps1 与 package 中 runtime 复制；sidecar_config 恢复仅 env/仓库路径；删 docs/portable-readme.txt 恢复内嵌 README 数组。无 schema/契约变更。
 
 ---
 

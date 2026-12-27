@@ -267,3 +267,12 @@ powershell -ExecutionPolicy Bypass -File scripts/package-windows.ps1 -SkipBuild 
 
 - 验证：UI typecheck/lint、65 tests、E2E 24 passed；kb 13 / settings 6；fmt/clippy；便携包重打：685,722,755 B，SHA-256 `7ed02d88…8062`，`-Smoke` exit 0 / ok=true。
 - 未做/限制：Embedding 运行期热切换（仍环境变量+重启）；`index://status` 仅 settings 与 rebuild 发送（sync 状态仍走 sync://progress）；chunk strategy 仅 recursive 实际生效。
+
+---
+
+## 12. 便携包完善（2026-12-27 晚，DEC-20261227-69）
+
+- **内嵌 Python 3.12 解析运行时**：此前便携包不含 Python，换机后 sidecar 解析（所有文件）会失败。新增 `scripts/prepare-python-runtime.ps1` → 打包进 `resources/python/`（embedded 3.12.1 + pypdf/python-docx/openpyxl/lxml 等 + perknow_parsers）；`services.rs::sidecar_config` 优先使用随包 Python（其次 env 覆盖，最后开发态仓库路径）。解包 `resources\python\python.exe -c "import perknow_parsers, pypdf, docx, openpyxl, lxml"` 通过；LICENSES §1c 增 PSF-2.0 Python 运行时。
+- **便携包 README 重写**（`docs/portable-readme.txt` 模板）：明确 `<app_data>` = `%APPDATA%\com.perknowbase.desktop`（Roaming，不是 %LOCALAPPDATA%；可用 PERKNOW_APP_DATA 覆盖）；给出模型目录的文件名/ONNX 输入输出/维度/环境变量格式；补环境变量、自检、排错、许可；删除 W4/MinerU 腔调，改为用户表述（本机子进程 Python 解析组件；不含 MinerU）。
+- **SmartScreen**：README 说明未代码签名（需受信任证书）；给出 Unblock-File zip → 解压 → 双击；或“更多信息 → 仍要运行”；并给出 SHA-256 校验命令；脚本无法绕过。
+- 新便携包：`dist/PerKnowBase-0.1.0-win-x64.zip` **704,641,727 B，SHA-256 `36ea30ac…8949`**（含 Python runtime，比上一版 +18.9MB）；`-Smoke` exit 0 / ok=true；manifest `python_runtime: true`。

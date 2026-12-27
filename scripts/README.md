@@ -14,6 +14,7 @@
 | `check-migrations.ps1` | A | 迁移版本连续单调、空库顺序执行、表/索引建成、`SCHEMA_VERSION` 一致 | PowerShell + `python`（sqlite3） |
 | `check-migrations.py` | A | 被上一个脚本调用：在临时库上执行两条链 | `python` |
 | `check-licenses.ps1` | A | 声明的第三方依赖都已登记 `LICENSES/THIRD-PARTY.md` | PowerShell |
+| `prepare-python-runtime.ps1` | A | W6：准备便携包内嵌的 Python 3.12 解析运行时（下载 embeddable zip → pip 装 pypdf/python-docx/openpyxl/lxml 等 → 把 perknow_parsers 放进 site-packages）到 `.tmp/python-embed/runtime`；`package-windows.ps1` 会自动调用 |
 | `package-windows.ps1` | A | W5-A1：构建 release 并把 exe + `onnxruntime.dll` + `qdrant.exe` + 模型（可 `-NoModels`）打成 `dist/PerKnowBase-<ver>-win-x64.zip`；`-Smoke` 解压后用全新 `app_data` 跑 `--self-check` | PowerShell + `cargo`/`pnpm`（`-SkipBuild` 可跳过）；资源来自本机缓存或环境变量 |
 | `gen-types.ps1`（+ `gen-types.mjs`） | D | 生成 `apps/ui/src/lib/tauri-api`：ts-rs 导出 DTO 类型，`gen-types.mjs` 从契约 §4/§5 生成命令 client/事件映射/版本常量（产物禁止手改） | `cargo`（`perknow-contracts` 的 `ts` 特性）+ `node` |
 

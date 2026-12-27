@@ -87,6 +87,12 @@
 | reqwest | LLM HTTP 客户端（`crates/llm`，0.12 rustls-tls，已确认，DEC-20261219-47） | B | MIT OR Apache-2.0 |
 | image | 图片解码（`crates/pipeline`） | B | 已引入（0.25，MIT OR Apache-2.0，见 §1，DEC-20261221-53） |
 
+### 1c. 便携包内嵌 Python 运行时（W6）
+
+| 组件 | 版本 | 许可 | 用途 |
+|---|---|---|---|
+| Python（内嵌运行时，Windows embeddable 3.12.1） | 3.12.1（python.org `python-3.12.1-embed-amd64.zip`，约 11MB；解压后放进便携包 `resources\python\`） | PSF-2.0 | 文档解析 sidecar 的 Python 解释器；随包一起去重分发（W6，DEC-20261227-69） |
+
 ## 4. 打包与运行时
 
 | 组件 | 版本 | 许可 | 用途 |
@@ -104,4 +110,5 @@
 > **W5-A1 便携包随包组件复核（2026-12-26）**：`PerKnowBase.exe`（本项目 MIT OR Apache-2.0）+ `onnxruntime.dll` 1.17.3（MIT）+ `resources/qdrant/bin/qdrant.exe` 1.20.4（Apache-2.0）+ `resources/models/**`（文本塔/视觉塔许可与上表一致）。
 > 这些二进制与模型**不入库**，由 `scripts/package-windows.ps1` 从本机缓存（`.tmp/ort-win`、`.tmp/qdrant-dist`、`.tmp/appdata/models`）或环境变量指定的路径暂存；包内 `resources/manifest.json` 记录每个文件的 size + SHA-256。
 > Python sidecar（pypdf/python-docx/openpyxl/lxml 等，§1b）与 MinerU 不在便携包内：W4 支持格式走 native 解析（`crates/pipeline`），不链接 MinerU。
+> W6 便携包内嵌 Python 运行时（python-3.12.1-embed-amd64，PSF-2.0）及解析依赖（§1b 同版本：pypdf/python-docx/openpyxl/lxml/et_xmlfile/typing_extensions，装进 `resources/python/Lib/site-packages`）+ `perknow_parsers` 源码包（本项目许可）；共 6 个 Python 依赖随包分发。
 > 许可复核结论：§1 Rust、§1b Python、§2 前端、§4 运行时表均无缺失条目；`qdrant-client` 从未引入（已从计划表删除）。

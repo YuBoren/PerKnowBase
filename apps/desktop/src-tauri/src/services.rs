@@ -69,16 +69,33 @@ impl AppPaths {
     }
 }
 
-/// W1 sidecar 配置：优先环境变量；开发态回退到仓库内 `python/parsers/src`。
+/// sidecar 配置：
+/// 1) `PERKNOW_PARSERS_PYTHONPATH`（开发/高级覆盖）→ `python -m perknow_parsers`；
+/// 2) 便携包随包 Python 运行时（`<resources>/python/python.exe`，依赖与 perknow_parsers 已装进 site-packages）；
+/// 3) 开发态回退仓库内 `python/parsers/src`。
 fn sidecar_config(paths: &AppPaths) -> SidecarConfig {
-    let python_path = std::env::var_os("PERKNOW_PARSERS_PYTHONPATH")
-        .map(PathBuf::from)
-        .or_else(|| {
-            let path =
-                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../python/parsers/src");
-            path.is_dir().then_some(path)
-        });
-    let mut config = SidecarConfig::development(python_path);
+    let mut config = if let Some(python_path) =
+        std::env::var_os("PERKNOW_PARSERS_PYTHONPATH").map(PathBuf::from)
+    {
+        SidecarConfig::development(Some(python_path))
+    } else if let Some(python) = bundled_resources_dir()
+        .map(|resources| {
+            resources.join("python").join(if cfg!(windows) {
+                "python.exe"
+            } else {
+                "python3"
+            })
+        })
+        .filter(|python| python.is_file())
+    {
+        let mut config = SidecarConfig::development(None);
+        config.program = python.to_string_lossy().to_string();
+        config
+    } else {
+        let repo_path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../python/parsers/src");
+        SidecarConfig::development(repo_path.is_dir().then_some(repo_path))
+    };
     config.cache_root = Some(paths.app_data.join("tmp"));
     config
 }

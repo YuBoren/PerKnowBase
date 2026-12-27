@@ -81,3 +81,8 @@
 - KbAdvancedSettings：页内待重建提示（原因 old→new + 立即重建/稍后）；策略/字段注释（标注 semantic/parent_child/ast 与 recursive 等价）；“更换 Embedding 模型…”说明按钮（限制：需 env+重启，无热切换）。
 - 导出无反应：capabilities 增 dialog:allow-save；save()/open() 包 try/catch。
 - 验证：UI 65 + E2E 24；kb 13 / settings 6；fmt/clippy。
+
+### 便携包完善（2026-12-27 晚，DEC-20261227-69）
+- 便携包内嵌 Python 3.12.1 解析运行时（scripts/prepare-python-runtime.ps1 → resources/python/；services.rs sidecar_config 优先随包 Python；LICENSES §1c PSF-2.0）；解包 import 通过；-Smoke exit 0。
+- docs/portable-readme.txt 重写：<app_data>=%APPDATA%\com.perknowbase.desktop（非 %LOCALAPPDATA%）；模型格式/ONNX 输入输出/维度；环境变量；SmartScreen（Unblock-File / 更多信息-仍要运行 / SHA-256 校验）；删除 W4 术语，改写 MinerU 表述。
+- 新包 704,641,727 B，SHA-256 36ea30ac…8949。
