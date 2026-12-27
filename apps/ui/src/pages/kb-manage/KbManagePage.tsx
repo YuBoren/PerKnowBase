@@ -1,5 +1,5 @@
 import type { FormEvent } from "react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 
 import { EmptyState } from "../../components/EmptyState";
@@ -27,6 +27,7 @@ const TEXT = {
   namePlaceholder: "知识库名称",
   sourcePlaceholder: "源目录绝对路径（会完整复制，不修改源文件）",
   create: "从目录建库",
+  createBusy: "建库中…",
   loading: "加载中…",
   emptyTitle: "还没有知识库",
   emptyHint: "填名称与源目录后点“从目录建库”。",
@@ -70,6 +71,12 @@ export function KbManagePage() {
   const [items, setItems] = useState<KbSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  // W6 修复：建库按钮的禁用必须持续到 `kb://op-done`（而不是 list 轮询 10s 超时后自动解除）。
+  // creatingOpId 非空期间表单与列表操作保持锁定；另用 ref 防止状态更新前的双击重复提交。
+  const [creatingOpId, setCreatingOpId] = useState<string | null>(null);
+  const submitLockRef = useRef(false);
+  const doneCreateOps = useRef<Set<string>>(new Set());
+  const locked = busy || creatingOpId !== null;
   const [error, setError] = useState<AppError | null>(null);
   const [retry, setRetry] = useState<(() => void) | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -108,6 +115,11 @@ export function KbManagePage() {
   const handleOpDone = useCallback(
     (event: KbOpDoneEvent) => {
       setProgress(null);
+      if (event.kind === "kb_create") {
+        // 建库终态（成功/部分失败/失败/取消）都会到这里：解除表单锁定。
+        doneCreateOps.current.add(event.op_id);
+        setCreatingOpId(null);
+      }
       if (event.status === "failed") {
         setError(event.error);
         setNotice(null);
@@ -127,6 +139,10 @@ export function KbManagePage() {
   useKbOpDone(handleOpDone);
 
   const runCreate = useCallback(async (kbName: string, kbSource: string) => {
+    if (submitLockRef.current) {
+      return;
+    }
+    submitLockRef.current = true;
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -140,17 +156,26 @@ export function KbManagePage() {
       setName("");
       setSourceDir("");
       setNotice(`建库已开始（${handle.op_id}）。${TEXT.refreshNote}`);
+      setCreatingOpId(handle.op_id);
+      // op-done 可能先于本次状态更新到达：用已完成集合避免永远锁定。
+      if (doneCreateOps.current.has(handle.op_id)) {
+        setCreatingOpId(null);
+      }
       setItems(await pollList((list) => list.some((item) => item.kb_id === handle.kb_id)));
     } catch (failure) {
       setError(failure as AppError);
       setRetry(() => () => void runCreate(kbName, kbSource));
     } finally {
+      submitLockRef.current = false;
       setBusy(false);
     }
   }, []);
 
   async function handleCreate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (locked) {
+      return;
+    }
     const trimmedName = name.trim();
     const trimmedSource = sourceDir.trim();
     if (!trimmedName || !trimmedSource) {
@@ -270,7 +295,7 @@ export function KbManagePage() {
             type="button"
             className="kb-action"
             onClick={handleRefresh}
-            disabled={busy}
+            disabled={locked}
             title={currentKbId ? "刷新列表并同步当前知识库的文件变化" : "刷新知识库列表"}
           >
             {TEXT.refresh}
@@ -283,7 +308,7 @@ export function KbManagePage() {
           <span>{errorText(error)}</span>
           <span style={{ opacity: 0.7, marginLeft: 8 }}>[{error.code}]</span>
           {error.retryable && retry ? (
-            <button type="button" className="kb-action" onClick={retry} disabled={busy}>
+            <button type="button" className="kb-action" onClick={retry} disabled={locked}>
               {t("common.retry")}
             </button>
           ) : null}
@@ -308,7 +333,7 @@ export function KbManagePage() {
           onChange={(event) => setName(event.target.value)}
           placeholder={TEXT.namePlaceholder}
           aria-label={TEXT.namePlaceholder}
-          disabled={busy}
+          disabled={locked}
         />
         <input
           className="kb-form__input kb-form__input--wide"
@@ -316,13 +341,13 @@ export function KbManagePage() {
           onChange={(event) => setSourceDir(event.target.value)}
           placeholder="选择或输入源目录（会完整复制，不修改源文件）"
           aria-label={TEXT.sourcePlaceholder}
-          disabled={busy}
+          disabled={locked}
         />
-        <button type="button" className="kb-action" onClick={() => void chooseSourceDir()} disabled={busy}>
+        <button type="button" className="kb-action" onClick={() => void chooseSourceDir()} disabled={locked}>
           选择目录
         </button>
-        <button type="submit" className="kb-form__submit" disabled={busy}>
-          {TEXT.create}
+        <button type="submit" className="kb-form__submit" disabled={locked}>
+          {creatingOpId ? TEXT.createBusy : TEXT.create}
         </button>
       </form>
 
@@ -361,7 +386,7 @@ export function KbManagePage() {
                   type="button"
                   className="kb-action kb-action--danger"
                   onClick={() => void handleDelete(item)}
-                  disabled={busy}
+                  disabled={locked}
                 >
                   {TEXT.remove}
                 </button>

@@ -70,6 +70,7 @@
 
 | 编号 | 标题 | 状态 | 影响 | 契约版本 |
 |---|---|---|---|---|
+| DEC-20261227-66 | W6 验收反馈修复：文本筛选排除抽取图/跳过图片通道、BM25 析取+文件名检索、PDF 解析超时 60→300s、建库重复提交锁定、状态栏文案 | Accepted | A、B、C、D | — |
 | DEC-20261227-65 | W6 性能收口：图片塔延迟加载 + ORT CPU arena 关闭 + 检索类型默认「文本」；P-04 日常节奏口径 | Accepted | A、B、C、D | — |
 | DEC-20261226-64 | W5-B 收尾修复：P-04 查询塔调优/合批窗口/同批去重（B 参考 1.12×；A 审计复测 1.86–2.03× 未稳定达标，W6 收口）；Qdrant collection 单段收敛使小库快照 856→107 MiB | Accepted（实现）；P-04 指标 W6 跟踪 | B、C、D | 0.1.7（无 wire/表/格式变化） |
 | DEC-20261226-63 | W5-B1/B2 质量收敛：检索热路径/并发/冷启动预热、快照与导出导入性能验证（流式哈希、临时目录清理） | Accepted | B、A、C、D | 0.1.7（无 wire/表变化） |
@@ -214,6 +215,30 @@
 **后续（2026-12-26 晚，A 审计复测）**：`bench/run-perf.ps1` 修复后当前 HEAD 实跑，性能与缓存/预热核心改动通过回归与 P-01 绝对预算（p95≈42.7–45.6ms）；但 P-04 不同查询 5 并发比值 1.86×–2.03× 未复现 B 的 1.12×，W6-A3 跟踪；W5-B2 体积/导出导入改善可复现（快照约 107.06 MiB）。详见 DEC-20261226-64 后续与 `bench/README.md`。
 
 **回滚**：去掉 QueryCache/QueryBatcher、`prewarm` 调用、后台历史线程（回同步写）与各缓存即回 W4 行为；快照格式未变，无需数据迁移。
+
+---
+
+### DEC-20261227-66 W6 验收反馈修复：文本筛选排除抽取图/跳过图片通道、BM25 析取+文件名检索、PDF 解析超时 60→300s、建库重复提交锁定、状态栏文案
+
+- 日期：2026-12-27　决策者：A　状态：Accepted　契约版本：—（无字段/命令/表变更；检索行为增强 + UI 文案）
+- 影响：A（apps/ui、apps/desktop）、B（crates/index、crates/search）、C（crates/pipeline、python 行为未改）、D（search/kb-manage/StatusBar）；通知 @B @C @D　确认：用户 2026-12-27 验收反馈　关联：W6-A2/A4、`docs/w6-acceptance-report.md`、DEC-20261221-53、DEC-20261227-65
+
+**问题与修复**：
+- ① **“文本”筛选仍出现 assets/pdf-xxxx.png 等抽取图**：PDF/DOCX 抽取图的父文件 kind 是 pdf/docx，仅 file_types 过滤放行；且 `search::vector_hits` 只要库内有 image 块就查询图片向量通道并 RRF 混入。修复：`buildSearchFilters("text")` 同时设 `chunk_types: ["text","heading","table","code"]`（`TEXT_CHUNK_TYPES`）；`vector_hits` 在 `filters.chunk_types` 非空且不含 `Image` 时**跳过图片通道**（不再调用 embed_image_query → 文本检索不再触发 CLIP 懒加载，也不会返回无关图片命中）。`all`/`image` 过滤不变（仍需图片命中时切“全部/图片”）。
+- ② **BM25 中文自然语言查询 0 命中 / 不能按文件名找文档**：原 `QueryParser` 默认合取（AND）+ 无空格的连续词被判成 PhraseQuery → “高斯过程的定义？”“硅的折射率”等 BM25 命中 0；`rel_path` 为 raw 分词不可检索。修复（crates/index/src/bm25.rs::search_filtered）：用 jieba 逐词构造 `TermQuery(Should)`（去重，min_should_match=1，BM25 排序 + RRF 融合）替代 QueryParser；查询串把非 `is_alphanumeric()` 字符替换为空格；新增 `rel_path_query`：jieba 切词，仅取含非 ASCII 的 CJK 词，对 `rel_path` 做 `.*word.*` 子串正则（`BoostQuery 3.0`）作为额外 Should 子句。回归测试 `crates/index/tests/bm25_query_it.rs`（2 条：自然语言析取命中；“硅的折射率”命中 CSV 路径、“选课表”命中 XLSX 路径）。
+- ③ **大 PDF 解析超时导致文件完全不入索引**：`crates/pipeline/src/sidecar.rs` 的 `request_timeout` 60s → **300s**。实测 10MB/548 页 `Discrete+Mathematical+Structures.pdf` 开启图片抽取（with_assets）解析约 **113s**，原 60s 超时 → `PARSER_UNAVAILABLE: parser sidecar timed out` → parse=Failed、chunks=0；这正是“群论”找不到该 PDF 的直接原因。放宽后复测：该 PDF parsed/indexed（chunks 2256 的库中），"群论" vector 命中该 PDF，"group theory" BM25/vector 命中其 group theory 段落。
+- ④ **建库等待期间按钮仍可点**：旧 `pollList` 每 500ms 拉列表最多 10s；超时后 `finally setBusy(false)`，但建库仍在复制/入库 → 按钮可点 → 再次 `kb_create` 会创建**第二个 kb_id/副本目录**（重复复制 + 重复解析/嵌入），进度/notice 也只显示后一次。修复：UI `creatingOpId` 置为 handle.op_id 后保持锁定，直到 `kb://op-done`（任何终态）才解除；`submitLockRef` 防 React 状态更新前同 tick 双击；所有输入/按钮 `disabled={locked}`；按钮文案“建库中…”；`doneCreateOps` 集合处理 op-done 早到竞态。后端 `KbServiceImpl::create` 增 `has_op_of_kind(OpKind::KbCreate)` → `KB_BUSY`（`another knowledge base create is already in progress`）兜底多入口/重复提交。
+- ⑤ **状态栏“索引：idle / 空闲”看不懂**：`StatusBar` 将索引状态映射为中文（idle→就绪、indexing→索引中、stale→索引需重建），同步状态显示“同步：空闲/同步中”。含义：索引状态来自 `index://status` 事件；空闲/就绪=当前无索引任务（不是未建索引）；同步：空闲=当前无 sync 任务在跑。
+
+**实测（2026-12-27 下午诊断，真实 sidecar + distiluse + Qdrant）**：
+- CSV/XLSX/MD 子集（216 chunks）："高斯过程的定义？" hybrid #1 = 高斯过程定义段（bm25 11.66）；"硅的折射率" hybrid 命中 CSV（#2/#3，bm25 6.0 路径命中）；"选课表" hybrid 前 5 全为 XLSX（bm25 6.0）；"折射率" hybrid #1 = CSV；"选课" 前 5 全 XLSX。
+- 548 页 PDF（2256 chunks 库）："群论" hybrid #1 = Discrete...pdf；"group theory" hybrid 前 5 全部为该 PDF group theory 段落。
+- 文本筛选（chunk_types 非 image）：image_hits=0。
+- 测试：index（含新 bm25 2 条）通过；kb 13；search lib 7；UI 65；E2E 23 passed；fmt/clippy 通过。
+
+**已知观察/限制**：548 页 PDF 开启图片抽取解析 ~113s；含大量长块的入库嵌入在 CPU int8 下需数分钟（超出 P-02 合成基准口径，非 W6 阻塞项）；`assets/pdf-<page>-<index>.<ext>` = 该 PDF 第 <page> 页第 <index> 张抽取图（1-based；DOCX 为 `assets/docx-<n>.<ext>`），图片块 content 即该资产相对路径（仅用于展示/定位），`SourceLocation::Image` 目前不显式携带页码（W4 设计，未改契约；页码可从命名读出）。
+
+**回滚**：恢复 UI filter 仅 file_types、`vector_hits` 图片通道条件、BM25 QueryParser 原逻辑 + 60s 超时 + 旧 `busy` 轮询逻辑与状态栏原英文枚举显示即可；无 schema/迁移/新依赖。
 
 ---
 

@@ -1,5 +1,5 @@
 import { uuidv7 } from "../../lib/id/uuid";
-import type { AppSettings, FileKind, HybridSpec, SearchFilters, SearchMode, SearchRequest } from "../../lib/tauri-api";
+import type { AppSettings, ChunkType, FileKind, HybridSpec, SearchFilters, SearchMode, SearchRequest } from "../../lib/tauri-api";
 
 export const DEFAULT_TOP_K = 10;
 export const DEFAULT_PREVIEW_CHARS = 240;
@@ -33,14 +33,22 @@ export function defaultHybridFromSettings(settings: AppSettings | null | undefin
   };
 }
 
+/** 文本类检索允许的块类型：排除从 PDF/DOCX 抽取的 IMAGE 块（assets/*.png 等）。 */
+export const TEXT_CHUNK_TYPES: ChunkType[] = ["text", "heading", "table", "code"];
+
 export function buildSearchFilters(typeFilter: SearchTypeFilter = "all"): SearchFilters | null {
   if (typeFilter === "all") {
     return null;
   }
+  if (typeFilter === "image") {
+    return { file_types: ["image"], rel_path_prefix: null, chunk_types: [], mtime_after: null };
+  }
   return {
-    file_types: typeFilter === "image" ? ["image"] : [...TEXT_FILE_TYPES],
+    file_types: [...TEXT_FILE_TYPES],
     rel_path_prefix: null,
-    chunk_types: [],
+    // W6 修复：PDF/DOCX 抽取图的父文件仍是 pdf/docx，仅按 file_types 过滤会让图片块混入文本检索；
+    // 这里同时限定非图片块类型（后端据此跳过 CLIP 图片通道，不再返回无关的 assets/*.png 命中）。
+    chunk_types: [...TEXT_CHUNK_TYPES],
     mtime_after: null,
   };
 }

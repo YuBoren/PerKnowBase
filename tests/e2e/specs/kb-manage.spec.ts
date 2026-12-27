@@ -16,6 +16,8 @@ test("从目录建库：提交后新库出现在列表", async ({ page }) => {
   await page.getByRole("textbox", { name: "源目录绝对路径（会完整复制，不修改源文件）" }).fill("D:/src/notes");
   await page.getByRole("button", { name: "从目录建库" }).click();
 
+  // W6：建库按钮在 op-done 前保持禁用（mock 不推 op-done → 仍显示“建库中…”且 disabled）。
+  await expect(page.getByRole("button", { name: "建库中…" })).toBeDisabled();
   await expect(page.getByText("我的新库")).toBeVisible();
 
   const creates = await getInvokeCalls(page, "kb_create");

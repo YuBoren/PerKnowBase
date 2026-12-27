@@ -67,7 +67,9 @@ impl SidecarConfig {
             log_level: "info".to_owned(),
             max_parallel: 2,
             start_timeout: Duration::from_secs(20),
-            request_timeout: Duration::from_secs(60),
+            // W6：大 PDF（如 548 页、10MB，开启图片抽取）本地解析耗时实测 >100s；60s 会使其
+            // PARSER_UNAVAILABLE(timeout) 直接失败、整份文件不进索引。放宽到 300s（仍可经 kb_cancel_op 取消）。
+            request_timeout: Duration::from_secs(300),
         }
     }
 }

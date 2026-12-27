@@ -43,8 +43,8 @@ W5 收口确认：`DEC-20261226-63/64` 已复核为 Accepted（P-04 后端基准
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W6-A1 | 发布候选便携包与最终分发校验 | 完成 | 优化后重打 `dist/PerKnowBase-0.1.0-win-x64.zip`：**685,908,944 B，SHA-256 `6b926761…ef40`**（2026-12-27；exe 29,979,136 B）；`resources/manifest.json` 8 文件 size+sha256；`-Smoke` exit 0/ok=true（distiluse 768/CLIP 512/probe_dim 768/qdrant_present=true）；旧候选 2bd8b073… 已被替换 |
-| W6-A2 | 真实桌面验收与缺陷收敛 | 进行中 | 自动化环境默认 WebView2 数据目录下启动报 `0x8000FFFF`；设置全新 `WEBVIEW2_USER_DATA_FOLDER` 后便携包可启动（主窗口出现，title=PerKnowBase）；真实 UI 逐项走查/UAC 由用户手动（清单见 `docs/w6-acceptance-report.md` §6） |
+| W6-A1 | 发布候选便携包与最终分发校验 | 完成 | 验收反馈修复后重打（2026-12-27 下午）：`dist/PerKnowBase-0.1.0-win-x64.zip` **685,715,824 B，SHA-256 `cec516d4…4439`**（exe 29,525,504 B）；`resources/manifest.json` 8 文件 size+sha256；解压后 `--self-check` exit 0 / ok=true（distiluse 768 / CLIP 512 / probe_dim 768 / qdrant_present=true）；旧候选 `6b926761…` 已被替换 |
+| W6-A2 | 真实桌面验收与缺陷收敛 | 进行中 | 已修复用户验收反馈 5 项（DEC-20261227-66）：文本筛选排除抽取图并跳过图片通道 / BM25 析取+文件名检索 / PDF sidecar 超时 60→300s / 建库按钮锁到 op-done + 后端 KB_BUSY / 状态栏中文化。真实 sidecar 诊断复测：高斯过程定义、硅的折射率→CSV、选课表→XLSX、群论→Discrete PDF 均命中。真实 UI 逐项走查/UAC 仍待用户手动 |
 | W6-A3 | 性能验收报告与未达标项收口 | 完成 | 优化后（DEC-20261227-65：图片塔延迟加载+ORT arena 关闭+默认类型文本）：**P-05 空闲 190.1MB ✓（≤500MB）**；**P-06 日常启动 4677.4ms ✓（≤5s；首启 7501.4ms 仅参考）**；P-01 p95 52.65ms ✓；P-02 ≈247 文件/分 ✓；P-03 既有 2.36s ✓；P-04 日常节奏 1.50×（边界）/严格同时并发 p95/p50 2.18×（按用户口径不作阻塞）。`bench/measure-window.ps1` 双启动口径；\`bench/artifacts/window-perf.json\` 已更新；报告已更新 |
 | W6-A4 | 导出包、格式矩阵与同步验收 | 完成 | 优化后 bench 实测：快照 107.06MiB/1510ms、导出 zip 1.92MiB/1056ms/峰值 109.25MiB、导入 2256ms（restore 1739ms）；测试数据 native 解析 22/22 成功/861 块/0 警告；sync_service 17 passed；格式矩阵=12 fixtures+112 Python 测试+22 测试数据实测；缺：真实 UI 导出包人工走查 |
 | W6-A5 | 验收脚本、演示与验收报告 | 完成 | `docs/w6-acceptance-report.md` 已更新（优化前后对比、P-04/P-05/P-06 结论、手动清单）；`bench/measure-window.ps1`（首启/日常启动双口径）+ `bench/artifacts/window-perf.json`；traceability/bench README/project-structure 已更新；DEC-20261227-65 |

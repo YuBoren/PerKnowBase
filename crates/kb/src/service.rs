@@ -132,6 +132,14 @@ impl KbServiceImpl {
         cancel
     }
 
+    /// 是否有某类在途操作（W6：建库全局串行——双击/重复提交不应产生两份副本）。
+    fn has_op_of_kind(&self, kind: OpKind) -> bool {
+        self.ops
+            .lock()
+            .map(|ops| ops.values().any(|entry| entry.handle.kind == kind))
+            .unwrap_or(false)
+    }
+
     /// 某个库是否有在途操作（导入/融合/重构等排他操作的 `KB_BUSY` 判据）。
     fn has_op_for(&self, kb_id: &str) -> bool {
         self.ops
@@ -331,6 +339,13 @@ impl KnowledgeBaseService for KbServiceImpl {
     }
 
     async fn create(&self, request: CreateKbRequest) -> AppResult<OperationHandle> {
+        // W6 修复：同一时间只允许一个建库任务（UI 已禁用按钮，这里兜底防双击/多入口重复提交）。
+        if self.has_op_of_kind(OpKind::KbCreate) {
+            return Err(AppError::new(
+                ErrorCode::KbBusy,
+                "another knowledge base create is already in progress",
+            ));
+        }
         let name = request.name.trim().to_owned();
         if name.is_empty() {
             return Err(AppError::new(

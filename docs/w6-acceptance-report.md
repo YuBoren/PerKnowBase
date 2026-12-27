@@ -216,3 +216,25 @@ powershell -ExecutionPolicy Bypass -File scripts/package-windows.ps1 -SkipBuild 
 - **P-04**：按用户确认的日常节奏（查询间隔 >1s）≈**1.50×**（边界）；严格同时并发不同查询按 p95/p50 口径 **2.18×** 仍 >1.5×（同分位 p95/p95=1.41×；同查询 1.03×；绝对 p95 73.98ms 远低于 500ms）。按用户指示“尽力优化即可、不作阻塞”记录。
 - **未验证/部分**：NFR-02 规模（万文件/10 库）；NFR-03 的 RTO/RPO 断电演练；NFR-08 Win10/Ubuntu 桌面/Fedora 实机；物理断网；真实桌面 UI 人工验收（用户手动）。
 - 本报告不修改需求/验收标准；未达标/未验证项给出实测数值、复现命令与可选改进方向，供验收裁决。
+
+---
+
+## 9. 验收反馈修复（2026-12-27 下午，DEC-20261227-66）
+
+用户实测反馈的 5 个问题及修复（真实 sidecar + distiluse + Qdrant 诊断复测）：
+
+| # | 反馈 | 根因 | 修复 | 复测 |
+|---|---|---|---|---|
+| 1 | “文本”筛选仍出现 assets/pdf-xxxx.png 等抽取图，且无关 PDF 图片干扰结果 | 抽取图挂在 pdf/docx 父文件下，file_types=文本放行；且只要有 image 块就查询 CLIP 图片向量通道并 RRF 混入 | UI text 过滤增加 chunk_types=[text,heading,table,code]；后端 vector_hits 在过滤器不含 Image 时跳过图片通道（文本检索不再加载 CLIP） | 文本筛选 image_hits=0；“高斯过程的定义？”前 6 全为 md 命中 |
+| 2 | 中文自然语言查询匹配差（“高斯过程的定义？”） | BM25 QueryParser 默认合取且连续词成 PhraseQuery → 命中 0 | BM25 改为 jieba 逐词 TermQuery(Should) 析取 + 标点清洗 | hybrid #1 = “高斯过程定义”段（bm25 11.66） |
+| 3 | “群论”找不到 Discrete…pdf 而“group theory”可以 | 548 页 PDF 开启图片抽取解析 ~113s > sidecar 60s 超时 → 文件 parse=Failed、0 块（完全未入索引） | sidecar request_timeout 60s→300s | 该 PDF parsed/indexed；“群论” vector #1 = 该 PDF；“group theory”命中其 group theory 段落 |
+| 4 | 搜索“硅的折射率”找不到 CSV、“选课表”找不到 XLSX | BM25 AND 0 命中；文件名/rel_path（raw 分词）不可检索；向量对长表格块区分弱 | 同 #2；新增 rel_path 子串正则（jieba CJK 词、boost 3.0）参与 BM25 | “硅的折射率” hybrid #2/#3 = CSV；“选课表” 前 5 全为 XLSX；“折射率” #1 = CSV |
+| 5 | 建库等待时可再点“从目录建库” | pollList 最长 10s 超时后 busy=false，但建库仍在进行 → 再点会创建第二个 kb_id/副本（重复复制/嵌入） | UI creatingOpId 保持锁定到 kb://op-done + 同 tick 双击 ref 锁；后端 create 串行（KB_BUSY） | E2E 23 passed（新增建库按钮禁用断言） |
+
+附带：状态栏文案改为中文——索引：就绪/索引中/索引需重建（来自 index://status）；同步：空闲/同步中（来自 sync://progress）。“就绪/空闲”=当前没有进行中的索引/同步任务，不代表未建索引。
+
+**命名说明**：`assets/pdf-<page>-<index>.<ext>` = 该 PDF 第 <page> 页第 <index> 张抽取图（1-based）；`assets/docx-<n>.<ext>` 为 DOCX 第 n 张内嵌图。图片块 content 仅是资产相对路径（用于展示/定位）；SourceLocation 为 Image{file}，当前不显式携带页码（页码可从文件名读出；如需在命中卡明示“第 N 页第 M 张图”需后续契约增强）。
+
+**修复后验证**：index（含新增 bm25_query_it 2 条）、kb 13、search lib 7、UI 65 tests、E2E 23 passed、fmt/clippy 通过；便携包重打：685,715,824 B，SHA-256 `cec516d4…4439`，解压后 `--self-check` exit 0 / ok=true。
+
+**观察**：548 页 PDF 图片抽取解析约 113s；含大量长块（2256 chunks）时 CPU int8 入库嵌入需数分钟（超出 P-02 合成基准口径，不影响小/中型库；如需加速可后续优化 CLIP/文本嵌入批处理或图片抽取）。

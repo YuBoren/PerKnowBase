@@ -61,3 +61,10 @@
 - 测试数据 §E:\test\测试数据§：native 解析 **22/22 成功、861 块、0 警告**（txt/md/pdf/docx/xlsx/csv/html/json/cpp/h/jpg/png）。
 - 本地 LLM §http://localhost:8080/v1§ 探活 200（llama.cpp，§qwen3-5-4B-Q4_K_M.gguf§）；真实 UI 总结调用/全部人工 UI 走查、管理员 UAC、断网、万文件规模、Win10/Ubuntu 桌面/Fedora 实机仍待用户手动（清单见验收报告 §6）。
 - 本次复跑（优化后）：pipeline lib 24 / storage 12 / settings 6 / kb 13 / history 5 / sync_service 17 测试全过；fmt/clippy 通过；UI 65 tests、E2E 23 passed；5 个校验脚本 PASS；便携包重打（685,908,944 B，sha256 6b926761…ef40）+ -Smoke 通过。
+
+### 验收反馈修复（2026-12-27 下午，DEC-20261227-66）
+- 文本类筛选排除 PDF/DOCX 抽取图片块（chunk_types 非 image），后端跳过图片向量通道（文本检索不加载 CLIP）；文本筛选 image_hits=0。
+- BM25：jieba 逐词析取 + 标点清洗 + rel_path 子串正则（CJK 词 boost 3.0）→ CSV/XLSX 文件名可检索；回归 `crates/index/tests/bm25_query_it.rs` 2 条。
+- PDF sidecar request_timeout 60→300s（548 页 PDF 抽取图解析约 113s）；群论/group theory 命中 Discrete PDF。
+- 建库锁：UI 锁定到 kb://op-done + 双击 ref 锁；后端 create KB_BUSY 串行。状态栏中文（索引：就绪/索引中/索引需重建；同步：空闲/同步中）。
+- 验证：index/kb 13/search lib 7 通过；UI 65、E2E 23 passed；fmt/clippy 通过。

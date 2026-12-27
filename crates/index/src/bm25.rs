@@ -20,8 +20,9 @@ use perknow_contracts::{
     AppError, AppResult, ErrorCode, IndexItem, PathUpdate, SearchFilters, SourceLocation,
 };
 use tantivy::collector::{DocSetCollector, TopDocs};
-use tantivy::query::{AllQuery, BooleanQuery, Occur, QueryParser, RegexQuery, TermQuery};
+use tantivy::query::{AllQuery, BooleanQuery, BoostQuery, Occur, RegexQuery, TermQuery};
 use tantivy::schema::{IndexRecordOption, TantivyDocument, Value};
+use tantivy::tokenizer::{TokenStream, Tokenizer};
 use tantivy::{doc, Index, IndexReader, IndexWriter, TantivyError, Term};
 use tantivy_jieba::JiebaTokenizer;
 
@@ -299,19 +300,47 @@ impl TantivyIndex {
         })?;
         let searcher = handle.reader.searcher();
 
-        let mut parser = QueryParser::for_index(&handle.index, vec![handle.fields.content]);
-        parser.set_conjunction_by_default();
-        // 用户输入可能含 `:`/`(`等语法字符；解析失败时退化为「整串短语」再试一次。
-        let parsed = parser
-            .parse_query(query_text)
-            .or_else(|_| parser.parse_query(&quote_phrase(query_text)));
-
-        let base_query = match parsed {
-            Ok(query) => query,
-            // 空查询或只含分隔符：无命中，不是错误。
-            Err(_) => return Ok(Vec::new()),
-        };
-        let query = apply_tantivy_filters(&handle, base_query, filters)?;
+        // W6：逐词析取（disjunction）查询。
+        // QueryParser 会把无空格的连续词当 PhraseQuery（必须按序连续出现），且默认合取——
+        // “高斯过程的定义？”“硅的折射率”这类自然语言中文查询 BM25 命中为 0。
+        // 这里用 jieba 切词后为每个词构造 TermQuery(Should)（去重），BM25 排序 + RRF 融合负责相关性；
+        // 全角标点/语法字符先替换为空格避免解析问题。
+        let cleaned = sanitize_query_text(query_text);
+        let mut tokenizer = JiebaTokenizer::new();
+        let mut stream = tokenizer.token_stream(&cleaned);
+        let mut seen: Vec<String> = Vec::new();
+        let mut term_clauses: Vec<(Occur, Box<dyn tantivy::query::Query>)> = Vec::new();
+        while let Some(token) = stream.next() {
+            let word = token.text.trim();
+            if word.is_empty() || seen.iter().any(|existing| existing == word) {
+                continue;
+            }
+            seen.push(word.to_owned());
+            let term = Term::from_field_text(handle.fields.content, word);
+            term_clauses.push((
+                Occur::Should,
+                Box::new(TermQuery::new(
+                    term,
+                    IndexRecordOption::WithFreqsAndPositions,
+                )),
+            ));
+        }
+        if term_clauses.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut base_boolean = BooleanQuery::new(term_clauses);
+        base_boolean.set_minimum_number_should_match(1);
+        let base_query = Box::new(base_boolean) as Box<dyn tantivy::query::Query>;
+        // W6：文件名/相对路径也参与 BM25（中文用户常按文档名找人：选课表、常见光学材料折射率…）。
+        // rel_path 字段是 raw 分词（整串一个 term），这里对查询词做子串正则并加权，与正文命中共用 RRF。
+        let mut clauses: Vec<(Occur, Box<dyn tantivy::query::Query>)> =
+            vec![(Occur::Should, base_query)];
+        if let Some(path_query) = rel_path_query(&handle, query_text) {
+            clauses.push((Occur::Should, path_query));
+        }
+        let mut combined = BooleanQuery::new(clauses);
+        combined.set_minimum_number_should_match(1);
+        let query = apply_tantivy_filters(&handle, Box::new(combined), filters)?;
 
         let top = searcher
             .search(
@@ -524,10 +553,49 @@ fn open_reader_with_retry(index: &Index) -> AppResult<IndexReader> {
     })
 }
 
-/// 把可能含语法字符的查询串包成短语。
-fn quote_phrase(query: &str) -> String {
-    let cleaned = query.replace('"', " ");
-    format!("\"{}\"", cleaned.trim())
+/// 清洗查询串：只保留字母/数字/汉字等 `is_alphanumeric()` 字符，其余（标点、QueryParser 语法字符）
+/// 替换为空格。避免“高斯过程的定义？”这类自然语言查询解析失败退化为短语查询。
+fn sanitize_query_text(query: &str) -> String {
+    query
+        .chars()
+        .map(|ch| if ch.is_alphanumeric() { ch } else { ' ' })
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+/// W6：把查询切成词，对 `rel_path`（raw 分词，整串一个 term）做子串正则匹配。
+///
+/// 仅使用含非 ASCII 字符（CJK）的词——英文词由正文检索负责，避免大小写/短词噪声。
+/// 命中加 3x boost：标题/文件名命中通常是强相关信号（如“选课表”→“研究生选课-课程表.xlsx”）。
+fn rel_path_query(handle: &Handle, query_text: &str) -> Option<Box<dyn tantivy::query::Query>> {
+    let mut tokenizer = JiebaTokenizer::new();
+    let mut stream = tokenizer.token_stream(query_text);
+    let mut clauses: Vec<(Occur, Box<dyn tantivy::query::Query>)> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    while let Some(token) = stream.next() {
+        let word = token.text.trim().to_owned();
+        if word.is_empty() || word.is_ascii() || seen.contains(&word) {
+            continue;
+        }
+        seen.push(word.clone());
+        let pattern = format!(".*{}.*", regex_escape(&word));
+        if let Ok(regex) = RegexQuery::from_pattern(&pattern, handle.fields.rel_path) {
+            clauses.push((
+                Occur::Should,
+                Box::new(BoostQuery::new(Box::new(regex), 3.0)),
+            ));
+        }
+        if seen.len() >= 8 {
+            break;
+        }
+    }
+    if clauses.is_empty() {
+        return None;
+    }
+    let mut boolean = BooleanQuery::new(clauses);
+    boolean.set_minimum_number_should_match(1);
+    Some(Box::new(boolean))
 }
 
 /// 把可下推的过滤条件包在 BM25 查询外层（FILTER：不影响打分，只裁剪命中集）。

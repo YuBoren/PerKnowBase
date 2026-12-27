@@ -276,7 +276,14 @@ impl<R: MetadataRepo> SearchServiceImpl<R> {
         // 图片通道：装配了视觉塔且库内确实有图片块时，才用多语种 CLIP 文本塔生成查询向量
         // （512 维），与文本向量各自检索同名向量后按秩融合（W5-B1：纯文本库跳过 CLIP 查询
         // 推理，显著降低 P-01/P-04 热路径延迟；无图片块时该通道不可能有命中）。
-        let want_image_channel = embedder.supports_images() && self.repo.has_image_chunks(kb_id)?;
+        // W6 修复：过滤条件不允许 image 块时（例如 UI 的“文本”筛选）不走向量图片通道——
+        // 既避免无关的抽取图/独立图混入文本结果，也避免为此加载 CLIP 图片塔。
+        let image_chunks_allowed = filters
+            .map(|f| f.chunk_types.is_empty() || f.chunk_types.contains(&ChunkType::Image))
+            .unwrap_or(true);
+        let want_image_channel = embedder.supports_images()
+            && image_chunks_allowed
+            && self.repo.has_image_chunks(kb_id)?;
         let image_vector = if want_image_channel {
             let vector = embedder.embed_image_query(query).await?;
             if vector.is_empty() {

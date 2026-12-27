@@ -67,5 +67,9 @@ describe("buildSearchRequest", () => {
     );
     expect(text.filters?.file_types).not.toContain("image");
     expect(text.filters?.file_types).not.toContain("other");
+    // W6 修复：文本类检索同时限定非图片块，避免 PDF/DOCX 抽取图（assets/*.png）混入。
+    expect(text.filters?.chunk_types).toEqual(["text", "heading", "table", "code"]);
+    expect(text.filters?.chunk_types).not.toContain("image");
+    expect(image.filters?.chunk_types).toEqual([]);
   });
 });
