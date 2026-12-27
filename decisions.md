@@ -70,6 +70,7 @@
 
 | 编号 | 标题 | 状态 | 影响 | 契约版本 |
 |---|---|---|---|---|
+| DEC-20261227-73 | W6 融合与同步并发：融合/重建期间拒绝 sync_trigger（KB_BUSY）并停 watcher；有同步在跑时拒绝融合/重建；UI 刷新遇 SYNC_IN_PROGRESS 改为等待既有同步 | Accepted | A、C、D | — |
 | DEC-20261227-72 | 便携包建库 4/4 失败根因：随包 python.exe 继承 Low 标签 → 低完整性进程无法写 AppData 解析缓存（sidecar 内部异常）→ 启动前把 runtime 复制到 <app_data>/python-runtime 以普通完整性运行 | Accepted | A、C | — |
 | DEC-20261227-71 | W6 便携包反馈：sidecar 子进程 CREATE_NO_WINDOW（消除 python.exe 黑窗/关闭致解析失败）、建库期间推送 index://status | Accepted | A、C | — |
 | DEC-20261227-70 | 便携包双击无反应根因：Low Mandatory Level 继承（WebView2 无法建窗）→ 随包“启动 PerKnowBase.cmd”（复制 exe 到 %LOCALAPPDATA% 普通完整性启动）+ README 说明 | Accepted | A、D | — |
@@ -221,6 +222,30 @@
 **后续（2026-12-26 晚，A 审计复测）**：`bench/run-perf.ps1` 修复后当前 HEAD 实跑，性能与缓存/预热核心改动通过回归与 P-01 绝对预算（p95≈42.7–45.6ms）；但 P-04 不同查询 5 并发比值 1.86×–2.03× 未复现 B 的 1.12×，W6-A3 跟踪；W5-B2 体积/导出导入改善可复现（快照约 107.06 MiB）。详见 DEC-20261226-64 后续与 `bench/README.md`。
 
 **回滚**：去掉 QueryCache/QueryBatcher、`prewarm` 调用、后台历史线程（回同步写）与各缓存即回 W4 行为；快照格式未变，无需数据迁移。
+
+---
+
+### DEC-20261227-73 W6 融合与同步并发：融合/重建期间拒绝 sync_trigger（KB_BUSY）并停 watcher；有同步在跑时拒绝融合/重建；UI 刷新遇 SYNC_IN_PROGRESS 改为等待既有同步
+
+- 日期：2026-12-27　决策者：A　状态：Accepted　契约版本：—（无字段/表变更）
+- 影响：A（apps/desktop/src-tauri/src/commands/kb.rs、sync.rs）、D（apps/ui 两页刷新逻辑）；通知 @C @D　确认：用户 2026-12-27 反馈融合卡 0/10、切页后忙碌、合并成功后刷新报 SYN​C_IN_PROGRESS　关联：W6-A1/A2、DEC-20261227-66/68/71
+
+**现场证据（用户机器 DB，库“验收1”=01a2b75b…）**：
+- `merge_op` 20:07:30 开始 → 20:14:08 完成（6m38s，11 条）；**融合进行中**的 20:10:38 产生了一条 `sync_task`（trigger=manual, scope=all）→ status=`running`, total=0, done=0, finished_at=NULL，一直没结束。
+- 内存 `KbRuntime.running_task_id` 被该任务占住 → 之后所有 `sync_trigger` 都返回 `SYNC_IN_PROGRESS`（“无论怎么刷新”）。重启应用可清内存态，但根因是并发。
+- 根因：`kb_merge` 指挥 `KbService.merge`（`take_opened` 关闭打开库，但 **sync watcher 未停**、运行中同步任务也不受控）；`sync_trigger` 不检查 KB 是否处于融合/重建（registry 状态 Busy）。同步与融合并行使用同一索引/嵌入资源 → 同步任务卡死（未走到 finalize，DB 行永远 running）。
+- 速度：验收1 建库（4 个 md，19:55:39→19:55:57 约 18s，含首次模型加载）正常偏慢；融合 6m38s 主要是“其他类型”里 548 页 PDF（20:07:30→20:12:48 约 5m18s，解析 ~107s + 2256 块 CPU 嵌入）与 xlsx（~51s）——不是卡死，是 CPU 嵌入耗时。
+
+**修复**：
+- `commands/sync.rs::sync_trigger`：先 `services.kb.list()` 找该库；`KbStatus::Busy`（融合/重建/建库进行中）→ 返回 `KB_BUSY`（"knowledge base has an operation in flight (merge/rebuild); wait for it to finish before refreshing"），不启动新同步。需引入 `KnowledgeBaseService` trait。
+- `commands/kb.rs`：新增 `ensure_sync_idle`（`sync.status(id).running_task_id.is_some()` → `KB_BUSY`，提示等同步完成）；`kb_merge` 对源/目标两库检查后 `sync.stop`（停 watcher，避免融合写文件触发 watcher 同步），`kb_rebuild` 对库同样处理。
+- UI：`KnowledgeBrowserPage.refreshAll` 与 `KbManagePage.runManualSync` 捕获 `SYNC_IN_PROGRESS` → 不再当错误，提示“已有同步任务在运行，正在等待它完成…”并 `waitForSyncIdle` 后刷新列表（打开库的自动对账 watch 同步在跑时点刷新，就复用/等待它）。
+
+**限制/恢复**：已卡住的旧状态在重启应用后清除（内存态）；DB 里那条旧 `running` 行会成为历史记录，不影响。融合/重建期间点刷新会得到 KB_BUSY 提示（等操作结束）。速度未改（大 PDF 的解析+嵌入仍是分钟级；以后可考虑复用源库索引/并行嵌入）。
+
+**验证**：`cargo clippy --workspace --all-targets -D warnings`、fmt 通过；UI typecheck/lint、65 unit、E2E 24 passed；新包见 STATUS W6-A1（**704656354 B，SHA-256 `c3704c24fa3f831e023411a9f06f0ce42fa873d93299e28f62f6532ff7c052e2`**，`-Smoke` exit 0/ok=true）。
+
+**回滚**：移除 sync_trigger 的 Busy 检查、ensure_sync_idle/kb_merge/kb_rebuild 的 sync 处理、两页的 SYNC_IN_PROGRESS 处理。无 schema/契约变化。
 
 ---
 

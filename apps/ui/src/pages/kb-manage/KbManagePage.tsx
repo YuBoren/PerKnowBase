@@ -277,11 +277,21 @@ export function KbManagePage() {
     setRetry(null);
     setNotice("刷新中：正在同步当前知识库的文件变化并更新索引…");
     try {
-      const task = await commands.sync_trigger({ kb_id: currentKbId, scope: { kind: "all" } });
+      let taskId: string | null = null;
+      try {
+        const task = await commands.sync_trigger({ kb_id: currentKbId, scope: { kind: "all" } });
+        taskId = task.task_id;
+      } catch (failure) {
+        // W6：已有同步任务（如打开库的自动对账）在跑 → 等它完成再刷新，不当作错误。
+        if (toAppError(failure).code !== "SYNC_IN_PROGRESS") {
+          throw failure;
+        }
+        setNotice("已有同步任务在运行，等待它完成…");
+      }
       const status = await waitForSyncIdle(currentKbId);
       await refresh();
       if (status.last_error) {
-        setNotice(`刷新结束（有错误：${status.last_error}）。任务 ${task.task_id}`);
+        setNotice(`刷新结束（有错误：${status.last_error}）。${taskId ? `任务 ${taskId}` : ""}`);
         setRetry(() => () => void runManualSync());
       } else {
         setNotice(`刷新完成（${new Date().toLocaleTimeString()}）：列表与索引已更新，未变化的文件已跳过。`);

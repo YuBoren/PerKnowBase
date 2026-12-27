@@ -305,3 +305,14 @@ powershell -ExecutionPolicy Bypass -File scripts/package-windows.ps1 -SkipBuild 
 - **修复**：`services.rs::bundled_python_exe` 在 sidecar 启动前把 `<resources>/python`（38MB/961 文件）复制到 `<app_data>/python-runtime`（由普通完整性应用进程创建 → Medium），带 `.source-stamp` 源未变不重复复制；`sidecar_config` 优先用复制后的 python.exe（env 覆盖仍优先）。
 - **验证**：Medium 副本 sidecar 对用户 KB 实际文件 parse → OK 45 blocks，AppData cache 写入成功；Low 标签原副本 → PermissionError（复现根因）；新包 launcher 启动 → `%APPDATA%\com.perknowbase.desktop\python-runtime` 已生成（962 文件）、窗口正常。
 - **新版**：704649184 B，SHA-256 `bde864162a33cee0b6ef0055d93527f2f97953ccd066c5001449ef74623215a2`；`-Smoke` exit 0 / ok=true。旧失败库需删除后重建（或重建索引）；刷新不会自动重试 failed 文件。
+
+---
+
+## 16. 融合与同步并发 / SYNC_IN_PROGRESS 修复（2026-12-27 晚，DEC-20261227-73）
+
+- **现象**：融合“验收-其他类型”到“验收1”一度 0/10、切页后忙碌；很久后融合成功，但刷新目录页报 `SYNC_IN_PROGRESS`。
+- **现场证据**：merge_op 20:07:30→20:14:08（6m38s）；**融合进行中** 20:10:38 的 manual sync_task 一直 `running`（total=0,done=0,finished_at=NULL）→ 内存 running_task_id 被占用 → 之后所有刷新 SYNC_IN_PROGRESS。根因：kb_merge 未停 watcher、运行中 sync 任务不受控；sync_trigger 在 KB Busy（融合/重建）时仍会启动同步 → 并行用同一索引/嵌入资源 → 同步卡死。
+- **修复**：`sync_trigger` 检查 `kb.list()` 的 `KbStatus::Busy` → `KB_BUSY`；`kb_merge`/`kb_rebuild` 前 `ensure_sync_idle`（有同步任务 → KB_BUSY）并 `sync.stop` 停 watcher；UI 两处刷新遇 `SYNC_IN_PROGRESS` 改为“等待已有同步任务完成后再刷新”。
+- **速度说明**：4 md 建库 ~18s（首次模型加载）；融合 6m38s 主要来自 548 页 PDF（~5m18s：解析 ~107s + 2256 块嵌入）与 xlsx ~51s —— 属 CPU 嵌入耗时，非卡死。
+- **限制**：旧卡住状态需重启应用清除（内存态）；融合/重建期间刷新会提示 KB_BUSY；性能未优化（可后续复用源库索引/并行嵌入）。
+- 验证：fmt/clippy、UI 65、E2E 24、typecheck/lint；新包 **704656354 B，SHA-256 `c3704c24fa3f831e023411a9f06f0ce42fa873d93299e28f62f6532ff7c052e2`**，`-Smoke` exit 0 / ok=true。

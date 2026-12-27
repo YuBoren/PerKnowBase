@@ -75,7 +75,15 @@ export function KnowledgeBrowserPage() {
     setError(null);
     setNotice("正在刷新：扫描文件变化并更新索引…");
     try {
-      await commands.sync_trigger({ kb_id: kbId, scope: { kind: "all" } });
+      try {
+        await commands.sync_trigger({ kb_id: kbId, scope: { kind: "all" } });
+      } catch (failure) {
+        // W6：打开库的自动对账（watch 同步）可能仍在跑 → 复用它：等待完成再刷新，不当作错误。
+        if (toAppError(failure).code !== "SYNC_IN_PROGRESS") {
+          throw failure;
+        }
+        setNotice("已有同步任务在运行，正在等待它完成…");
+      }
       const final = await waitForSyncIdle(kbId);
       await loadRoot();
       setNotice(

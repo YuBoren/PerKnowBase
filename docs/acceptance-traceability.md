@@ -102,3 +102,8 @@
 - 现象：4 md 建库 failed（INTERNAL sidecar 内部异常），无 cache。根因：随包 python.exe 继承 Low 标签 → 低完整性 → 不能写 AppData 的解析缓存 → PermissionError，sidecar 包成 -32099。
 - 修复：services.rs bundled_python_exe 把 <resources>/python 复制到 <app_data>/python-runtime（普通完整性，带 stamp 源变才重拷）；sidecar_config 优先用它。
 - 验证：Medium 副本 parse 用户 KB 实际 md → OK 45 blocks、cache 写入成功；launcher 启动实机生成 python-runtime（962 文件）且窗口正常。新包 704649184 B，sha bde864162a33cee0b6ef0055d93527f2f97953ccd066c5001449ef74623215a2。旧失败库需删库重建或重建索引。
+
+### 融合与同步并发 / SYNC_IN_PROGRESS（2026-12-27 晚，DEC-20261227-73）
+- 现场：融合 20:07:30→20:14:08；融合中 20:10:38 的 manual sync 任务卡在 running（total 0），内存占位不释放 → 后续刷新 SYNC_IN_PROGRESS。
+- 修复：sync_trigger 见 KbStatus::Busy → KB_BUSY；kb_merge/kb_rebuild 前 ensure_sync_idle（有同步运行→KB_BUSY）并 sync.stop 停 watcher；UI 刷新遇 SYNC_IN_PROGRESS → 等待既有同步完成再刷新。
+- 速度：4 md 建库 ~18s；融合 6m38s 主要 548 页 PDF（~5m18s 解析+嵌入）与 xlsx 51s。旧卡住状态重启清除。新包 704656354 B，sha c3704c24fa3f831e023411a9f06f0ce42fa873d93299e28f62f6532ff7c052e2。

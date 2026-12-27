@@ -3,7 +3,7 @@
 //! 每个函数只做三件事：DTO → 服务调用 → `AppError` 返回；不含循环、路径拼接、hash 计算（BAN-06）。
 
 use perknow_contracts::{
-    AppError, CreateKbRequest, ExportRequest, ImportKbRequest, KbSummary, KnowledgeBase,
+    AppError, CreateKbRequest, ErrorCode, ExportRequest, ImportKbRequest, KbSummary, KnowledgeBase,
     MergeRequest, OperationHandle, SyncScope,
 };
 use perknow_kb::KnowledgeBaseService;
@@ -12,6 +12,20 @@ use tauri::State;
 
 use crate::dto::kb::{KbDeletePayload, KbIdPayload, KbOpIdPayload};
 use crate::services::Services;
+
+/// W6：同步（解析/嵌入/写索引）与融合/重建共用同一套索引/嵌入资源，并行会互相干扰
+/// （实测：融合中途手动刷新 → 同步任务卡在 running、占住 running_task_id，之后刷新永远
+/// SYNC_IN_PROGRESS）。融合/重建前先确认没有同步任务在跑（否则 KB_BUSY），再停掉 watcher。
+async fn ensure_sync_idle(services: &Services, kb_id: &str) -> Result<(), AppError> {
+    let status = services.sync.status(kb_id).await?;
+    if status.running_task_id.is_some() {
+        return Err(AppError::new(
+            ErrorCode::KbBusy,
+            "a sync task is running for this knowledge base; wait for it to finish before merging or rebuilding",
+        ));
+    }
+    Ok(())
+}
 
 /// 列出已注册的知识库。
 #[tauri::command]
@@ -111,6 +125,10 @@ pub async fn kb_merge(
     payload: MergeRequest,
     services: State<'_, Services>,
 ) -> Result<OperationHandle, AppError> {
+    ensure_sync_idle(services.inner(), &payload.source_kb_id).await?;
+    ensure_sync_idle(services.inner(), &payload.target_kb_id).await?;
+    let _ = services.sync.stop(&payload.source_kb_id).await;
+    let _ = services.sync.stop(&payload.target_kb_id).await;
     services.kb.merge(payload).await
 }
 
@@ -120,6 +138,8 @@ pub async fn kb_rebuild(
     payload: KbIdPayload,
     services: State<'_, Services>,
 ) -> Result<OperationHandle, AppError> {
+    ensure_sync_idle(services.inner(), &payload.kb_id).await?;
+    let _ = services.sync.stop(&payload.kb_id).await;
     services.kb.rebuild_for_kb(&payload.kb_id).await
 }
 
