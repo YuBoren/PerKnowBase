@@ -89,3 +89,25 @@ PKE_PERF=1 ... cargo test --release -p perknow-desktop --test perf_it -- --nocap
 - **P-04：在本次同机复测中不同查询 5 并发 p95/single_p50 = 1.86×（README 规模）与 2.03×（默认规模），均超过 1.5× 预算，与 B 记录的 1.12× 不一致。** 结果可能受后台负载/运行环境频率影响，但当前没有隔离负载后的可重复 ≤1.5× 证据；W6 必须复测（尽量空闲/固定电源计划）、定位差异，必要时继续优化或在验收报告明确未达标，不能宣称已稳定达标。
 - W5-B2 快照/导出导入改善可复现：`qdrant.snapshot` 约 107.06 MiB（旧约 856 MiB），zip 约 1.0–1.9 MiB、`.export-tmp` 峰值约 108–109 MiB；本机导出/导入耗时约 1.4–1.5s / 2.6–3.0s（慢于 B 参考的 0.44s/1.57s，与同机整体性能状态一致）。
 - P-06 窗口冷启动不能用 `--self-check` 代替；P-05 空闲内存与 P-02 嵌入吞吐尚未形成标准报告，均列入 STATUS W6 任务。
+
+---
+
+## W6 复测结果（2026-12-27，HEAD 075e8f4，release，当前机器）
+
+命令：`powershell -ExecutionPolicy Bypass -File bench/run-perf.ps1`（默认 60 docs / 40 queries / 5 并发 / 3 轮，退出码 0，约 24s）；`powershell -ExecutionPolicy Bypass -File bench/measure-window.ps1`（便携包 release exe，全新 appdata + 全新 WebView2 数据目录）。环境：Windows 11 10.0.26300 x64 / i7-13650HX 20 线程 / 31.7GB。
+
+| 指标 | 实测 | 预算 | 判定 |
+|---|---|---|---|
+| P-01 hybrid 命令路径 p95 | **36.92ms**（p50 33.28 / max 40.78，n=40） | ≤500ms | 通过 |
+| P-02 文本嵌入吞吐 | **≈354 文件(页)/分钟**（ingest 60 docs/240 chunks = 10164ms，5.90 docs/s） | ≥50 页/分钟 | 通过（合成小文档基准） |
+| P-03 单文件增量同步 | 既有实测 2.36s（大 CSV+图片全量）；W6 复跑 sync_service 17 passed | ≤30s | 通过 |
+| P-04 5 并发不同查询 p95/single_p50 | **2.24×**（p50 69.74 / p95 74.63，n=15） | ≤1.5× | **未达标** |
+| P-04 5 并发同查询 | 1.05×（p50 12.42 / p95 35.11） | ≤1.5× | 通过 |
+| P-05 空闲内存 WorkingSet（窗口后 20s） | **1126.2MB**（private 1310.4 / peak 1293） | ≤500MB | **未达标** |
+| P-06 真实窗口冷启动（MainWindowHandle 非 0） | **6864.3ms** | ≤5000ms | **未达标** |
+| 冷首次检索（bench） | 30.6ms；Services::new 3273.0ms | — | 参考 |
+| 快照/导出/导入（bench） | 快照 107.06MiB/1611ms；导出 1048ms；导入 2342ms；峰值 109.24MiB | — | 参考 |
+
+- 说明：§P-04 不同查询并发嵌入是瓶颈**（查询嵌入 p50≈28.6ms，5 路共享 ORT 会话无法线性加速；同查询缓存/合批有效）。P-05 主要为两套常驻 ONNX 模型（distiluse 135MB + CLIP ~600MB）+ ORT 内存；P-06 含 WebView2 首次创建用户数据目录与服务装配 3273ms。**均为如实未达标，见 `docs/w6-acceptance-report.md`。**
+- 环境注意：命令行启动便携包时若默认 WebView2 用户数据目录不可用，会报 `WebView2 error 0x8000FFFF`（灾难性故障）；`measure-window.ps1` 已显式设置全新 `WEBVIEW2_USER_DATA_FOLDER`。真实窗口启动测试因此是本机第一次成功获得 hwnd 的测量（`window_ms` 6.86s）。
+- 结构化产物：`bench/artifacts/window-perf.json`；完整日志 `.tmp/w6-bench.log`（本地临时）。

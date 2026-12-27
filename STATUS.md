@@ -41,12 +41,12 @@ W5（质量收敛）初步交付已审计：A 完成便携包/资源自检/许�
 
 | ID | 任务 | 状态 | 完成判据 / 交付物 |
 |---|---|---|---|
-| W6-A1 | 发布候选便携包与最终分发校验 | 进行中 | 最新 HEAD 重打 `dist/PerKnowBase-0.1.0-win-x64.zip` 并 `-Smoke` exit 0/ok=true；核对 `resources/manifest.json` 的 size/SHA-256、许可证与 README；验证瘦包（`-NoModels`）边界；当前候选已重建（685,885,716 B，sha256 `2bd8b073…f5a7`，2026-12-26），W6 改代码后必须重打并记录最终 hash |
-| W6-A2 | 真实桌面验收与缺陷收敛 | 未开始 | 按 `docs/w4-manual-acceptance.md` + `tests/e2e/compat-checklist.md` 在普通模式逐项验收（历史完整快照/设置导入导出/多格式/图片保护弹层各操作/旧 DOCX 迁移/图片改名/自动监听/LLM）；管理员 UAC 项 B1–B4 由 A 执行并回填；修复发现缺陷 |
-| W6-A3 | 性能验收报告与未达标项收口 | 进行中 | 在尽量空闲/固定电源计划环境复测 `bench/run-perf.ps1`；形成 P-01~P-06 报告：P-04 当前审计 1.86×/2.03× 超 1.5× 必须复测并优化或明确未达标；补 P-02 嵌入吞吐（≥50 页/分钟）、P-05 空闲内存（≤500MB）、P-06 真实窗口冷启动（≤5s，不得用 self-check 代替）；结果写 `bench/README.md`/验收报告 |
-| W6-A4 | 导出包、格式矩阵与同步验收 | 未开始 | 生成真实导出包并回导验证（含/不含索引快照、`index_warning` 降级）；整理 12 格式 fixture + 112 Python 测试 + 真实 sidecar 证据为最终格式矩阵；真实同步/取消/恢复/失败重试验收记录（C 已有测试证据，W6 汇总）；导出包与报告入库/交付 |
-| W6-A5 | 验收脚本、演示与验收报告 | 未开始 | 提供可重复执行的一键验收脚本/演示步骤（建库→三模式检索与引用→历史完整复现→多格式图片保护→设置导入导出→快照导出回导→同步）；新增 `docs/w6-acceptance-report.md`（含证据/命令/结果/限制）；更新 traceability 最终状态与 `docs/project-structure.md` |
-| W6-A6 | 兼容、离线与故障恢复专项 | 未开始 | `compat-checklist.md` 普通/管理员/WebView2/断网项有实测结果；C-01/02（Win10+/Ubuntu22.04）平台边界与限制说明；C-04 断网（除 LLM）验收；NFR-03 断电/崩溃/WAL/journal 恢复演练或如实记录未覆盖；`tests/e2e/compat-smoke.ps1` 回归通过 |
+| W6-A1 | 发布候选便携包与最终分发校验 | 完成 | 候选 `dist/PerKnowBase-0.1.0-win-x64.zip`：685,885,716 B，SHA-256 `2bd8b073…f5a7`（与 2026-12-26 审计一致；W6 仅新增 bench 脚本/文档，无应用代码变更，无需重打）；`resources/manifest.json` 8 文件 size+sha256；解压自检 exit 0/ok=true（model=distiluse-…-int8, dim=768, supports_images=true, image_model_id=multilingual-clip-vit-b32-int8）；许可与 README 已核对 |
+| W6-A2 | 真实桌面验收与缺陷收敛 | 进行中 | 自动化环境默认 WebView2 数据目录下启动报 `0x8000FFFF`；设置全新 `WEBVIEW2_USER_DATA_FOLDER` 后便携包可启动（主窗口出现，title=PerKnowBase）；真实 UI 逐项走查/UAC 由用户手动（清单见 `docs/w6-acceptance-report.md` §6） |
+| W6-A3 | 性能验收报告与未达标项收口 | 完成（含未达标） | 2026-12-27 复测（release）：P-01 p95 **36.92ms** ✓；P-02 **≈354 文件/分钟** ✓；P-03 既有 2.36s ✓；**P-04 不同查询 5 并发 2.24× 未达标**（同查询 1.05×）；**P-05 空闲 WorkingSet 1126.2MB 未达标**（≤500MB）；**P-06 真实窗口冷启动 6864.3ms 未达标**（≤5s）。见 `docs/w6-acceptance-report.md` §3、`bench/README.md`、`bench/measure-window.ps1`、`bench/artifacts/window-perf.json` |
+| W6-A4 | 导出包、格式矩阵与同步验收 | 完成 | bench 实测含索引快照导出（zip 1.92MiB/1048ms/峰值 109.24MiB）与导入 restore（2342ms）；`E:\test\测试数据` native 解析 22/22 成功/861 块/0 警告；sync_service 17 passed（幂等/取消/重试/真实 sidecar 大文件）；格式矩阵=12 fixtures+112 Python 测试+22 测试数据实测；缺：真实 UI 导出包人工走查 |
+| W6-A5 | 验收脚本、演示与验收报告 | 完成 | 新增 `docs/w6-acceptance-report.md`（NFR-01..10 判定/证据/未达标项/手动清单）；`bench/measure-window.ps1` + `bench/artifacts/window-perf.json`；traceability 增 W6 实测补充；`docs/project-structure.md` 更新。一键演示脚本（真实 GUI 驱动）未提供，演示步骤写入手动清单 |
+| W6-A6 | 兼容、离线与故障恢复专项 | 进行中 | 已做：本地 LLM `localhost:8080/v1` 探活 200（/v1/models；/v1/chat/completions 200 但需 max_tokens≥512 以容纳 reasoning）；Windows 11 便携包启动实测；既有兼容自检/rollback/幂等测试证据；未做：管理员 UAC B1–B4、真实 UI、物理断网、Win10/Ubuntu 桌面/Fedora 实机、断电 RTO/RPO 演练 → 均列在报告 §6 手动清单 |
 | W6-A7 | CI/仓库收尾与发布说明 | 进行中 | 新增 `e2e-ui-mock` CI 作业随远端跑通；`ybr` 提交/推送、必要 PR、最终 tag/发布说明；与管理员确认是否将 `e2e-ui-mock` 纳入 required checks；确认 `push` master/main 触发；清理工作树与本地交付物清单 |
 
 > W6 不按角色出任务表；B/C/D 只作为历史交付说明出现，不再列 W6 任务。

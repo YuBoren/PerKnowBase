@@ -356,3 +356,12 @@ CI 作业（`.github/workflows/ci.yml`）：`rust`（fmt+clippy+test）→ `cont
 | 命名 | Rust `snake_case` 模块/函数、`CamelCase` 类型；TS 组件 `PascalCase`、hooks `useXxx`；文件 `kebab-case` |
 | 禁止 | 在 `apps/ui` 里手写 IPC 类型；在 `crates/*` 里 `unwrap`；提交 `.env`/密钥/大样例 |
 | 依赖新增 | 先 `DEC` → 再 `LICENSES/` → 再 `Cargo.toml`/`package.json` |
+
+## 9. W6 验收产物（2026-12-27）
+
+| 文件 | 说明 |
+|---|---|
+| `docs/w6-acceptance-report.md` | W6 验收报告：NFR-01..10 判定/实测/证据/未达标项/手动清单 |
+| `bench/measure-window.ps1` | 便携包真实窗口冷启动（P-06）与空闲内存（P-05）测量（输出 `bench/artifacts/window-perf.json`） |
+| `bench/artifacts/window-perf.json` | 本机实测结果（window_ms 6864.3 / working_set_mb 1126.2） |
+| `bench/README.md` „W6 复测结果“ 段 | P-01 36.92ms / P-02 ≈354 页/分 / P-04 2.24× 未达标 |

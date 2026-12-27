@@ -50,3 +50,13 @@
 2. 验收编号以立项报告 4.1 为准；FR-14（全局搜索）本期不验收，二期再加。
 3. 契约变更导致落点变化时，同一 PR 更新本表；冲突以立项报告为准。
 4. W6 起任务不再按 A/B/C/D 拆分，所有验收、打包、报告、演示与缺陷收敛由 A 统一执行（见 STATUS §3）。
+
+---
+
+## W6 实测补充（2026-12-27，详见 [w6-acceptance-report.md](w6-acceptance-report.md)）
+
+- NFR-01：P-01 p95 **36.92ms**（≤500ms ✓）；P-02 **≈354 文件/分钟**（≥50 ✓）；P-03 既有实测 2.36s（≤30s ✓）；**P-04 不同查询 5 并发 2.24× 未达标**（同查询 1.05× ✓）。
+- **P-05 空闲 WorkingSet 1126.2MB 未达 ≤500MB；P-06 真实窗口冷启动 6864.3ms 未达 ≤5s**（§bench/measure-window.ps1§，便携包 release exe，全新 appdata/WebView2 目录）。这两项与 P-04 均为如实未达标，未用历史参考值替代。
+- 测试数据 §E:	est测试数据§：native 解析 **22/22 成功、861 块、0 警告**（txt/md/pdf/docx/xlsx/csv/html/json/cpp/h/jpg/png）。
+- 本地 LLM §http://localhost:8080/v1§ 探活 200（llama.cpp，§qwen3-5-4B-Q4_K_M.gguf§）；真实 UI 总结调用/全部人工 UI 走查、管理员 UAC、断网、万文件规模、Win10/Ubuntu 桌面/Fedora 实机仍待用户手动（清单见验收报告 §6）。
+- 本次复跑：storage 12 / settings 6 / kb 13 / history 5 / sync_service 17 测试全过；fmt/clippy 通过；5 个校验脚本 PASS。
