@@ -70,6 +70,7 @@
 
 | 编号 | 标题 | 状态 | 影响 | 契约版本 |
 |---|---|---|---|---|
+| DEC-20261227-68 | W6 验收反馈（三轮）：重建/融合后自动重开当前库、index://status 状态事件、高级配置注释与待重建提示、导出 save 权限 | Accepted | A、B、C、D | — |
 | DEC-20261227-67 | W6 验收反馈（二轮）：补 UI 导入/导出/融合入口、图片筛选含抽取图、中英双语 BM25 别名扩展 | Accepted | A、B、C、D | — |
 | DEC-20261227-66 | W6 验收反馈修复：文本筛选排除抽取图/跳过图片通道、BM25 析取+文件名检索、PDF 解析超时 60→300s、建库重复提交锁定、状态栏文案 | Accepted | A、B、C、D | — |
 | DEC-20261227-65 | W6 性能收口：图片塔延迟加载 + ORT CPU arena 关闭 + 检索类型默认「文本」；P-04 日常节奏口径 | Accepted | A、B、C、D | — |
@@ -216,6 +217,26 @@
 **后续（2026-12-26 晚，A 审计复测）**：`bench/run-perf.ps1` 修复后当前 HEAD 实跑，性能与缓存/预热核心改动通过回归与 P-01 绝对预算（p95≈42.7–45.6ms）；但 P-04 不同查询 5 并发比值 1.86×–2.03× 未复现 B 的 1.12×，W6-A3 跟踪；W5-B2 体积/导出导入改善可复现（快照约 107.06 MiB）。详见 DEC-20261226-64 后续与 `bench/README.md`。
 
 **回滚**：去掉 QueryCache/QueryBatcher、`prewarm` 调用、后台历史线程（回同步写）与各缓存即回 W4 行为；快照格式未变，无需数据迁移。
+
+---
+
+### DEC-20261227-68 W6 验收反馈（三轮）：重建/融合后自动重开当前库、index://status 状态事件、高级配置注释与待重建提示、导出 save 权限
+
+- 日期：2026-12-27　决策者：A　状态：Accepted　契约版本：—（无字段/命令/表变更；新增发送已有 index://status 事件）
+- 影响：A（apps/ui、apps/desktop capabilities）、B（crates/index 无改，search 无改）、C（crates/kb、crates/settings）、D（providers 全局 hook）　通知 @B @C @D　确认：用户 2026-12-27 三轮验收反馈　关联：W6-A2/A4、DEC-20261227-67、`docs/w6-acceptance-report.md`
+
+**修复**：
+- ① **改分块后浏览/知识库页报 `KB_NOT_FOUND: no knowledge base is currently open`、融合完成后须重新点“打开/切换”**：`KbServiceImpl::rebuild` 与 `merge` 开始前会 `take_opened()` 关闭当前打开库（避免写锁冲突），完成后从不恢复；UI `useAppStore.kbId` 仍显示“当前/可用”。修复：新增全局 hook `useKbReopenAfterOp`（apps/ui/src/features/kb-events/use-kb-reopen-after-op.ts，接在 AppProviders）：监听 `kb://op-done`，kind 为 `kb_rebuild`/`kb_merge` 且 store 有 kbId → 自动 `kb_switch({kb_id})` 重开；若失败（move 合并删掉了当前源库）→ 清空 kbId。这样重建/融合完成后当前库保持打开，无需手动再点。
+- ② **底部状态栏永远“索引：就绪 空闲”**：全仓库此前没有任何地方 emit `index://status`（contract 事件只有类型）。新增发送：`SettingsServiceImpl::update_kb` 当 `requires_rebuild=true` → `IndexState::Stale`（状态栏立刻显示“索引需重建”）；`KbServiceImpl::rebuild` worker：开始 → `Indexing(total=affected_files)`，成功 → `Idle`（failed>0 或 warnings>0 时 `Stale`，indexed/total/failed 按结果），取消 → `Idle`，失败 → `Stale + last_error=错误码`。事件用既有 `Event::index_status`/`IndexStatusEvent`，契约不变。
+- ③ **修改块切分方式“没有提示”**：KbAdvancedSettings 不再用 `window.confirm`（Tauri 下提示易丢失）；`settings_update_kb` 返回 `requires_rebuild` 后在页内常驻显示待重建原因（每个 `field: old → new`）+ 按钮 **[立即重建索引]** / **[稍后再说]**；提交重建后提示会显示底部状态栏“索引中”。同时设置更新后状态栏已变“索引需重建”。（原流程：确认后 `kb_rebuild` → 后端 take_opened 导致页面报 KB_NOT_FOUND，见①。）
+- ④ **高级配置缺注释**：分块策略逐项说明（`recursive`=当前唯一实际生效；`semantic`/`parent_child`/`ast` 当前与递归切分等价、仅记录偏好——切换会触发重建但切分结果不变，建议保持默认）；最大字符数/重叠字符数/code_aware 均加 title 说明与整段说明；注明需重建后才生效。
+- ⑤ **没有切换 Embedding 模型的按钮**：高级配置新增模型信息与 **“更换 Embedding 模型…”** 按钮（展开操作说明）：安装包只带默认一套（distiluse 768 + CLIP 512）；更换 = 将兼容 ONNX 模型目录放 `<app_data>/models/<新目录>/`，设置 `PKE_EMBED_MODEL_DIR`/`PKE_EMBED_MODEL_ID`/`PKE_EMBED_DIM`（图片 `PKE_IMAGE_MODEL_DIR`/`PKE_IMAGE_MODEL_ID`）后**重启**，`--self-check`/启动时校验维度；旧库首次检索发现模型/维度变化自动重建向量索引。**限制：运行期热切换未实现，需重启 + 环境变量**（已在界面与报告写明）。
+- ⑥ **点击“导出”毫无作用**：`apps/desktop/src-tauri/capabilities/default.json` 只授权了 `dialog:allow-open`，`save()` 被拒绝抛错且调用在 try/catch 之外 → 未处理的 Promise 拒绝，界面无反馈。修复：capability 增 `dialog:allow-save`；KbManagePage 中 `save()`/`open()` 都包 `try/catch` → `setError(toAppError(...))` 保证有可见错误。
+
+**验证**：UI typecheck/lint、unit 65、E2E 24 passed；cargo test perknow-kb 13 / perknow-settings 6 passed；fmt/clippy workspace 通过。新便携包见 STATUS W6-A1（修后重打 + Smoke）。
+
+**限制/未做**：Embedding 运行期热切换（仍为环境变量+重启 profile，W5-A3）；`index://status` 仅由 settings/rebuild 发送（sync 路径未接，状态栏“同步”仍由 sync://progress 驱动）；chunker 仅 `recursive` 实际生效。
+**回滚**：删除 auto-reopen hook 及 providers 调用、去掉 index://status emit、恢复 KbAdvancedSettings 旧版、撤销 capability `dialog:allow-save`；无 schema/依赖变更。
 
 ---
 

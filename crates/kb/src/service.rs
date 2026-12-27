@@ -16,10 +16,10 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use perknow_contracts::{
     AppError, AppResult, AppSettings, CreateKbRequest, ErrorCode, Event, ExportRequest,
-    ImportKbRequest, KbChangeKind, KbChangedEvent, KbMetaRow, KbOpDoneEvent, KbOpProgressEvent,
-    KbSettings, KbStats, KbStatus, KbSummary, KnowledgeBase, MergeRequest, MineruMode, OpKind,
-    OpStatus, OperationHandle, RebuildPlan, RebuildReason, RebuildStep, CONTRACT_VERSION,
-    SCHEMA_VERSION,
+    ImportKbRequest, IndexState, IndexStatusEvent, KbChangeKind, KbChangedEvent, KbMetaRow,
+    KbOpDoneEvent, KbOpProgressEvent, KbSettings, KbStats, KbStatus, KbSummary, KnowledgeBase,
+    MergeRequest, MineruMode, OpKind, OpStatus, OperationHandle, RebuildPlan, RebuildReason,
+    RebuildStep, CONTRACT_VERSION, SCHEMA_VERSION,
 };
 use perknow_core::{
     io_error, new_kb_id, new_op_id, now_ms, now_rfc3339_ms, to_rfc3339_ms, CancelToken, EventSink,
@@ -1277,6 +1277,15 @@ impl KnowledgeBaseService for KbServiceImpl {
                     message: None,
                 }));
             };
+            // W6：重建期间向状态栏推送 index://status（indexing → idle/stale），之前没有任何发送方。
+            let _ = events.emit(Event::index_status(&IndexStatusEvent {
+                kb_id: worker_handle.kb_id.clone(),
+                indexed: 0,
+                total: u64::from(worker_plan.affected_files),
+                failed: 0,
+                state: IndexState::Indexing,
+                last_error: None,
+            }));
             let outcome = match tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -1310,6 +1319,18 @@ impl KnowledgeBaseService for KbServiceImpl {
                     } else {
                         OpStatus::Succeeded
                     };
+                    let _ = events.emit(Event::index_status(&IndexStatusEvent {
+                        kb_id: worker_handle.kb_id.clone(),
+                        indexed: u64::from(result.files),
+                        total: u64::from(result.files + result.failed + result.skipped),
+                        failed: result.failed,
+                        state: if result.failed > 0 || result.warnings > 0 {
+                            IndexState::Stale
+                        } else {
+                            IndexState::Idle
+                        },
+                        last_error: None,
+                    }));
                     events.emit(Event::kb_op_done(&KbOpDoneEvent {
                         op_id: worker_handle.op_id.clone(),
                         kb_id: worker_handle.kb_id.clone(),
@@ -1329,6 +1350,15 @@ impl KnowledgeBaseService for KbServiceImpl {
                     }));
                 }
                 Err(error) if error.code == ErrorCode::Cancelled => {
+                    // 取消：旧索引仍在，回到就绪。
+                    let _ = events.emit(Event::index_status(&IndexStatusEvent {
+                        kb_id: worker_handle.kb_id.clone(),
+                        indexed: 0,
+                        total: 0,
+                        failed: 0,
+                        state: IndexState::Idle,
+                        last_error: None,
+                    }));
                     events.emit(Event::kb_op_done(&KbOpDoneEvent {
                         op_id: worker_handle.op_id.clone(),
                         kb_id: worker_handle.kb_id.clone(),
@@ -1339,6 +1369,14 @@ impl KnowledgeBaseService for KbServiceImpl {
                     }));
                 }
                 Err(error) => {
+                    let _ = events.emit(Event::index_status(&IndexStatusEvent {
+                        kb_id: worker_handle.kb_id.clone(),
+                        indexed: 0,
+                        total: 0,
+                        failed: 0,
+                        state: IndexState::Stale,
+                        last_error: Some(error.code.as_str().to_owned()),
+                    }));
                     events.emit(Event::kb_op_done(&KbOpDoneEvent {
                         op_id: worker_handle.op_id.clone(),
                         kb_id: worker_handle.kb_id.clone(),

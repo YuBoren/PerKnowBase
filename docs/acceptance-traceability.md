@@ -74,3 +74,10 @@
 - “图片”筛选 = chunk_types ["image"]（file_types 不限）→ 含 PDF/DOCX 抽取图；文本/全部不变。
 - 新增 crates/search/src/glossary.rs：中英双语别名表 17 条，BM25 查询扩展（vector 保持原查询）；search lib 9、bm25_query_it 3（含双语别名）通过；E2E 24 passed、UI 65。
 - 限制：别名表经验性、非通用翻译；泛化跨语言召回需更强模型或翻译层。
+
+### 验收反馈修复（三轮，2026-12-27 晚，DEC-20261227-68）
+- rebuild/merge 的 take_opened 后自动恢复：全局 useKbReopenAfterOp hook 在 kb://op-done 后 kb_switch 当前 kbId（失败清空）。
+- index://status：settings.update_kb requires_rebuild → Stale；rebuild worker Indexing → Idle/Stale（失败/取消）。
+- KbAdvancedSettings：页内待重建提示（原因 old→new + 立即重建/稍后）；策略/字段注释（标注 semantic/parent_child/ast 与 recursive 等价）；“更换 Embedding 模型…”说明按钮（限制：需 env+重启，无热切换）。
+- 导出无反应：capabilities 增 dialog:allow-save；save()/open() 包 try/catch。
+- 验证：UI 65 + E2E 24；kb 13 / settings 6；fmt/clippy。

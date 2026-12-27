@@ -8,8 +8,9 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use perknow_contracts::{
-    AppError, AppResult, AppSettings, AppSettingsPatch, ErrorCode, Event, KbChangeKind,
-    KbChangedEvent, KbSettings, KbSettingsPatch, RebuildPlan, RebuildStep, UpdateKbSettingsResult,
+    AppError, AppResult, AppSettings, AppSettingsPatch, ErrorCode, Event, IndexState,
+    IndexStatusEvent, KbChangeKind, KbChangedEvent, KbSettings, KbSettingsPatch, RebuildPlan,
+    RebuildStep, UpdateKbSettingsResult,
 };
 use perknow_core::{new_op_id, EventSink};
 use perknow_storage::{AppRepo, SqliteKbRepo};
@@ -142,6 +143,17 @@ impl SettingsService for SettingsServiceImpl {
             kb_id: kb_id.to_owned(),
             what: KbChangeKind::Settings,
         }));
+        // W6：分块/嵌入设置改了但重建尚未执行 → 底部状态栏显示“索引需重建”（之前从无 index://status 事件）。
+        if outcome.requires_rebuild {
+            let _ = self.events.emit(Event::index_status(&IndexStatusEvent {
+                kb_id: kb_id.to_owned(),
+                indexed: 0,
+                total: 0,
+                failed: 0,
+                state: IndexState::Stale,
+                last_error: None,
+            }));
+        }
 
         Ok(UpdateKbSettingsResult {
             settings: outcome.settings,

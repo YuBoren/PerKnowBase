@@ -252,3 +252,18 @@ powershell -ExecutionPolicy Bypass -File scripts/package-windows.ps1 -SkipBuild 
 - 实测/测试：search lib 9 passed（含 glossary 2）；bm25_query_it 3 passed（新增双语别名命中：图论→Graph Theory 段、爱丽丝→character.json）；UI 65 tests、E2E 24 passed（含新入口可见用例）、fmt/clippy 通过。
 - 限制：别名表为经验集合、可扩展；不是通用翻译器。更泛化的跨语言召回需更强多语言嵌入模型或翻译层。
 - 便携包：本轮修复后重打：685,717,316 B，SHA-256 `36b59400…9b84`，`-Smoke` exit 0 / ok=true。
+
+---
+
+## 11. 验收反馈修复（三轮，2026-12-27 晚，DEC-20261227-68）
+
+| # | 反馈 | 根因 | 修复 |
+|---|---|---|---|
+| 1 | 改分块方式后无提示、底部仍“索引：就绪/空闲”；随后浏览/知识库页报 `KB_NOT_FOUND: no knowledge base is currently open`（仍显示当前/可用），须重新打开 | rebuild/merge 开始前后端 `take_opened()` 关闭当前库且从不恢复；全仓库无人 emit `index://status` | providers 新增全局 hook：`kb://op-done`(kb_rebuild/kb_merge) 后自动 `kb_switch` 恢复打开态（原库不存在则清空 kbId）；`settings.update_kb(requires_rebuild)` → emit IndexStatus Stale；rebuild worker emit Indexing→Idle/Stale；高级配置改页内常驻“待重建”提示 + [立即重建索引]/[稍后再说] |
+| 2 | 融合完成后须再点“打开知识库” | 同上（merge take_opened） | 同上自动重开：copy 模式恢复当前；move 删除了当前源库则清空当前指针 |
+| 3 | 高级配置缺注释（尤其块切分方式） | 只有 title 属性、无说明；且 semantic/parent_child/ast 实际与 recursive 等价未告知 | 策略逐项说明 + 标注“当前仅 recursive 实际生效，其余等价仅记录偏好（改会重建但结果不变）”；max_chars/overlap/code_aware 加说明；提示需重建 |
+| 4 | 无切换 Embedding 模型按钮 | W5-A3 只有环境变量 profile，没有 UI | 高级配置加“更换 Embedding 模型…”按钮与操作说明（放模型到 <app_data>/models/<新目录>；设 PKE_EMBED_MODEL_DIR/ID/DIM 等后重启；--self-check 校验维度；旧库自动重建）。**限制：运行期热切换未实现** |
+| 5 | 点“导出”毫无作用 | capabilities 仅 `dialog:allow-open`，`save()` 无权限抛错且在 try/catch 外 → 无任何反馈 | capability 增 `dialog:allow-save`；KbManagePage 的 save()/open() 包 try/catch → 可见错误 |
+
+- 验证：UI typecheck/lint、65 tests、E2E 24 passed；kb 13 / settings 6；fmt/clippy；便携包重打：685,722,755 B，SHA-256 `7ed02d88…8062`，`-Smoke` exit 0 / ok=true。
+- 未做/限制：Embedding 运行期热切换（仍环境变量+重启）；`index://status` 仅 settings 与 rebuild 发送（sync 状态仍走 sync://progress）；chunk strategy 仅 recursive 实际生效。

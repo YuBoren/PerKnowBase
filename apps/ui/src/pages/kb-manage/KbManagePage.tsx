@@ -6,7 +6,7 @@ import { EmptyState } from "../../components/EmptyState";
 import { PageHeader } from "../../components/PageHeader";
 import { commands } from "../../lib/tauri-api";
 import type { AppError, KbOpDoneEvent, KbOpProgressEvent, KbSummary } from "../../lib/tauri-api";
-import { errorText } from "../../lib/errors";
+import { errorText, toAppError } from "../../lib/errors";
 import { useKbOpDone } from "../../features/kb-events/use-kb-op-done";
 import { useKbOpProgress } from "../../features/kb-events/use-kb-op-progress";
 import { waitForSyncIdle } from "../../features/sync/wait-for-sync";
@@ -300,12 +300,20 @@ export function KbManagePage() {
     if (locked) {
       return;
     }
-    const picked = await save({
-      title: "导出知识库为 ZIP",
-      defaultPath: `${item.name || "PerKnowBase"}.zip`,
-      filters: [{ name: "ZIP 压缩包", extensions: ["zip"] }],
-    });
-    if (typeof picked !== "string" || !picked) {
+    let picked: string | null = null;
+    try {
+      const chosen = await save({
+        title: "导出知识库为 ZIP",
+        defaultPath: `${item.name || "PerKnowBase"}.zip`,
+        filters: [{ name: "ZIP 压缩包", extensions: ["zip"] }],
+      });
+      picked = typeof chosen === "string" ? chosen : null;
+    } catch (failure) {
+      // W6：之前 capabilities 缺 dialog:allow-save，save 抛错未捕获 → 点“导出”毫无反应。
+      setError(toAppError(failure));
+      return;
+    }
+    if (!picked) {
       return;
     }
     setBusy(true);
@@ -335,13 +343,20 @@ export function KbManagePage() {
     if (locked) {
       return;
     }
-    const picked = await open({
-      multiple: false,
-      directory: false,
-      title: "选择要导入的知识库 ZIP",
-      filters: [{ name: "ZIP 压缩包", extensions: ["zip"] }],
-    });
-    if (typeof picked !== "string" || !picked) {
+    let picked: string | null = null;
+    try {
+      const chosen = await open({
+        multiple: false,
+        directory: false,
+        title: "选择要导入的知识库 ZIP",
+        filters: [{ name: "ZIP 压缩包", extensions: ["zip"] }],
+      });
+      picked = typeof chosen === "string" ? chosen : null;
+    } catch (failure) {
+      setError(toAppError(failure));
+      return;
+    }
+    if (!picked) {
       return;
     }
     setBusy(true);

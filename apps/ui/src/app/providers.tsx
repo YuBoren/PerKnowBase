@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import type { ReactNode } from "react";
 
+import { useKbReopenAfterOp } from "../features/kb-events/use-kb-reopen-after-op";
 import { useSyncEvents } from "../features/sync-status/use-sync-events";
 import { toTheme, useAppStore } from "../lib/store/app-store";
 import { commands } from "../lib/tauri-api";
@@ -13,6 +14,7 @@ export function AppProviders({ children }: { children: ReactNode }) {
   const theme = useAppStore((s) => s.theme);
   const locale = useAppStore((s) => s.locale);
   useSyncEvents();
+  useKbReopenAfterOp();
 
   // 启动引导：拉取应用设置，应用 `ui.theme` / `ui.locale`（让外观跨重启生效）。
   useEffect(() => {
