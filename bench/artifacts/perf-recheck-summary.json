@@ -1,0 +1,70 @@
+{
+  "env": {
+    "os": "Windows 11 x64 10.0.26300",
+    "cpu": "Intel i7-13650HX",
+    "ram_gb": 31.7,
+    "package": "PerKnowBase-0.1.0-win-x64"
+  },
+  "runs": [
+    {
+      "run": 1,
+      "hybrid_p50": 63.86,
+      "hybrid_p95": 80.45,
+      "bm25_p95": 28.18,
+      "vector_p95": 4.56,
+      "ingest_ms": 15322.1,
+      "files": 60,
+      "chunks": 240,
+      "cadence_p50": 58.1,
+      "cadence_p95": 96.24,
+      "ratio_cadence_p95_single_p50": 1.51,
+      "strict_concurrent_ratio": 1.97,
+      "same_query_ratio": 0.73
+    },
+    {
+      "run": 2,
+      "hybrid_p50": 27.1,
+      "hybrid_p95": 32.4,
+      "bm25_p95": 17.59,
+      "vector_p95": 5.12,
+      "ingest_ms": 9126.7,
+      "files": 60,
+      "chunks": 240,
+      "cadence_p50": 51.96,
+      "cadence_p95": 64.07,
+      "ratio_cadence_p95_single_p50": 2.36,
+      "strict_concurrent_ratio": 1.82,
+      "same_query_ratio": 1.17
+    },
+    {
+      "run": 3,
+      "hybrid_p50": 26.58,
+      "hybrid_p95": 47.22,
+      "bm25_p95": 36.07,
+      "vector_p95": 6.66,
+      "ingest_ms": 13071.3,
+      "files": 60,
+      "chunks": 240,
+      "cadence_p50": 53.85,
+      "cadence_p95": 73.32,
+      "ratio_cadence_p95_single_p50": 2.76,
+      "strict_concurrent_ratio": 3.5,
+      "same_query_ratio": 2.14
+    },
+    {
+      "run": 4,
+      "hybrid_p50": 53.09,
+      "hybrid_p95": 60.87,
+      "bm25_p95": 26.69,
+      "vector_p95": 5.13,
+      "ingest_ms": 14441.1,
+      "files": 60,
+      "chunks": 240,
+      "cadence_p50": 54.88,
+      "cadence_p95": 67.65,
+      "ratio_cadence_p95_single_p50": 1.27,
+      "strict_concurrent_ratio": 2.01,
+      "same_query_ratio": 1.15
+    }
+  ]
+}

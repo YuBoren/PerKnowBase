@@ -1,5 +1,6 @@
 # W6 验收报告（Phase-1 验收交付）
 
+> 说明：非功能需求（NFR-01..NFR-10）的重整版——简化概览、逐项复现与最新便携包复核——见 [docs/nfr-acceptance.md](nfr-acceptance.md)（可直接嵌入报告）。
 > 依据：`立项报告草稿.md`「需求分析：验收目标（功能需求及非功能需求）」「目标达成判定」。
 > 日期：2026-12-27（含当日晚间 P-04/P-05/P-06 优化复测）　执行：A（W6 全部任务）　代码基线：`ybr`（W6 优化提交见 git log；基线 075e8f4 + W6 性能优化）。
 > 环境：Windows 11 家庭版 10.0.26300 x64；Intel i7-13650HX（20 逻辑核）；31.7 GB RAM；无 GPU 依赖；本地 LLM `http://localhost:8080`（llama.cpp，`qwen3-5-4B-Q4_K_M.gguf`）。

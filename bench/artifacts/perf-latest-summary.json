@@ -1,0 +1,18 @@
+{
+  "hybrid": {
+    "max_ms": 93.99,
+    "mean_ms": 64.32,
+    "p50_ms": 63.86,
+    "p95_ms": 80.45
+  },
+  "human_cadence": {
+    "max_ms": 96.24,
+    "mean_ms": 64.66,
+    "p50_ms": 58.1,
+    "p95_ms": 96.24
+  },
+  "ratio": 1.51,
+  "ingest_ms": 15322.1,
+  "files": 60,
+  "chunks": 240
+}

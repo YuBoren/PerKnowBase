@@ -1,0 +1,119 @@
+{
+  "env": {
+    "concurrency": 5,
+    "docs": 60,
+    "image_model_dir": "D:\\Applications\\myKnowBaseMS\\PerKnowBase\\.tmp\\appdata\\models\\multilingual-clip-vit-b32",
+    "model_dir": "D:\\Applications\\myKnowBaseMS\\PerKnowBase\\.tmp\\appdata\\models\\distiluse-base-multilingual-cased-v2",
+    "model_id": "distiluse-base-multilingual-cased-v2-int8",
+    "queries": 40,
+    "rounds": 3
+  },
+  "w5_b1": {
+    "bm25_only_cmd_path": {
+      "max_ms": 36.07,
+      "mean_ms": 27.05,
+      "p50_ms": 25.47,
+      "p95_ms": 36.07
+    },
+    "chunks": 240,
+    "cold_first_search_build_ms": 0.1,
+    "cold_first_search_total_ms": 26.8,
+    "concurrent": {
+      "max_ms": 92.94,
+      "mean_ms": 79.17,
+      "p50_ms": 79.37,
+      "p95_ms": 92.94
+    },
+    "concurrent_p95_over_single_p50": 3.5,
+    "concurrent_retrieve_only_distinct": {
+      "max_ms": 130.95,
+      "mean_ms": 110.23,
+      "p50_ms": 105.88,
+      "p95_ms": 130.95
+    },
+    "concurrent_round_max_ms": [
+      83.15,
+      76.62,
+      92.94
+    ],
+    "concurrent_same_query": {
+      "max_ms": 56.95,
+      "mean_ms": 40.7,
+      "p50_ms": 38.32,
+      "p95_ms": 56.95
+    },
+    "concurrent_same_query_p95_over_single_p50": 2.14,
+    "embed_image_query": {
+      "max_ms": 44.88,
+      "mean_ms": 41.82,
+      "p50_ms": 42.45,
+      "p95_ms": 44.88
+    },
+    "embed_query_text": {
+      "max_ms": 47.76,
+      "mean_ms": 27.99,
+      "p50_ms": 26.11,
+      "p95_ms": 47.76
+    },
+    "files": 60,
+    "human_cadence_1s": {
+      "max_ms": 73.32,
+      "mean_ms": 57.59,
+      "p50_ms": 53.85,
+      "p95_ms": 73.32
+    },
+    "human_cadence_1s_p95_over_single_p50": 2.76,
+    "hybrid_cmd_path": {
+      "max_ms": 58.03,
+      "mean_ms": 28.67,
+      "p50_ms": 26.58,
+      "p95_ms": 47.22
+    },
+    "hybrid_service": {
+      "max_ms": 57,
+      "mean_ms": 28.13,
+      "p50_ms": 26,
+      "p95_ms": 47
+    },
+    "ingest_ms": 13071.3,
+    "split_build": {
+      "max_ms": 0.14,
+      "mean_ms": 0.06,
+      "p50_ms": 0.05,
+      "p95_ms": 0.14
+    },
+    "split_retrieve_cached_embed": {
+      "max_ms": 91.2,
+      "mean_ms": 63.03,
+      "p50_ms": 52.94,
+      "p95_ms": 91.2
+    },
+    "split_search_with_history": {
+      "max_ms": 49.31,
+      "mean_ms": 32.38,
+      "p50_ms": 24.59,
+      "p95_ms": 49.31
+    },
+    "startup_ms": 628,
+    "vector_only_cmd_path": {
+      "max_ms": 6.66,
+      "mean_ms": 3.84,
+      "p50_ms": 3.62,
+      "p95_ms": 6.66
+    }
+  },
+  "w5_b2": {
+    "export_ms": 1102,
+    "export_temp_peak_bytes": 114562787,
+    "export_zip_bytes": 2022637,
+    "import_restore_ms": 2215,
+    "import_total_ms": 2727.2,
+    "import_unzip_ms": 512.2,
+    "imported_root": "D:\\Applications\\myKnowBaseMS\\PerKnowBase\\.tmp\\perf-temp\\pke-perf-w5b\\appdata\\kbs\\01a2b7b9-90c8-7316-bc18-ce481204f5a3",
+    "qdrant_snapshot_bytes": 112262656,
+    "snapshot_bytes": 112540150,
+    "snapshot_files": 365,
+    "snapshot_ms": 1525.1,
+    "tantivy_bytes": 277494
+  }
+}

@@ -1,0 +1,18 @@
+﻿{
+    "ok":  true,
+    "exe":  "D:\\Applications\\myKnowBaseMS\\PerKnowBase\\dist\\PerKnowBase-0.1.0-win-x64\\PerKnowBase.exe",
+    "app_data":  "D:\\Applications\\myKnowBaseMS\\PerKnowBase\\.tmp\\w6-window-8edf93a1b5324d84aeee949df82eef8e",
+    "settle_seconds":  20,
+    "started_at":  "2026-12-27T13:33:43Z",
+    "metric":  "window_ms = warm/daily launch (same WebView2 profile) to MainWindowHandle; first_launch_window_ms = first run on a fresh profile (reference only)",
+    "first_launch_window_ms":  7448.1,
+    "window_ms":  3404.9,
+    "working_set_mb_at_window":  21.9,
+    "working_set_mb":  190.3,
+    "private_memory_mb":  162.7,
+    "peak_working_set_mb":  257.7,
+    "handles":  358,
+    "threads":  41,
+    "window_visible":  true,
+    "window_title":  "PerKnowBase"
+}
