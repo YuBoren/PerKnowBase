@@ -157,6 +157,29 @@ try {
     $readme = (Get-Content -Raw -LiteralPath $readmeTemplate -Encoding UTF8).Replace("{{VERSION}}", $Version)
     Set-Content -LiteralPath (Join-Path $stage "README.txt") -Value $readme -Encoding UTF8
 
+    # W6：低完整性（Low Mandatory Level）目录里的 exe 无法创建 WebView2 窗口 → 双击无反应/仅有管理员能启动。
+    # 这个启动器把 exe 复制到 %LOCALAPPDATA%\PerKnowBase（普通完整性）启动，资源仍指向本包目录。
+    $launcherLines = @(
+        '@echo off',
+        'setlocal',
+        'set "PKG=%~dp0"',
+        'set "DEST=%LOCALAPPDATA%\PerKnowBase"',
+        'if not exist "%DEST%" mkdir "%DEST%"',
+        'copy /Y "%PKG%PerKnowBase.exe" "%DEST%\PerKnowBase.exe" >nul',
+        'if errorlevel 1 goto copyfail',
+        'copy /Y "%PKG%onnxruntime.dll" "%DEST%\onnxruntime.dll" >nul',
+        'set "PERKNOW_RESOURCES_DIR=%PKG%resources"',
+        'if not defined WEBVIEW2_USER_DATA_FOLDER set "WEBVIEW2_USER_DATA_FOLDER=%DEST%\webview2"',
+        'start "" "%DEST%\PerKnowBase.exe"',
+        'endlocal',
+        'exit /b 0',
+        ':copyfail',
+        'echo Failed to copy PerKnowBase.exe to %DEST%. Close any running PerKnowBase and retry, or extract this package to a normal folder.',
+        'pause',
+        'exit /b 1'
+    )
+    Set-Content -LiteralPath (Join-Path $stage "启动 PerKnowBase.cmd") -Value ($launcherLines -join [Environment]::NewLine) -Encoding ASCII
+
     $cmdLines = @(
         "@echo off",
         "cd /d %~dp0",

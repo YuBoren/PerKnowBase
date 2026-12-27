@@ -86,3 +86,8 @@
 - 便携包内嵌 Python 3.12.1 解析运行时（scripts/prepare-python-runtime.ps1 → resources/python/；services.rs sidecar_config 优先随包 Python；LICENSES §1c PSF-2.0）；解包 import 通过；-Smoke exit 0。
 - docs/portable-readme.txt 重写：<app_data>=%APPDATA%\com.perknowbase.desktop（非 %LOCALAPPDATA%）；模型格式/ONNX 输入输出/维度；环境变量；SmartScreen（Unblock-File / 更多信息-仍要运行 / SHA-256 校验）；删除 W4 术语，改写 MinerU 表述。
 - 新包 704,641,727 B，SHA-256 36ea30ac…8949。
+
+### 便携包双击无反应（2026-12-27 晚，DEC-20261227-70）
+- 根因 Low Mandatory Level（仓库/受限解压目录）→ exe 低完整性 → WebView2 无法在 %LOCALAPPDATA% 建目录 → 0x8000FFFF 退出；管理员 High IL 可启动；非 SmartScreen。
+- 修复：随包 `启动 PerKnowBase.cmd`（复制 exe+ort 到 %LOCALAPPDATA%\PerKnowBase，PERKNOW_RESOURCES_DIR 指向本包 resources，WEBVIEW2_USER_DATA_FOLDER 指向 LocalAppData）；README 情况 A/B（SmartScreen vs Low IL）与 icacls 检查。
+- 实测（Low IL 仓库内、非管理员）：launcher 启动后窗口标题 PerKnowBase、MainWindowHandle≠0、WS≈193MB。新包 704,642,711 B，SHA-256 873e805d…6493。

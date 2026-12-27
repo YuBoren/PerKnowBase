@@ -1,20 +1,29 @@
 ﻿PerKnowBase {{VERSION}} — Windows x64 便携包
 
 ━━ 一、启动 ━━
-解压到任意可写目录，双击 PerKnowBase.exe。
+解压到任意可写目录后：
+  · 推荐：双击本包的 “启动 PerKnowBase.cmd”（把 exe 复制到 %LOCALAPPDATA%\PerKnowBase 以普通完整性启动，资源仍指向本包目录）；
+  · 或：把包解压到普通目录（如 D:\PerKnowBase\）后双击 PerKnowBase.exe。
 本包已包含：ONNX Runtime 1.17.3、Qdrant 1.20.4、嵌入模型（文本 distiluse + 图片 CLIP）、内嵌 Python 3.12 运行时与文档解析组件（pypdf / python-docx / openpyxl / lxml），无需另装 Python 或其它运行库。
 首次启动会把随包的 qdrant.exe 复制到数据目录的 qdrant\bin\（约 90MB），之后启用向量检索通道。
 
-━━ 二、首次运行被 Windows Defender SmartScreen 拦截 ━━
-本便携包未做代码签名（代码签名需要向受信任 CA 购买证书）。从网上传输/下载的 zip 会带“来自其他计算机”标记，Windows 可能提示“Windows 已保护你的电脑 / 阻止了无法识别的应用启动”。
-确认本包来源可信且 SHA-256 一致后，可这样继续：
-  1) 解压前在 zip 文件上右键 → 属性 → 勾选“解除锁定” → 确定；或 PowerShell 执行：
-       Unblock-File .\PerKnowBase-{{VERSION}}-win-x64.zip
-  2) 双击 exe 若仍提示：点“更多信息” → “仍要运行”。
-  3) 校验 SHA-256（PowerShell）：
-       Get-FileHash .\PerKnowBase-{{VERSION}}-win-x64.zip -Algorithm SHA256
-     与发布方公布的 SHA-256 一致后再运行。
-提示：脚本无法绕过 SmartScreen。要彻底消除提示，只能由发布方使用受信任的代码签名证书签名 exe。
+━━ 二、双击 exe 没反应 / 被 Windows 提示拦截怎么办 ━━
+
+情况 A：Windows Defender SmartScreen 提示“Windows 已保护你的电脑”
+  本便携包未做代码签名（代码签名需要向受信任 CA 购买证书）。从网上传输/下载的 zip 会带“来自其他计算机”标记，所以会被提示。
+  确认来源可信、SHA-256 一致后：
+    1) 解压前在 zip 上右键 → 属性 → 勾选“解除锁定” → 确定；或 PowerShell：Unblock-File .\PerKnowBase-{{VERSION}}-win-x64.zip
+    2) 双击 exe 若仍提示：点“更多信息” → “仍要运行”。
+    3) 校验：Get-FileHash .\PerKnowBase-{{VERSION}}-win-x64.zip -Algorithm SHA256 与发布方数值一致。
+
+情况 B：点了“仍要运行”后仍没有任何界面（或者只有“以管理员身份运行”才能打开）
+  原因：解压目录带“低完整性级别”（Low Mandatory Level）。常见于受限的仓库/下载目录；用 icacls <目录> 可以看到 “Mandatory Label\Low Mandatory Level”。
+        exe 会继承该级别，低完整性进程无法创建 WebView2 窗口 → 看起来“没反应”；管理员身份绕过限制所以能启动。这不是 SmartScreen，也不是程序损坏。
+  解决（任选其一）：
+    1) 双击本包自带的 “启动 PerKnowBase.cmd”——它把 exe 复制到 %LOCALAPPDATA%\PerKnowBase\ 以普通完整性启动，模型/资源仍使用本包目录；
+    2) 把整个包解压到普通目录（如 D:\PerKnowBase\ 或 %USERPROFILE%\PerKnowBase\，不要放在带 Low 标签的目录/仓库目录）后双击 PerKnowBase.exe；
+    3) 临时用：右键 exe → 以管理员身份运行（可用但不推荐长期这样）。
+提示：脚本无法绕过 SmartScreen；要彻底消除 SmartScreen 提示，只能由发布方使用受信任的代码签名证书签名 exe。
 
 ━━ 三、目录说明：<app_data> 到底是什么 ━━
 本说明中的 <app_data> 指“应用数据目录”，Windows 上默认是：

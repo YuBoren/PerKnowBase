@@ -276,3 +276,13 @@ powershell -ExecutionPolicy Bypass -File scripts/package-windows.ps1 -SkipBuild 
 - **便携包 README 重写**（`docs/portable-readme.txt` 模板）：明确 `<app_data>` = `%APPDATA%\com.perknowbase.desktop`（Roaming，不是 %LOCALAPPDATA%；可用 PERKNOW_APP_DATA 覆盖）；给出模型目录的文件名/ONNX 输入输出/维度/环境变量格式；补环境变量、自检、排错、许可；删除 W4/MinerU 腔调，改为用户表述（本机子进程 Python 解析组件；不含 MinerU）。
 - **SmartScreen**：README 说明未代码签名（需受信任证书）；给出 Unblock-File zip → 解压 → 双击；或“更多信息 → 仍要运行”；并给出 SHA-256 校验命令；脚本无法绕过。
 - 新便携包：`dist/PerKnowBase-0.1.0-win-x64.zip` **704,641,727 B，SHA-256 `36ea30ac…8949`**（含 Python runtime，比上一版 +18.9MB）；`-Smoke` exit 0 / ok=true；manifest `python_runtime: true`。
+
+---
+
+## 13. 便携包双击无反应修复（2026-12-27 晚，DEC-20261227-70）
+
+- **根因**：解压目录带 Low Mandatory Level（仓库/受限目录；`icacls` 确认 `PerKnowBase.exe` 继承 Low 标签）→ exe 以低完整性运行 → 无法在 `%LOCALAPPDATA%` 创建 WebView2 数据目录 → `WebView2 error 0x8000FFFF` 进程退出（“点了仍要运行没反应”）；管理员 High IL 可启动。不是 SmartScreen。
+- **修复**：包内新增 **`启动 PerKnowBase.cmd`**：复制 `PerKnowBase.exe`+`onnxruntime.dll` 到 `%LOCALAPPDATA%\PerKnowBase\`（普通完整性）启动，`PERKNOW_RESOURCES_DIR=<解压目录>\resources` 复用本包模型/Qdrant/Python，`WEBVIEW2_USER_DATA_FOLDER` 指向 LocalAppData（未设置时）。
+- README 第二节拆为情况 A（SmartScreen：Unblock-File/更多信息→仍要运行/SHA-256）与情况 B（Low IL：用启动 cmd / 解压到普通目录 / 临时管理员，附 `icacls` 检查方法）。
+- **验证（本机 Low IL 仓库内、非管理员）**：运行 launcher → PerKnowBase 进程存活、窗口标题 PerKnowBase、MainWindowHandle≠0、WorkingSet≈193MB。
+- 新便携包：**704,642,711 B，SHA-256 `873e805d…6493`**；`-Smoke` exit 0 / ok=true。

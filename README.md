@@ -72,7 +72,7 @@ powershell -ExecutionPolicy Bypass -File scripts\package-windows.ps1 -NoModels
 
 产物：`dist/PerKnowBase-<version>-win-x64.zip`（含 `PerKnowBase.exe`、`onnxruntime.dll`、`resources/qdrant`、`resources/models`、`resources/manifest.json`、`self-check.cmd`、`README.txt`）。
 
-便携包还内嵌 `resources/python/`（Python 3.12 运行时 + `perknow_parsers` 及解析依赖），**无需另装 Python**。`<app_data>` 指应用数据目录，Windows 默认 `%APPDATA%\com.perknowbase.desktop`（即 `C:\Users\<用户名>\AppData\Roaming\com.perknowbase.desktop`，**不是** `%LOCALAPPDATA%`），可用 `PERKNOW_APP_DATA` 覆盖。便携包未做代码签名：若被 SmartScreen 拦截，先 `Unblock-File` zip 再解压，或点“更多信息 → 仍要运行”；完整说明（含模型格式、环境变量、排错）见包内 `README.txt`（模板 [docs/portable-readme.txt](docs/portable-readme.txt)）。
+便携包还内嵌 `resources/python/`（Python 3.12 运行时 + `perknow_parsers` 及解析依赖），**无需另装 Python**。`<app_data>` 指应用数据目录，Windows 默认 `%APPDATA%\com.perknowbase.desktop`（即 `C:\Users\<用户名>\AppData\Roaming\com.perknowbase.desktop`，**不是** `%LOCALAPPDATA%`），可用 `PERKNOW_APP_DATA` 覆盖。便携包未做代码签名：若被 SmartScreen 拦截，先 `Unblock-File` zip 再解压，或点“更多信息 → 仍要运行”；若解压目录带 Low Mandatory Level（exe 会继承低完整性，WebView2 无法建窗 → 双击无反应、仅管理员能启动），请双击包内 `启动 PerKnowBase.cmd`（复制 exe 到 `%LOCALAPPDATA%\PerKnowBase` 以普通完整性启动）或解压到普通目录；完整说明（含模型格式、环境变量、排错）见包内 `README.txt`（模板 [docs/portable-readme.txt](docs/portable-readme.txt)）。
 **安装/使用**：解压后双击 `PerKnowBase.exe` 即可（免安装）。首次启动会把 `qdrant.exe` 复制到用户数据目录；可用 `self-check.cmd` 做自检（退出码 0 表示通过）。
 如需指定数据目录：`set PERKNOW_APP_DATA=<可写目录>` 后再启动。
 

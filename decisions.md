@@ -70,6 +70,7 @@
 
 | 编号 | 标题 | 状态 | 影响 | 契约版本 |
 |---|---|---|---|---|
+| DEC-20261227-70 | 便携包双击无反应根因：Low Mandatory Level 继承（WebView2 无法建窗）→ 随包“启动 PerKnowBase.cmd”（复制 exe 到 %LOCALAPPDATA% 普通完整性启动）+ README 说明 | Accepted | A、D | — |
 | DEC-20261227-69 | W6 便携包完善：内嵌 Python 3.12 解析运行时（免装 Python）、用户向 README 重写（app_data 路径/模型格式/SmartScreen）、移除 W4 术语 | Accepted | A、C、D | — |
 | DEC-20261227-68 | W6 验收反馈（三轮）：重建/融合后自动重开当前库、index://status 状态事件、高级配置注释与待重建提示、导出 save 权限 | Accepted | A、B、C、D | — |
 | DEC-20261227-67 | W6 验收反馈（二轮）：补 UI 导入/导出/融合入口、图片筛选含抽取图、中英双语 BM25 别名扩展 | Accepted | A、B、C、D | — |
@@ -218,6 +219,24 @@
 **后续（2026-12-26 晚，A 审计复测）**：`bench/run-perf.ps1` 修复后当前 HEAD 实跑，性能与缓存/预热核心改动通过回归与 P-01 绝对预算（p95≈42.7–45.6ms）；但 P-04 不同查询 5 并发比值 1.86×–2.03× 未复现 B 的 1.12×，W6-A3 跟踪；W5-B2 体积/导出导入改善可复现（快照约 107.06 MiB）。详见 DEC-20261226-64 后续与 `bench/README.md`。
 
 **回滚**：去掉 QueryCache/QueryBatcher、`prewarm` 调用、后台历史线程（回同步写）与各缓存即回 W4 行为；快照格式未变，无需数据迁移。
+
+---
+
+### DEC-20261227-70 便携包双击无反应根因：Low Mandatory Level 继承（WebView2 无法建窗）→ 随包“启动 PerKnowBase.cmd”（复制 exe 到 %LOCALAPPDATA% 普通完整性启动）+ README 说明
+
+- 日期：2026-12-27　决策者：A　状态：Accepted　契约版本：—（无契约/依赖变化）
+- 影响：A（scripts/package-windows.ps1、docs/portable-readme.txt、README）；通知 @D　确认：用户 2026-12-27 反馈“点仍要运行仍无反应，只有管理员能启动”　关联：W6-A1/A6、DEC-20261219-46（Low IL 与 run-desktop.ps1）、DEC-20261227-69
+
+**根因**：用户把 zip 解压到了仓库/受限目录（本机 icacls 显示 `Mandatory Label\Low Mandatory Level`，见 repo 根、`dist\`、解压后的 `PerKnowBase.exe` 均带 (I)(NW) 低标签）。exe 继承 Low IL：
+- WebView2 需要在 `%LOCALAPPDATA%` 创建用户数据目录（Medium），Low IL 无写权限 → `WebView2 error 0x8000FFFF 灾难性故障` → 进程退出、看不到任何窗口（=“没反应”）；用管理员身份（High IL）运行绕过限制所以能启动。
+- 这不是 SmartScreen（点“仍要运行”之后才发生的失败）；也不是程序损坏。
+
+**修复**：
+- `scripts/package-windows.ps1` 随包生成 `启动 PerKnowBase.cmd`：把 `PerKnowBase.exe` 与 `onnxruntime.dll` 复制到 `%LOCALAPPDATA%\PerKnowBase\`（普通完整性目录，复制后文件不再带 Low 标签），设置 `PERKNOW_RESOURCES_DIR=<解压目录>\resources`（模型/Qdrant/Python 资源仍用本包）、`WEBVIEW2_USER_DATA_FOLDER=%LOCALAPPDATA%\PerKnowBase\webview2`（未设置时），`start` 启动副本；无需整包复制。
+- README（`docs/portable-readme.txt`）：第一节改为推荐双击“启动 PerKnowBase.cmd”；第二节拆为 **情况 A（SmartScreen）** 与 **情况 B（点仍要运行仍无界面 / 仅管理员能启动 → Low Mandatory Level）**，给出 `icacls <目录>` 检查、三种解决办法（launcher / 解压到普通目录 / 临时管理员），并说明与 SmartScreen 的区别；根 README 同步一句。
+- 验证（本机 Low IL 仓库内、不加管理员）：用新包 launcher 启动 → `PerKnowBase` 进程存活、MainWindowTitle=`PerKnowBase`、MainWindowHandle 非 0、WorkingSet≈193MB；关闭后清理。旧路径直接双击/直接 spawn 仍会因 Low IL 失败（环境属性）。
+
+**回滚**：删 launcher 生成与 README 情况 B 说明；无 Rust/契约变更。
 
 ---
 
